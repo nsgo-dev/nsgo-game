@@ -2,6 +2,7 @@ package scenemodel_test
 
 import (
 	"bytes"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +13,7 @@ import (
 
 const roughnessPointer = "/materials/0/pbrMetallicRoughness/roughnessFactor"
 
-// exportedPointerSampler returns, for each pointer channel of the first animation in the GLB JSON doc, its sampler's interpolation and its output accessor's componentType, type, count and normalized flag, with the input accessor's count, keyed by pointer.
+// exportedPointerSamplers returns, for each pointer channel of the first animation in the GLB JSON doc, its sampler's interpolation and its output accessor's componentType, type, count and normalized flag, with the input accessor's count, keyed by pointer.
 func exportedPointerSamplers(t *testing.T, doc map[string]any) map[string]map[string]any {
 	t.Helper()
 	anim := doc["animations"].([]any)[0].(map[string]any)
@@ -155,7 +156,28 @@ func TestExportGLBVisibilityPointerWritesUnsignedByteStep(t *testing.T) {
 	})
 }
 
-// TestExportGLBVisibilityPointerRefusesCubicSplineAndVectors checks that ExportGLB refuses a KHR_node_visibility track it cannot write as a STEP bool without changing what it shows: a CUBICSPLINE track, whose Hermite curve has no STEP equivalent, and one with more than one value per key, naming the track either way.
+// TestExportGLBVisibilityPointerLinearKeepsLiveToggleTimes checks that a LINEAR visibility track, which gltf.PointerChannel.Sample steps between keys, shows and hides the node at the same times once ExportGLB has written it as STEP: a node keyed 0 then 1 stays hidden until the second key.
+func TestExportGLBVisibilityPointerLinearKeepsLiveToggleTimes(t *testing.T) {
+	const ptr = "/nodes/0/extensions/KHR_node_visibility/visible"
+	live := gltf.PointerChannel{Pointer: ptr, Interpolation: gltf.InterpolationLinear, Times: []float32{0.5, 1, 2, 3, 4}, Values: []float32{0, 1, 0.25, 0, -1}, Stride: 1}
+	anim := scenemodel.GLBAnimation{Name: "hide", Times: live.Times, Pointers: []scenemodel.GLBPointerChannel{{Pointer: ptr, Values: live.Values, Interpolation: live.Interpolation}}}
+	loaded, err := gltf.Load(exportBytes(t, buildSkinned(t), scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{anim}}), nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	written := &loaded.Animations[0].Pointers[0]
+	for _, at := range []float32{0, 0.5, 0.75, 0.99, 1, 1.5, 2, 2.9, 3, 3.5, 4, 5} {
+		l, w := live.Sample(at), written.Sample(at)
+		if len(l) != 1 || len(w) != 1 || (l[0] != 0) != (w[0] != 0) {
+			t.Errorf("at %v s the live track samples %v and the exported one %v, want the same visibility", at, l, w)
+		}
+	}
+	if v := written.Sample(0.99); len(v) != 1 || v[0] != 0 {
+		t.Errorf("exported track at 0.99 s = %v, want hidden until the key at 1 s", v)
+	}
+}
+
+// TestExportGLBVisibilityPointerRefusesCubicSplineAndVectors checks that ExportGLB refuses a KHR_node_visibility track it cannot write as a STEP bool as given: a CUBICSPLINE track, whose tangents a STEP track cannot hold, one with a wrong number of values, and one holding NaN or an infinity, naming the track each time.
 func TestExportGLBVisibilityPointerRefusesCubicSplineAndVectors(t *testing.T) {
 	built := buildSkinned(t)
 	man := built.Objects["man"]
@@ -170,6 +192,10 @@ func TestExportGLBVisibilityPointerRefusesCubicSplineAndVectors(t *testing.T) {
 		{"string cubic", scenemodel.GLBPointerChannel{Pointer: ptr, Values: []float32{0, 1, 0, 0, 0, 0}, Interpolation: gltf.InterpolationCubicSpline}, "CUBICSPLINE"},
 		{"target vector", scenemodel.GLBPointerChannel{Target: target, Values: []float32{1, 1, 0, 0}, Interpolation: gltf.InterpolationStep}, "one value per key"},
 		{"string vector", scenemodel.GLBPointerChannel{Pointer: ptr, Values: []float32{1, 1, 0, 0}, Interpolation: gltf.InterpolationStep}, "one value per key"},
+		{"target cubic count", scenemodel.GLBPointerChannel{Target: target, Values: []float32{0, 1, 0, 0}, Interpolation: gltf.InterpolationCubicSpline}, "has 4 values for 2 times"},
+		{"target count", scenemodel.GLBPointerChannel{Target: target, Values: []float32{1, 0, 1}}, "has 3 values for 2 times"},
+		{"target NaN", scenemodel.GLBPointerChannel{Target: target, Values: []float32{1, float32(math.NaN())}}, "not finite"},
+		{"string Inf", scenemodel.GLBPointerChannel{Pointer: ptr, Values: []float32{float32(math.Inf(-1)), 0}}, "not finite"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
