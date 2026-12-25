@@ -549,6 +549,35 @@ func TestPlayWithTouch(t *testing.T) {
 	}
 }
 
+// TestTapsOverUndrawnTouchControlsMoveAConversationOn talks to Pell on a phone, tapping only where one of the touch controls, which a conversation hides, has its frame.
+func TestTapsOverUndrawnTouchControlsMoveAConversationOn(t *testing.T) {
+	for _, id := range []string{"move", "confirm", "cancel"} {
+		t.Run(id, func(t *testing.T) {
+			p := startApp(t, func(app *nsgotest.App, a *app) controls { return &touch{t: t, app: app, a: a} },
+				nsgotest.Size(844, 390), nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
+			p.app.Press("id:menu-new")
+			p.step()
+			p.walkTo(Cell{31, 6})
+			p.tapMove(dirUp)
+			p.press(actionConfirm)
+			if p.g.mode != modeTalk {
+				t.Fatalf("mode %v after talking to Pell", p.g.mode)
+			}
+			at := centerOf(controlFrame(t, p.a, id))
+			for range 50 {
+				if p.g.mode != modeTalk {
+					break
+				}
+				p.app.Touch("id:stage", at).Lift()
+				p.step()
+			}
+			if p.g.mode != modeField || p.g.bag.Count(itemPotion) != 1 {
+				t.Fatalf("mode %v, %d potions after tapping through the conversation", p.g.mode, p.g.bag.Count(itemPotion))
+			}
+		})
+	}
+}
+
 func TestTitleShowsTheGameAndPadsOnlyOnTouchScreens(t *testing.T) {
 	desk := startApp(t, func(app *nsgotest.App, _ *app) controls { return &keyboard{app: app} }, onDesktop)
 	desk.app.Find("text:" + Project.Title())
