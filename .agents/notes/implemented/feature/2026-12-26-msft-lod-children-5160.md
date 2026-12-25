@@ -40,7 +40,7 @@ Each plan of a frame, such as an eye's, selects its own level, and a node has on
 - A finest-level child that has a chain of its own keeps switching it by its own box and is drawn at every level, as are lines, points and instanced children of the finest node.
 - Sockets below an alternate are skipped without a report, since the finest node's are used at every level.
 - `_LOD<n>` siblings that have children still lose them.
-- `ExportGLB` does not write drawables of a coarser level: a `_LOD<n>` sibling cannot carry them.
+- `ExportGLB` writes drawables of a coarser level only with [`LODFormatMSFT`](2026-12-26-export-msft-lod-5166.md): a `_LOD<n>` sibling cannot carry them.
 - A soft body on a limited drawable keeps the level chain with the mesh of its own that `BuildSoftBodies` gives it; one on the finest node's own drawable loses its levels, as every soft body does, and is drawn at each of them.
 - Tests: `lod_alternates_test.go` in `pkg/scenemodel` and `pkg/render3d/lightbake`, `TestModelGeometryLeavesOutCoarserLODNodes` in `pkg/editor`, `TestKilnSceneCountsLeaveOutCoarserLODNodes` in `pkg/launcher`, `TestScreenshotWireframeLeavesOutCoarserLODNodes` in `pkg/mcp/mcp3d`, `TestLODAlternateChildrenWarn` and `TestCheckCutsceneNodePathBelowLODAlternate` in `pkg/tooling/assetcheck`.
 - Related notes: [`MSFT_lod` chains](2026-12-14-scenemodel-msft-lod-3918.md), [rigid levels of skinned drawables](2026-12-26-rigid-lod-on-skinned-5159.md), [level materials](2026-12-21-lod-level-materials-4076.md).
