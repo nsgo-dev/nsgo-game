@@ -287,7 +287,7 @@ func (b *RayTracingBridge) SyncDrawables(target any, drawables []*Drawable) erro
 	clear(b.usedAlpha)
 
 	for _, d := range drawables {
-		if d == nil || d.Node == nil {
+		if d == nil || d.Node == nil || d.LODLevel() > 0 {
 			continue
 		}
 		visible := d.Node.EffectiveVisible() && d.Node.EffectiveEnabled()

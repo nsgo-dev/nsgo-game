@@ -163,6 +163,11 @@ func (r *Renderer) poseSkinnedLODs(writeGPU bool) {
 				if rd.LODIndex == pr.lodLevel {
 					r.poseSkinnedLevelRecord(pr, writeGPU)
 				}
+			case pr.part.lodGate != nil:
+				// poseSkinnedParts left it culled, unless it could not tell the part's reach and posed it.
+				if pr.skin.culled {
+					r.poseSkinnedLevelRecord(pr, writeGPU)
+				}
 			case rd.LODIndex < len(pr.lodSkins) && pr.lodSkins[rd.LODIndex] != nil:
 				r.poseSkinnedLOD(pr, rd.LODIndex, writeGPU)
 			}
@@ -170,7 +175,7 @@ func (r *Renderer) poseSkinnedLODs(writeGPU bool) {
 	}
 }
 
-// poseSkinnedLevelRecord skins the mesh of pr, the record of a coarser level with its own material, with the joint matrices poseSkinnedParts computed for the frame and writes it to the record's mesh slot when writeGPU is set. poseSkinnedParts does not skin such a record, so, as for a skinned part's other coarser levels, only the level the plan draws costs skinning.
+// poseSkinnedLevelRecord skins the mesh of pr, the record of a coarser level with its own material, with the joint matrices poseSkinnedParts computed for the frame and writes it to the record's mesh slot when writeGPU is set. poseSkinnedParts does not skin such a record, so, as for a skinned part's other coarser levels, only the level the plan draws costs skinning. The record of a drawable of a coarser level only (Drawable.LODLevel) is posed the same way.
 func (r *Renderer) poseSkinnedLevelRecord(pr *partRecord, writeGPU bool) {
 	s, d, p := pr.skin, pr.drawable, pr.part
 	if s.cpuCountedGen != r.gpuSkin.sweepGen {
@@ -382,7 +387,7 @@ type skinJob struct {
 	gpu    bool
 }
 
-// skinRun is the jobs[lo:hi] of one drawable's visible skinned parts, which poseSkinnedParts poses or culls together; always reports that the run is posed whatever the view. synced reports that the drawable's records are culled by one box around them all (partRecord.lodSync), and box is that box, in the drawable's draw space: a part is then drawn when any of the box is in view, such as the corner of a rigid far card, so the box decides whether the parts are posed.
+// skinRun is the jobs[lo:hi] of one drawable's visible skinned parts, which poseSkinnedParts poses or culls together; always reports that the run is posed whatever the view. synced reports that the drawable's records are culled by one box around them all (partRecord.lodSync), and box is that box, in the drawable's draw space: a part is then drawn when any of the box is in view, such as the corner of a rigid far card, so the box decides whether the parts are posed. The drawables of a lodGroup are culled by one box around them all, r.lodGroupBoxes, which decides in the same way.
 type skinRun struct {
 	lo, hi int
 	d      *Drawable
@@ -403,6 +408,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 		}
 	}
 	jobs, runs := r.skinJobs[:0], r.skinRuns[:0]
+	clear(r.lodGroupBoxes)
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		for start := 0; start < len(he.parts); {
@@ -445,10 +451,22 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				}
 				s.joints = d.Skin.JointMatrices(s.joints, n)
 				mm := partMorphCached(pr.part, &s.morphBase)
-				jobs = append(jobs, skinJob{pr: pr, mm: mm})
 				s.reach, s.reachOK = skinReach(s, pr.part, mm, d.morphWeights)
-				run.always = run.always || !s.reachOK
 				run.box = run.box.Union(s.reach)
+				if d.LODLevel() > 0 && s.reachOK {
+					// A drawable of a coarser level only is skinned when the plan draws it (poseSkinnedLODs), as a level with its own material is; culled makes its reach stand for its bounds until then, and it casts no shadow.
+					s.culled = true
+					if s.jointWeight == nil {
+						s.jointWeight = skinWeightPerJoint(pr.part.Skin)
+					}
+					s.mirrored = jointsMirror(s.jointWeight, s.joints)
+					continue
+				}
+				jobs = append(jobs, skinJob{pr: pr, mm: mm})
+				run.always = run.always || !s.reachOK
+			}
+			if d.lodGroup != nil && visible {
+				r.addLODGroupBox(d.lodGroup, run.box.Transform(drawableWorldMatrix(d)))
 			}
 			if run.hi = len(jobs); run.hi > run.lo {
 				runs = append(runs, run)
@@ -469,6 +487,9 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	kept, vertices, reached := 0, 0, 0
 	for _, run := range runs {
 		seen := run.always || run.synced && c.sees(run.box.Transform(drawableWorldMatrix(run.d)), run.d)
+		if !seen && run.d.lodGroup != nil {
+			seen = c.sees(r.lodGroupBoxes[run.d.lodGroup], run.d)
+		}
 		for _, j := range jobs[run.lo:run.hi] {
 			if seen {
 				break

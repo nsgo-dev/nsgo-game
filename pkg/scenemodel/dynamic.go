@@ -472,7 +472,9 @@ type handleEntry struct {
 	preparedSeq   uint64
 	drawableCount int
 	parts         []partRecord
-	occluders     []Occluder
+	// lodGroups reports that some of parts switch LOD level together with other drawables (Drawable.lodGroup), so Prepare measures their boxes (measureLODGroups).
+	lodGroups bool
+	occluders []Occluder
 	// lmMeshes, lmMaterials, lmTextures and lmSamplers are the GPU resources setupHandleLightmaps made for the handle's baked lightmap parts.
 	lmMeshes    map[lmMeshKey]*render3d.GPULightmapMesh
 	lmMaterials []*render3d.GPUMaterial
@@ -661,6 +663,7 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	clear(he.occluders)
 	he.occluders = he.occluders[:0]
 	he.drawableCount = 0
+	he.lodGroups = false
 	he.pending = 0
 	he.preparedSeq = 0
 	he.err = nil
@@ -903,6 +906,10 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				}
 			}
 
+			if p.lodGate != nil {
+				lodLevels = p.lodGate.levels(meshSlot)
+			}
+
 			if err := r.attachPartVertexInputs(d.Object, p, meshSlot, lodSlots); err != nil {
 				for _, ls := range lodSlots {
 					r.releaseMesh(ls, hasOutline)
@@ -1026,8 +1033,9 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			}
 		}
 		for i := range records {
-			records[i].lodSync = synced
+			records[i].lodSync = synced || d.lodGroup != nil
 		}
+		r.handles[slot].lodGroups = r.handles[slot].lodGroups || d.lodGroup != nil
 	}
 
 	if b.HasLightmaps() {
@@ -2879,6 +2887,30 @@ func (r *Renderer) lodSyncBounds(parts []partRecord, i int) math3d.AABB {
 		bounds = bounds.Union(r.partBounds(&parts[i]))
 	}
 	return bounds
+}
+
+// measureLODGroups sets r.lodGroupBoxes to the world box around the visible records of each LOD group in parts, the box every record of the group is culled and LOD-selected with.
+func (r *Renderer) measureLODGroups(parts []partRecord) {
+	clear(r.lodGroupBoxes)
+	for i := range parts {
+		pr := &parts[i]
+		d := pr.drawable
+		if d.lodGroup == nil || pr.posedOnDraw() || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
+			continue
+		}
+		r.addLODGroupBox(d.lodGroup, r.partBounds(pr).Transform(drawableWorldMatrix(d)))
+	}
+}
+
+// addLODGroupBox grows the box of group in r.lodGroupBoxes by the world box box.
+func (r *Renderer) addLODGroupBox(group *lodGroup, box math3d.AABB) {
+	if r.lodGroupBoxes == nil {
+		r.lodGroupBoxes = make(map[*lodGroup]math3d.AABB)
+	}
+	if have, ok := r.lodGroupBoxes[group]; ok {
+		box = have.Union(box)
+	}
+	r.lodGroupBoxes[group] = box
 }
 
 // posedOnDraw reports whether pr is the skinned record of a coarser level with its own material, which is posed only after the plan selects its level (poseSkinnedLODs): before that its box is stale, so the drawable's other records, posed every frame, give the drawable's box, as a skinned part's box stands for its coarser levels.

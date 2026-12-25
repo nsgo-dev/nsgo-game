@@ -466,6 +466,9 @@ func (g *gltfObject) bindSkins() {
 			for i := range d.Parts {
 				d.Parts[i].Skin = nil
 			}
+			if d.LODLevel() > 0 {
+				g.lodProblems = append(g.lodProblems, fmt.Sprintf("node %q below an MSFT_lod alternate is skinned to a joint that is not built, so it is drawn without its skin", d.Node.Name))
+			}
 			continue
 		}
 		d.Skin = s

@@ -611,7 +611,12 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 		var skinMesh *render3d.GPUFullSkinnedMesh
 		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
 		if pr.gpuSkinned(rd.LODIndex) {
-			skinMesh = pr.skin.outlineMeshFor(rd.LODIndex)
+			level := rd.LODIndex
+			if pr.part.lodGate != nil {
+				// The part's one mesh is drawn, whatever level that is.
+				level = 0
+			}
+			skinMesh = pr.skin.outlineMeshFor(level)
 			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)
 			if skinMesh == nil {
 				continue

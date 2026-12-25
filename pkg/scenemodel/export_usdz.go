@@ -155,7 +155,7 @@ type usdzExporter struct {
 func newUSDZExporter(b *Built, opts USDZExportOptions) *usdzExporter {
 	drawableByNode := make(map[*scene3d.Node]*Drawable, len(b.Drawables))
 	for _, d := range b.Drawables {
-		if d != nil && d.Node != nil {
+		if d != nil && d.Node != nil && d.LODLevel() == 0 {
 			drawableByNode[d.Node] = d
 		}
 	}
@@ -206,6 +206,12 @@ func (e *usdzExporter) export(w io.Writer) error {
 	roots := e.orderedExportRoots()
 	if err := e.prepareAnimations(&roots); err != nil {
 		return err
+	}
+
+	for _, d := range e.built.Drawables {
+		if d.LODLevel() > 0 && e.nodeIncluded(d.Node) {
+			e.addSkip("lod", d.Object, coarserLODSkip(d))
+		}
 	}
 
 	var geomBuf strings.Builder
