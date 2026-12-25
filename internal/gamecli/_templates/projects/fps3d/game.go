@@ -285,15 +285,18 @@ func (s *session) publish() {
 	})
 }
 
-// arenaView is the game view: the GPU view and the overlay canvas. A press locks the pointer for mouselook, touches drive the touch pad, and the mouse fires.
+// arenaView is the game view: the GPU view and the overlay canvas. A left click locks the pointer for mouselook, touches drive the touch pad, and the mouse fires.
 func (s *session) arenaView(cx *core.Scope) core.Node {
 	v := core.View{
 		TestID: "arena",
 		Label:  "Arena",
 		Ref:    &s.viewRef,
 		Style:  fill(),
-		OnPress: func(core.PressEvent) {
-			s.actions.LockPointer(cx, &s.viewRef)
+		// Not OnPress: the mouse is a finger too, and the touch controls claim the ones in their frames even while hidden, which cancels the press.
+		OnMouseDown: func(ev core.MouseButtonEvent) {
+			if ev.Button == core.MouseButtonLeft && !s.actions.PointerLocked() {
+				s.actions.LockPointer(cx, &s.viewRef)
+			}
 		},
 		OnLayout: func(b core.Bounds) {
 			s.touch.Resize(b.Size, core.Untracked(cx, s.env.SafeArea))

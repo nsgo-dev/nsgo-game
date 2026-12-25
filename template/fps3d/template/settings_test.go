@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -86,7 +87,7 @@ func TestFirstLaunchMoreOptionsOpensAccessibility(t *testing.T) {
 
 func TestHUDOpensSettingsByKeyboardControllerAndTouch(t *testing.T) {
 	app, s := start(t, nsgotest.Environment(desktopEnv))
-	app.Press("arena")
+	click(app, core.Point{X: 480, Y: 270})
 	if !s.actions.PointerLockRequested() {
 		t.Fatal("arena press did not request pointer lock")
 	}

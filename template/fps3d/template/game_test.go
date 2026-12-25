@@ -41,6 +41,14 @@ func start(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *session) {
 	return app, s
 }
 
+// click presses and releases the left mouse button at at on the arena as a desktop reports it, as a finger and a button.
+func click(app *nsgotest.App, at core.Point) {
+	finger := app.TouchWith("arena", at, core.PointerState{Pointer: core.PointerMouse})
+	app.MouseDownAt("arena", at, core.MouseButtonLeft)
+	finger.Lift()
+	app.MouseUpAt("arena", at, core.MouseButtonLeft)
+}
+
 // device is what the bot plays through: it turns the bot's intent into that device's input.
 type device interface {
 	apply(in intent)
@@ -139,8 +147,8 @@ func playThrough(app *nsgotest.App, s *session, d device, maxTurn float32, limit
 func TestKeyboardAndMousePlayThroughToAWin(t *testing.T) {
 	app, s := start(t, nsgotest.Environment(desktopEnv))
 	app.Find("text:Wave 1 in 3")
-	// The first press on the arena locks the pointer for mouselook.
-	app.Press("arena")
+	// The first click on the arena locks the pointer for mouselook.
+	click(app, core.Point{X: 480, Y: 270})
 	playThrough(app, s, &mouseKeys{app: app, held: map[string]bool{}}, 0.2, 5*time.Minute)
 	if s.match.phase != phaseWon {
 		t.Fatalf("the match ended in phase %d with %d health, want a win", s.match.phase, s.match.player.health)
@@ -267,7 +275,7 @@ func TestControllerReconnectPreservesPauseAndRecoveryInput(t *testing.T) {
 		app.KeyCodeUp("KeyP")
 	}
 
-	app.Press("arena")
+	click(app, core.Point{X: 480, Y: 270})
 	if !s.actions.PointerLockRequested() {
 		t.Fatal("arena press did not request pointer lock")
 	}
@@ -397,6 +405,19 @@ func TestTouchSticksAndButtonsPlay(t *testing.T) {
 	f.Lift()
 	app.Advance(step)
 	app.Find("text:Arc launcher 3 / 6")
+}
+
+// TestClickOverHiddenTouchControlsLocksThePointer clicks the arena in a desktop window where the hidden look stick has its frame, which holds the middle of the view.
+func TestClickOverHiddenTouchControlsLocksThePointer(t *testing.T) {
+	app, s := start(t, nsgotest.Size(844, 390), nsgotest.Environment(desktopEnv))
+	at := core.Point{X: 422, Y: 195}
+	if frame := controlFrame(t, s, "look"); s.touch.Visible() || !frame.Contains(at) {
+		t.Fatalf("the look stick is visible (%v) or its frame %+v misses the middle", s.touch.Visible(), frame)
+	}
+	click(app, at)
+	if !s.actions.PointerLockRequested() {
+		t.Fatal("a click in the middle of the arena did not request the pointer lock")
+	}
 }
 
 func TestTouchControlsShowFromFirstFrameOnPhonesAndHideOnDesktop(t *testing.T) {
