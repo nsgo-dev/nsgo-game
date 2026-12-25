@@ -3,6 +3,7 @@ package scenemodel_test
 import (
 	"encoding/json"
 	"errors"
+	"image"
 	"math"
 	"slices"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // raiseTargets returns one "smile" target raising each of n vertices by y.
@@ -205,4 +207,93 @@ func TestPartLODSourceMaterialName(t *testing.T) {
 	if got := lv.SourceMaterialName(); got != "" {
 		t.Errorf("level 1 without its own material: SourceMaterialName = %q, want empty", got)
 	}
+}
+
+// countMismatchDoc is heroDoc, without its skins unless skinned is set, with counts[k] morph targets on level k. A coarser level's first target makes it out of a point at its default weight 1.
+func countMismatchDoc(skinned bool, counts [3]int) *gltf.Document {
+	doc := heroDoc(false, math3d.Vec3{}, 2)
+	for mi := range doc.Meshes {
+		m := &doc.Meshes[mi]
+		prim := &m.Primitives[0]
+		n := len(prim.Positions)
+		for range counts[mi] {
+			prim.Targets = append(prim.Targets, gltf.MorphTarget{Positions: raiseTargets(n, 0.25)[0].Positions})
+		}
+		m.Weights = make([]float32, counts[mi])
+		if mi > 0 && counts[mi] > 0 {
+			prim.Targets[0].Positions, prim.Positions = prim.Positions, make([]math3d.Vec3, n)
+			m.Weights[0] = 1
+		}
+	}
+	if !skinned {
+		for ni := range doc.Nodes {
+			doc.Nodes[ni].Skin = -1
+		}
+	}
+	return doc
+}
+
+// TestLODMorphTargetCountMismatchDraws gives the coarser levels of a character, each with a material of its own, another number of morph targets than level 0, more and fewer, and checks that a Renderer takes the model and draws each level in its default shape, at the same place whatever the drawable's weights are. The skinned level and the rigid card are apart, since NewRenderer refuses only the card without the check and would hide what the skinned level draws (#5164).
+func TestLODMorphTargetCountMismatchDraws(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		skinned bool
+		counts  [3]int
+	}{
+		{name: "rigid model, 1 and 2 targets", counts: [3]int{1, 2, 2}},
+		{name: "rigid model, 2 and 1 targets", counts: [3]int{2, 1, 1}},
+		{name: "rigid model, no targets and 1", counts: [3]int{0, 1, 1}},
+		{name: "skinned level, 1 and 2 targets", skinned: true, counts: [3]int{1, 2, 0}},
+		{name: "skinned level, 2 and 1 targets", skinned: true, counts: [3]int{2, 1, 0}},
+		{name: "skinned level, no targets and 1", skinned: true, counts: [3]int{0, 1, 0}},
+		{name: "card of a skinned model, 1 and 2 targets", skinned: true, counts: [3]int{1, 0, 2}},
+		{name: "card of a skinned model, 2 and 1 targets", skinned: true, counts: [3]int{2, 0, 1}},
+		{name: "card of a skinned model, no targets and 1", skinned: true, counts: [3]int{0, 0, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			built := buildTreeModel(t, countMismatchDoc(tc.skinned, tc.counts))
+			d := built.Drawables[0]
+			if len(built.Drawables) != 1 || (d.Skin != nil) != tc.skinned || len(d.MorphWeights()) != tc.counts[0] || len(d.Parts[0].LODs) != 3 || (d.Parts[0].LODs[1].Skin != nil) != tc.skinned {
+				t.Fatalf("%d drawables, the first skinned %v with %d weights and %d levels, want one skinned %v with %d weights and 3 levels", len(built.Drawables), d.Skin != nil, len(d.MorphWeights()), len(d.Parts[0].LODs), tc.skinned, tc.counts[0])
+			}
+			sr, r := newLODColorRenderer(t, built)
+			var rest [3]image.Rectangle
+			for _, weight := range []float32{0, 1} {
+				if tc.counts[0] > 0 {
+					if err := d.SetMorphWeights([]float32{weight}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for level, z := range []float32{heroNearZ, heroMidZ, heroFarZ} {
+					red, green, blue, _ := lodFrameColorCounts(t, sr, r, z)
+					if [3]int{red, green, blue}[level] == 0 {
+						t.Errorf("weight %v: level %d is not drawn", weight, level)
+						continue
+					}
+					if level == 0 {
+						continue
+					}
+					if box := drawnBox(sr); weight == 0 {
+						rest[level] = box
+					} else if box != rest[level] {
+						t.Errorf("level %d covers %v at weight %v, want %v as at weight 0", level, box, weight, rest[level])
+					}
+				}
+			}
+		})
+	}
+}
+
+// drawnBox returns the box of the pixels of sr's last frame that differ from the background in the top left corner.
+func drawnBox(sr *gpu.SoftwareRenderer) image.Rectangle {
+	img := sr.Image()
+	var box image.Rectangle
+	for y := range lodColorHeight {
+		for x := range lodColorWidth {
+			if img.RGBAAt(x, y) != img.RGBAAt(0, 0) {
+				box = box.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return box
 }
