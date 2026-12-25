@@ -410,6 +410,11 @@ func EncodeIndexBuffer(src []byte, count, size int) ([]byte, error) {
 			}
 		}
 		a, b, c := tri[rot], tri[(rot+1)%3], tri[(rot+2)%3]
+		// A triangle (0, 1, 2) restarts the numbering, as where joined pieces meet: 0xfe with a zero aux byte sets the decoder's next vertex to 0. The decoder keeps its FIFOs, so they stay as they are here too, and vertices compare with next before the FIFO, so stale entries never hold next back.
+		reset := a == 0 && b == 1 && c == 2 && next > 0
+		if reset {
+			next = 0
+		}
 		n := next
 		fea := 15
 		if a == n {
@@ -440,7 +445,7 @@ func EncodeIndexBuffer(src []byte, count, size int) ([]byte, error) {
 			aux = 0x0f
 		}
 		table := -1
-		if fea == 0 && feb != 15 && fec != 15 {
+		if fea == 0 && feb != 15 && fec != 15 && !reset {
 			for t := 0; t < 14; t++ {
 				if codeAux[t] == aux {
 					table = t
