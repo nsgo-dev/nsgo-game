@@ -309,3 +309,16 @@ func TestRigidLODSidecarTargets(t *testing.T) {
 		})
 	}
 }
+
+// TestApplyPointersSkipRigidLODWithoutMaterial clears the material of a loaded rigid level, so it draws in its part's, and checks that a KHR_animation_pointer sample on the glTF material it had does not reach for the missing one and one on the part's material still applies (#5159).
+func TestApplyPointersSkipRigidLODWithoutMaterial(t *testing.T) {
+	built := buildTreeModel(t, heroDoc(false, math3d.Vec3{}, 2))
+	p := &heroDrawable(t, built).Parts[0]
+	p.LODs[2].Material = nil
+	const factor = "/pbrMetallicRoughness/baseColorFactor"
+	white := []float32{1, 1, 1, 1}
+	n := built.ApplyPointers("tree", []gltf.PointerSample{{Pointer: "/materials/2" + factor, Values: white}, {Pointer: "/materials/0" + factor, Values: white}})
+	if want := (math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}); n != 1 || p.Material.BaseColor != want {
+		t.Fatalf("applied %d samples, part color %v, want 1 and %v", n, p.Material.BaseColor, want)
+	}
+}
