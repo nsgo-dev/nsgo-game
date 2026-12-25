@@ -859,7 +859,7 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 				// Copy per layer so editing one map's definitions never reaches another layer or level.
 				defs = maps.Clone(valDefs)
 			}
-			m.IntGrids = append(m.IntGrids, IntGridLayer{
+			m.addIntGridLayer(IntGridLayer{
 				Name:     li.Identifier,
 				Width:    lg.w,
 				Height:   lg.h,

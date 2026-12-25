@@ -18099,6 +18099,8 @@
 		"LDtkOptions.LoadExternalLevel": "LoadExternalLevel reads an external LDtk level file (.ldtkl) given the level's externalRelPath relative to the .ldtk project file. Required when the project saves levels as separate files.",
 		"LDtkOptions.ResolveImage": "ResolveImage maps an LDtk tileset or level background relative path into an ImageSource. When nil, core.ImageSource{URI: relPath} is used.",
 		"LayerCache": "LayerCache holds a static tile layer baked into a premultiplied RGBA pixel buffer so DrawLayer can emit a single DrawImageFrom op.",
+		"LayerKind": "LayerKind names the Tilemap list a LayerRef points into.",
+		"LayerRef": "LayerRef points to one layer of a Tilemap: element Index of the list Kind names.",
 		"LevelNeighbour": "LevelNeighbour describes one adjacent or overlapping level in a multi-level world (such as an LDtk project).",
 		"LevelNeighbour.Dir": "Dir is the direction from this level to the neighbour: \"n\", \"s\", \"e\", \"w\", \"ne\", \"nw\", \"se\", \"sw\", \"o\" (overlapping), \"<\" (lower depth), or \">\" (higher depth).",
 		"LevelNeighbour.IID": "IID is the neighbour level's LDtk instance ID (levelIid), when present.",
