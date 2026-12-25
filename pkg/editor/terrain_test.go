@@ -74,6 +74,12 @@ func fullCardinalTilesetDoc() *tilemap.TilesetDoc {
 
 func terrainTestEditor(t *testing.T, tsDoc *tilemap.TilesetDoc, w, h int) (*editor.Editor, *tilemap.TilesetDoc) {
 	t.Helper()
+	return terrainTestEditorWith(t, tsDoc, w, h, nil)
+}
+
+// terrainTestEditorWith is terrainTestEditor with edit, when not nil, applied to the scene before the editor opens it.
+func terrainTestEditorWith(t *testing.T, tsDoc *tilemap.TilesetDoc, w, h int, edit func(*sceneformat.SceneDoc)) (*editor.Editor, *tilemap.TilesetDoc) {
+	t.Helper()
 	tsYAML, err := tilemap.EncodeTileset(tsDoc)
 	if err != nil {
 		t.Fatalf("EncodeTileset: %v", err)
@@ -105,6 +111,9 @@ func terrainTestEditor(t *testing.T, tsDoc *tilemap.TilesetDoc, w, h int) (*edit
 				},
 			},
 		},
+	}
+	if edit != nil {
+		edit(sceneDoc)
 	}
 	ed, err := editor.New(sceneDoc, sceneformat.FSAssets{
 		FS: fstest.MapFS{
@@ -238,6 +247,62 @@ func TestTerrainBrushMatchesApplyAutotileBlobAndCardinal(t *testing.T) {
 			t.Fatalf("editor cardinal cells = %v, want ApplyAutotile %v", got, want)
 		}
 	})
+}
+
+// TestTerrainToolsFollowStaggeredMaps checks that the terrain brush and the agent's autotile edit give the tiles the runtime gives on staggered and hexagonal grids (#5126).
+func TestTerrainToolsFollowStaggeredMaps(t *testing.T) {
+	const w, h = 6, 7
+	cells := [][2]int{{2, 1}, {2, 2}, {3, 2}, {1, 3}, {2, 3}, {3, 3}, {2, 4}, {3, 4}, {2, 5}}
+	for _, proj := range []sceneformat.TilemapDoc{
+		{Orientation: "staggered"},
+		{Orientation: "staggered", StaggerAxis: "x", StaggerIndex: "even"},
+		{Orientation: "hexagonal", StaggerIndex: "even"},
+		{Orientation: "hexagonal", StaggerAxis: "x"},
+	} {
+		t.Run(proj.Orientation+" "+proj.StaggerAxis+proj.StaggerIndex, func(t *testing.T) {
+			open := func() (*editor.Editor, *tilemap.TilesetDoc) {
+				return terrainTestEditorWith(t, fullBlobTilesetDoc(), w, h, func(doc *sceneformat.SceneDoc) {
+					doc.Version = sceneformat.CurrentVersion
+					tm := doc.Layers[0].Tilemap
+					tm.Orientation, tm.StaggerAxis, tm.StaggerIndex = proj.Orientation, proj.StaggerAxis, proj.StaggerIndex
+				})
+			}
+			runtime := func(ed *editor.Editor, tsDoc *tilemap.TilesetDoc, cells [][2]int) []uint32 {
+				m := ed.Doc.Layers[0].Tilemap.Projection()
+				if _, err := m.AddTilesetDoc(tsDoc, 1, tilemap.TilesetAssets{}); err != nil {
+					t.Fatal(err)
+				}
+				tr := m.Terrain("grass")
+				m.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("floor", w, h, nil)}
+				for _, c := range cells {
+					m.SetTile(0, c[0], c[1], tr.Autotile.Tile(0))
+				}
+				m.ApplyAutotile(0, tr.Autotile, tr.Contains)
+				return m.Layers[0].Data
+			}
+
+			ed, tsDoc := open()
+			for _, c := range cells {
+				if err := ed.PaintTerrain("ground", c[0], c[1], "grass"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, want := readEditorCells(t, ed), runtime(ed, tsDoc, cells); !slices.Equal(got, want) {
+				t.Errorf("PaintTerrain cells = %v, want %v", got, want)
+			}
+
+			agent, tsDoc := open()
+			for _, c := range cells {
+				place := true
+				if _, err := agent.AgentAutotile(editor.AgentTileAutotileRequest{Layer: "ground", Terrain: "grass", Cells: []editor.TileCoord{{Col: c[0], Row: c[1]}}, Place: &place}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, want := readEditorCells(t, agent), runtime(agent, tsDoc, cells); !slices.Equal(got, want) {
+				t.Errorf("AgentAutotile cells = %v, want %v", got, want)
+			}
+		})
+	}
 }
 
 // Acceptance #2: Erasing terrain fixes the neighbors' tiles, and one Undo restores the stroke.

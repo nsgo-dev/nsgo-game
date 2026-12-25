@@ -1040,6 +1040,7 @@ func (e *Editor) AgentAutotile(req AgentTileAutotileRequest) (AgentTileEditResul
 	for i, v := range values {
 		member[i] = terrain.Contains(cellGID(v))
 	}
+	grid := g.tm.Projection()
 	evalSet := make(map[int]bool)
 	if !hasExplicitTargets {
 		for i, m := range member {
@@ -1052,12 +1053,10 @@ func (e *Editor) AgentAutotile(req AgentTileAutotileRequest) (AgentTileEditResul
 			member[idx] = true
 			evalSet[idx] = true
 			col, row := idx%w, idx/w
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					nc, nr := col+dx, row+dy
-					if nc >= 0 && nc < w && nr >= 0 && nr < h && member[nr*w+nc] {
-						evalSet[nr*w+nc] = true
-					}
+			for _, n := range grid.AutotileNeighbors(col, row) {
+				nc, nr := n[0], n[1]
+				if nc >= 0 && nc < w && nr >= 0 && nr < h && member[nr*w+nc] {
+					evalSet[nr*w+nc] = true
 				}
 			}
 		}
@@ -1085,7 +1084,7 @@ func (e *Editor) AgentAutotile(req AgentTileAutotileRequest) (AgentTileEditResul
 	var changes []tileChange
 	for _, idx := range evalIndices {
 		col, row := idx%w, idx/w
-		mask := terrain.Autotile.ComputeMask(match, col, row)
+		mask := grid.AutotileMask(terrain.Autotile, match, col, row)
 		newGID := int64(terrain.Autotile.Tile(mask))
 		if values[idx] != newGID {
 			changes = append(changes, tileChange{index: idx, oldGID: values[idx], newGID: newGID})

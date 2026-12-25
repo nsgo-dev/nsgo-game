@@ -661,7 +661,7 @@ func (e *Editor) strokeSegment(x0, y0, x1, y1 float32) {
 				return
 			}
 			s.visited[idx] = true
-			step := applyTerrainCell(values, tm.Width, tm.Height, col, row, placed, s.terrain)
+			step := applyTerrainCell(values, tm, col, row, placed, s.terrain)
 			for _, ch := range step {
 				s.recordChange(ch.index, ch.oldGID, ch.newGID)
 				batch = append(batch, ch)
@@ -965,7 +965,7 @@ func (e *Editor) drawGhostTerrainTile(d *core.Drawing, layer string, col, row in
 		}
 		return t.Contains(cellGID(values[r*w+c]))
 	}
-	gid := int(t.Autotile.Tile(t.Autotile.ComputeMask(match, col, row)) & tilemap.TileIDMask)
+	gid := int(t.Autotile.Tile(g.tm.Projection().AutotileMask(t.Autotile, match, col, row)) & tilemap.TileIDMask)
 	if gid <= 0 {
 		return
 	}

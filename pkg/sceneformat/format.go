@@ -3660,6 +3660,13 @@ func applyTilemapProjection(m *tilemap.Tilemap, tm *TilemapDoc) {
 	m.HexSideLength = tm.HexSideLength
 }
 
+// Projection returns an empty map with the orientation, stagger and tile size of the inline grid tm, to ask it where cells lie and which are neighbors.
+func (tm *TilemapDoc) Projection() *tilemap.Tilemap {
+	m := &tilemap.Tilemap{TileWidth: float32(tm.TileWidth), TileHeight: float32(tm.TileHeight), Width: tm.Width, Height: tm.Height}
+	applyTilemapProjection(m, tm)
+	return m
+}
+
 // pathExt returns the extension of the slash-separated path p, as path.Ext does.
 func pathExt(p string) string {
 	for i := len(p) - 1; i >= 0 && p[i] != '/'; i-- {

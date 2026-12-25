@@ -195,7 +195,7 @@ m.SetTerrainRect(0, 6, 2, 3, 3, ws, water, rng)
 
 - **角点、边线与混合集合**：`WangCorner` 匹配四个角点，`WangEdge` 匹配四条边，`WangMixed` 同时匹配全部八个槽位。共享边或角发生变化的邻格会自动更新，并支持多跳过渡（例如在没有草地直连水域的图块集中向草地绘制水域时，自动生成一圈泥土岸线过渡）。
 - **确定性按概率选型**：当多个瓦片并列最佳匹配时，`SetTerrain` 与 `SetTerrainRect` 会通过 `*random.Stream`（或任意 `TerrainRand`）按瓦片概率加权抽取（相同种子始终选出完全一致的变体）；传入 `rng == nil` 时确定性地选择本地 `TileID` 最小的瓦片。
-- **代码定义的位掩码拼接**：`AutotileSet`、`ApplyAutotile`、`SetAutotile`、`ApplyAutotileRect` 与 `ReconcileChunkAutotile`（及地形封装 `ApplyTerrainRect`、`ReconcileChunkTerrain`）用于 4 位（16 瓦片）、8 位角点门控（47 瓦片）与 4 位四角（16 瓦片，`AutotileCorner`）单地形自动拼接，并支持分块流式加载/卸载时的 O(chunkSize) 跨分块接缝对缝。`AutotileSet.Edge = AutotileEdgeExtend` 把有界图层边界外的单元格视为该地形。
+- **代码定义的位掩码拼接**：`AutotileSet`、`ApplyAutotile`、`SetAutotile`、`ApplyAutotileRect` 与 `ReconcileChunkAutotile`（及地形封装 `ApplyTerrainRect`、`ReconcileChunkTerrain`）用于 4 位（16 瓦片）、8 位角点门控（47 瓦片）与 4 位四角（16 瓦片，`AutotileCorner`）单地形自动拼接，并支持分块流式加载/卸载时的 O(chunkSize) 跨分块接缝对缝。`AutotileSet.Edge = AutotileEdgeExtend` 把有界图层边界外的单元格视为该地形。在交错和六边形地图上，位掩码使用与 Tiled 地形画笔相同的邻格，由 `Tilemap.AutotileNeighbors` 列出；这类地图的掩码用 `Tilemap.AutotileMask` 计算。
 
 ## YAML 图块集
 
