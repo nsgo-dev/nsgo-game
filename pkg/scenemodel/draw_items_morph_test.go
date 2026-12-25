@@ -49,7 +49,7 @@ func sameBox(a, b math3d.AABB) bool {
 	return a.Min.Dist(b.Min) <= 1e-4 && a.Max.Dist(b.Max) <= 1e-4
 }
 
-// TestAppendDrawItemsCullsMorphedShape slides a sphere fully out of its rest bounds by a morph target and requires a render3d.Queue to keep its item where the morphed shape is and cull it where only the rest shape was, for a part of a rigid drawable and an unskinned part of a skinned one (#5151).
+// TestAppendDrawItemsCullsMorphedShape slides a sphere fully out of its rest bounds by a morph target and requires a render3d.Queue to keep its item where the morphed shape is and cull it where only the rest shape was, for a part of a rigid drawable and an unskinned and a skinned part of a skinned one (#5151).
 func TestAppendDrawItemsCullsMorphedShape(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -58,6 +58,11 @@ func TestAppendDrawItemsCullsMorphedShape(t *testing.T) {
 		{"rigid drawable", func(*scenemodel.Drawable) {}},
 		{"unskinned part of a skinned drawable", func(d *scenemodel.Drawable) {
 			d.Skin = &scenemodel.Skin{Joints: []*scene3d.Node{d.Node}, InverseBind: []math3d.Mat4{math3d.Mat4Identity()}}
+		}},
+		{"skinned part", func(d *scenemodel.Drawable) {
+			d.Skin = &scenemodel.Skin{Joints: []*scene3d.Node{d.Node}, InverseBind: []math3d.Mat4{math3d.Mat4Identity()}}
+			n := len(d.Parts[0].Mesh.Positions)
+			d.Parts[0].Skin = &scenemodel.PartSkin{Joints: make([][4]uint16, n), Weights: slices.Repeat([]math3d.Vec4{{X: 1}}, n)}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,6 +86,54 @@ func TestAppendDrawItemsCullsMorphedShape(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAppendDrawItemsMorphedEnvelopeSkin slides an envelope-skinned capsule by a morph target and by its joint, and requires a render3d.Queue to keep its item where both put it, and Skin.WorldBounds to agree (#5151).
+func TestAppendDrawItemsMorphedEnvelopeSkin(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: main
+    objects:
+      - id: hip
+      - id: leg
+        mesh: capsule
+        skin:
+          joints: [hip]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, s := built.Drawables[0], built.Skins[0]
+	rest := built.AppendDrawItems(nil)[0].WorldBounds
+	if err := d.SetMorphTargets(0, slideTarget(len(d.Parts[0].Mesh.Positions), 20)); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ weight, joint, at float32 }{{0, 0, 0}, {1, 0, 20}, {1, 20, 40}, {-1, 0, -20}, {0, 20, 20}, {0, 0, 0}} {
+		if err := d.SetMorphWeights([]float32{step.weight}); err != nil {
+			t.Fatal(err)
+		}
+		local := s.Joints[0].Local
+		local.Pos.X = step.joint
+		s.Joints[0].SetLocal(local)
+		by := math3d.Vec3{X: step.at}
+		want := math3d.AABB{Min: rest.Min.Add(by), Max: rest.Max.Add(by)}
+		if got := s.WorldBounds(nil); !sameBox(got, want) {
+			t.Errorf("weight %v, joint at %v: Skin.WorldBounds is %v, want %v", step.weight, step.joint, got, want)
+		}
+		for _, x := range []float32{-20, 0, 20, 40} {
+			wantItems := 0
+			if x == step.at {
+				wantItems = 1
+			}
+			if got := queuedFrom(built, x); got != wantItems {
+				t.Errorf("weight %v, joint at %v: the queue keeps %d items around x = %v, want %d", step.weight, step.joint, got, x, wantItems)
+			}
+		}
 	}
 }
 

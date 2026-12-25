@@ -5174,7 +5174,7 @@ func srgbToLinear(c float64) float32 {
 	return render3d.SRGBToLinearChannel(float32(c))
 }
 
-// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it, at the drawable's current morph weights when no skin moves the part, and for a skinned part a conservative box around its vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. A drawable with Instances has no items, since a render3d.DrawItem draws one copy; Renderer draws its parts instanced. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together.
+// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it at the drawable's current morph weights, for a skinned part a conservative box around its morphed vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. A drawable with Instances has no items, since a render3d.DrawItem draws one copy; Renderer draws its parts instanced. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together.
 func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	if b == nil {
 		return dst
@@ -5204,7 +5204,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 			case worldSkin:
 				return d.Skin.PartWorldBounds(pi, jointMats)
 			case gltfSkin && p.Skin != nil:
-				return render3d.SkinnedBounds(p.Mesh.Bounds(), jointMats).Transform(world)
+				return render3d.SkinnedBounds(d.drawnBounds(&p.Mesh, p.morph, &p.morphBounds), jointMats).Transform(world)
 			default:
 				return d.drawnBounds(&p.Mesh, p.morph, &p.morphBounds).Transform(world)
 			}
@@ -5293,7 +5293,7 @@ type morphBoundsCache struct {
 	bounds math3d.AABB
 }
 
-// drawnBounds returns the bounds of mesh, the geometry of a part of d or of one of its LOD levels that no skin moves, with its morph targets mm (nil for none) at d's weights, the box Renderer culls it with, in the space of d's node. It blends the vertices again only after the weights or the targets change, or refreshPartGeometry clears c.
+// drawnBounds returns the bounds of mesh, the geometry of a part of d or of one of its LOD levels, with its morph targets mm (nil for none) at d's weights and before any skin moves it, in the space mesh is in. It blends the vertices again only after the weights or the targets change, or refreshPartGeometry clears c.
 func (d *Drawable) drawnBounds(mesh *render3d.Mesh, mm *render3d.MorphMesh, c *morphBoundsCache) math3d.AABB {
 	// mesh holds the shape at the weights it was built at, so zero weights still need a blend when those are not zero.
 	if mm == nil || len(mm.Targets) != len(d.morphWeights) || !anyNonZero(d.morphWeights) && !anyNonZero(mm.Weights) {
