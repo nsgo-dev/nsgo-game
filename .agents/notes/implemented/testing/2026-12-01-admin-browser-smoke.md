@@ -14,6 +14,8 @@ Playwright launches Chromium via `chromium.launchServer`, attaches a `securitypo
 
 NSGo's current web renderer (`github.com/nsgo-dev/nsgo/internal/platform/web/dom.go`, `newDOM`) attempts one `new Function` probe inside `recover()` and falls back when CSP refuses it, emitting a single `script-src` / `blockedURI: "eval"` violation from `wasm_exec.<hash>.js`. The harness allows at most that one known fallback event and fails on any other `securitypolicyviolation`, CSP console error, or uncaught `pageerror`. When upstream NSGo removes the `new Function` probe, the check continues to pass with zero violations and the single-event exemption can be deleted.
 
+When the test fails, the harness prints what the page logged to its console and threw. An app that exits before it draws leaves the page blank and says why only there, and without those lines the job reports nothing but a timeout waiting for the sign-in form.
+
 In `finally`, the harness closes the browser and browser server, tracks the Chromium PID from `browserServer.process().pid`, force-kills if still alive, and fails if the browser process remains; it also shuts down the Go helper process group and every daemon subprocess and deletes the temporary work directory.
 
 ## Alternatives considered
