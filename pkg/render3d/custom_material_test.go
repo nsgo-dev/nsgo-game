@@ -2,13 +2,10 @@ package render3d_test
 
 import (
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -496,7 +493,7 @@ func TestCustomMaterialDrawsInGPUViewProfiles(t *testing.T) {
 }
 
 func TestCustomMaterialCompilesForEveryBackend(t *testing.T) {
-	// Verify CompileCheck passes for both WGSL and Kage shaders, and inspect the PipelineCache artifacts to confirm all 5 NSGo backend targets (MSL, HLSL, GLSL 3.30, GLSL ES 3.00 / WebGL 2, and WGSL) emit non-empty sources.
+	// Verify CompileCheck passes for both WGSL and Kage shaders, and translate the material's shader to confirm all 5 NSGo backend targets (MSL, HLSL, GLSL 3.30, GLSL ES 3.00 / WebGL 2, and WGSL) emit non-empty sources.
 	cases := []struct {
 		name string
 		desc render3d.CustomShaderDesc
@@ -521,76 +518,41 @@ func TestCustomMaterialCompilesForEveryBackend(t *testing.T) {
 		},
 	}
 
-	type cachedArtifacts struct {
-		Artifacts struct {
-			MSLSource          string `json:"msl_source"`
-			HLSLVertexSource   string `json:"hlsl_vertex_source"`
-			HLSLPixelSource    string `json:"hlsl_pixel_source"`
-			GLSLVertexSource   string `json:"glsl_vertex_source"`
-			GLSLFragmentSource string `json:"glsl_fragment_source"`
-			GLESVertexSource   string `json:"gles_vertex_source"`
-			GLESFragmentSource string `json:"gles_fragment_source"`
-			WGSLSource         string `json:"wgsl_source"`
-		} `json:"artifacts"`
-	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := render3d.CompileCheck(tc.desc.Source, tc.desc.Language, tc.desc.Params); err != nil {
 				t.Fatalf("CompileCheck(%s): %v", tc.name, err)
 			}
 
-			cacheDir := t.TempDir()
-			cache, err := gpu.NewPipelineCache(cacheDir)
-			if err != nil {
-				t.Fatalf("NewPipelineCache: %v", err)
-			}
 			sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
 			t.Cleanup(sr.Close)
-			dev := sr.Device()
-			dev.SetPipelineCache(cache)
-
-			mat, err := render3d.NewCustomMaterial(nil, dev, tc.desc)
+			mat, err := render3d.NewCustomMaterial(nil, sr.Device(), tc.desc)
 			if err != nil {
 				t.Fatalf("NewCustomMaterial(%s): %v", tc.name, err)
 			}
 			t.Cleanup(func() { _ = mat.Close() })
 
-			entries, err := os.ReadDir(cacheDir)
+			mod, err := gpu.CompileWGSL(mat.WGSL())
 			if err != nil {
-				t.Fatalf("ReadDir cache: %v", err)
+				t.Fatalf("CompileWGSL(%s): %v", tc.name, err)
 			}
-			var jsonFiles []string
-			for _, e := range entries {
-				if strings.HasSuffix(e.Name(), ".json") {
-					jsonFiles = append(jsonFiles, filepath.Join(cacheDir, e.Name()))
-				}
-			}
-			if len(jsonFiles) == 0 {
-				t.Fatal("expected pipeline cache to emit compiled backend artifact JSON")
-			}
-			raw, err := os.ReadFile(jsonFiles[0])
+			src, err := gpu.TranslateShaderModule(mod)
 			if err != nil {
-				t.Fatalf("ReadFile artifact: %v", err)
+				t.Fatalf("TranslateShaderModule(%s): %v", tc.name, err)
 			}
-			var rec cachedArtifacts
-			if err := json.Unmarshal(raw, &rec); err != nil {
-				t.Fatalf("Unmarshal artifact: %v", err)
-			}
-			art := rec.Artifacts
-			if art.MSLSource == "" {
+			if src.MSL == "" {
 				t.Error("missing compiled MSL source (macOS/iOS)")
 			}
-			if art.HLSLVertexSource == "" || art.HLSLPixelSource == "" {
+			if src.HLSLVertex == "" || src.HLSLPixel == "" {
 				t.Error("missing compiled HLSL sources (Windows D3D11)")
 			}
-			if art.GLSLVertexSource == "" || art.GLSLFragmentSource == "" {
+			if src.GLSLVertex == "" || src.GLSLFragment == "" {
 				t.Error("missing compiled GLSL 3.30 sources (Linux OpenGL)")
 			}
-			if art.GLESVertexSource == "" || art.GLESFragmentSource == "" {
+			if src.GLESVertex == "" || src.GLESFragment == "" {
 				t.Error("missing compiled GLSL ES 3.00 sources (WebGL 2 / Android GLES 3.0)")
 			}
-			if art.WGSLSource == "" {
+			if src.WGSL == "" {
 				t.Error("missing compiled WGSL source (WebGPU)")
 			}
 		})

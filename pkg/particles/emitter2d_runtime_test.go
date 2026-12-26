@@ -185,7 +185,7 @@ func TestEmitterTintAttenuatesGradientTrail(t *testing.T) {
 		switch op.Kind {
 		case core.DrawFillGradient:
 			gradients++
-			for _, s := range op.Gradient.Stops {
+			for _, s := range d.OpGradient(op).Stops {
 				if s.Color&0xff > 0x40 {
 					t.Fatalf("gradient stop %#08x keeps alpha above the tint's 0x40", uint32(s.Color))
 				}
@@ -206,7 +206,7 @@ func TestEmitterTintAttenuatesGradientTrail(t *testing.T) {
 	e.Draw(d)
 	for i := range d.Ops {
 		if op := &d.Ops[i]; op.Kind == core.DrawFillGradient {
-			for _, s := range op.Gradient.Stops {
+			for _, s := range d.OpGradient(op).Stops {
 				if s.Color&0xff00ff00 != 0 {
 					t.Fatalf("gradient stop %#08x keeps red or blue under a green tint", uint32(s.Color))
 				}
@@ -223,7 +223,7 @@ func TestEmitterTintAttenuatesTexturedTrail(t *testing.T) {
 			case core.DrawImage:
 				n++
 			case core.DrawAlpha:
-				alphas = append(alphas, d.Ops[i].A)
+				alphas = append(alphas, d.Ops[i].A())
 			}
 		}
 		return n, alphas
@@ -293,7 +293,7 @@ func TestEffectPlayerTintReachesEmittersAndTrails(t *testing.T) {
 			}
 		case core.DrawFillGradient:
 			gradients++
-			for _, s := range op.Gradient.Stops {
+			for _, s := range d.OpGradient(op).Stops {
 				if s.Color&0xff > 0x40 || s.Color>>24 > 0x80 {
 					t.Fatalf("gradient stop %#08x not multiplied by the combined tint", uint32(s.Color))
 				}

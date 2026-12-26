@@ -1663,7 +1663,7 @@ func applyTransformOp(m affine2D, op core.DrawOp) affine2D {
 	case core.DrawScale:
 		return m.mul(affine2D{a: float64(op.X), d: float64(op.Y)})
 	case core.DrawRotate:
-		sin, cos := math.Sincos(float64(op.A))
+		sin, cos := math.Sincos(float64(op.A()))
 		return m.mul(affine2D{a: cos, b: sin, c: -sin, d: cos})
 	case core.DrawTransform:
 		return m.mul(affine2D{

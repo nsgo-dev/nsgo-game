@@ -480,7 +480,7 @@ func (m Mask) drawOffscreen(d *core.Drawing, draw func(*core.Drawing)) {
 	}
 	offDraw.Save()
 	if probe != nil && maskCanReplayDrawing(probe) {
-		maskReplayDrawing(offDraw, probe)
+		offDraw.AppendDrawing(probe)
 	} else {
 		draw(offDraw)
 	}
@@ -745,7 +745,7 @@ func drawingTransformScale(d *core.Drawing) float32 {
 		case core.DrawScale:
 			cur = cur.Mul(math2d.Scale(op.X, op.Y))
 		case core.DrawRotate:
-			cur = cur.Mul(math2d.Rotate(op.A))
+			cur = cur.Mul(math2d.Rotate(op.A()))
 		case core.DrawTransform:
 			cur = cur.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
 		case core.DrawSetTransform:
@@ -904,7 +904,7 @@ func maskDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 		case core.DrawScale:
 			cur.xform = cur.xform.Mul(math2d.Scale(op.X, op.Y))
 		case core.DrawRotate:
-			cur.xform = cur.xform.Mul(math2d.Rotate(op.A))
+			cur.xform = cur.xform.Mul(math2d.Rotate(op.A()))
 		case core.DrawTransform:
 			cur.xform = cur.xform.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
 		case core.DrawSetTransform:
@@ -927,13 +927,13 @@ func maskDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 		case core.DrawRect, core.DrawRoundRect:
 			addPathRect(op.X, op.Y, op.W, op.H)
 		case core.DrawArc:
-			r := float32(math.Abs(float64(op.R)))
+			r := float32(math.Abs(float64(op.R())))
 			if r > 0 {
 				addPathRect(op.X-r, op.Y-r, 2*r, 2*r)
 			}
 		case core.DrawEllipse:
-			rx := float32(math.Abs(float64(op.R)))
-			ry := float32(math.Abs(float64(op.RY)))
+			rx := float32(math.Abs(float64(op.R())))
+			ry := float32(math.Abs(float64(op.RY())))
 			if ry == 0 {
 				ry = rx
 			}
@@ -954,16 +954,17 @@ func maskDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 		case core.DrawShader:
 			add(math2d.Rect{X: op.X, Y: op.Y, W: op.W, H: op.H})
 		case core.DrawFillText, core.DrawStrokeText:
-			if op.Text == "" {
+			text, font := d.OpText(op), d.OpFont(op)
+			if text == "" {
 				continue
 			}
-			m := d.TextMetrics(op.Text, op.Font)
-			w := max(m.Width, float32(len([]rune(op.Text)))*6)
+			m := d.TextMetrics(text, font)
+			w := max(m.Width, float32(len([]rune(text)))*6)
 			asc := max(m.Ascent, 7)
 			desc := max(m.Descent, 2)
-			if op.Font.Size > 0 {
-				asc = max(asc, float32(op.Font.Size))
-				desc = max(desc, float32(op.Font.Size)*0.35)
+			if font.Size > 0 {
+				asc = max(asc, float32(font.Size))
+				desc = max(desc, float32(font.Size)*0.35)
 			}
 			pad := float32(1)
 			if op.Kind == core.DrawStrokeText {
@@ -1040,39 +1041,4 @@ func maskCanReplayDrawing(src *core.Drawing) bool {
 		}
 	}
 	return true
-}
-
-func maskReplayDrawing(dst, src *core.Drawing) {
-	if dst == nil || src == nil || len(src.Ops) == 0 {
-		return
-	}
-	imgBase := int32(len(dst.Images))
-	if len(src.Images) > 0 {
-		dst.Images = append(dst.Images, src.Images...)
-	}
-	spriteBase := int32(len(dst.Sprites))
-	if len(src.Sprites) > 0 {
-		dst.Sprites = append(dst.Sprites, src.Sprites...)
-	}
-	vertBase := int32(len(dst.Vertices))
-	if len(src.Vertices) > 0 {
-		dst.Vertices = append(dst.Vertices, src.Vertices...)
-	}
-	for i := range src.Ops {
-		op := src.Ops[i]
-		if op.Kind == core.DrawShader {
-			dst.DrawShader(op.Shader, op.X, op.Y, op.W, op.H)
-			continue
-		}
-		if op.ImageIndex > 0 {
-			op.ImageIndex += imgBase
-		}
-		if op.SpriteLen > 0 {
-			op.SpriteStart += spriteBase
-		}
-		if op.VertexLen > 0 {
-			op.VertexStart += vertBase
-		}
-		dst.Ops = append(dst.Ops, op)
-	}
 }

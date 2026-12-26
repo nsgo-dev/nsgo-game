@@ -162,7 +162,7 @@ func TestLayeredTilemapDrawsVisibleTilesAndAnimates(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("scene").Ops, app.Find("hand").Ops)
+	sameOps(t, app.Find("scene").Drawing, app.Find("hand").Drawing)
 	// Drawing every tile adds the rest of the floor: two more solid tiles and the flipped ledge, drawn under a flip transform.
 	if got := countImageDraws(app.Find("all").Ops); got != 6 {
 		t.Fatalf("DrawAllTiles drew %d tiles, want 6", got)
@@ -182,7 +182,7 @@ func TestLayeredTilemapDrawsVisibleTilesAndAnimates(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app2.Find("scene").Ops, app2.Find("hand").Ops)
+	sameOps(t, app2.Find("scene").Drawing, app2.Find("hand").Drawing)
 }
 
 // countImageDraws counts the image draws among ops.

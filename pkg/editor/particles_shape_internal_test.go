@@ -71,8 +71,8 @@ func TestParticleViewportOverlayDrawsLineAndAnnulusShapes(t *testing.T) {
 	zoom := strokeScale(m)
 	var radii []float32
 	for _, op := range d.Ops {
-		if op.Kind == core.DrawArc && op.R > 6 {
-			radii = append(radii, op.R)
+		if op.Kind == core.DrawArc && op.R() > 6 {
+			radii = append(radii, op.R())
 		}
 	}
 	if len(radii) != 2 || !near(radii[0], 30*zoom) || !near(radii[1], 10*zoom) {

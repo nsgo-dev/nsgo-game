@@ -190,7 +190,7 @@ func drawingZoom(d *core.Drawing) float32 {
 				d: cur.d * sy,
 			}
 		case core.DrawRotate:
-			sin, cos := math.Sincos(float64(op.A))
+			sin, cos := math.Sincos(float64(op.A()))
 			cur = linear2D{
 				a: cur.a*cos + cur.c*sin,
 				b: cur.b*cos + cur.d*sin,

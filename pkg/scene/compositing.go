@@ -529,7 +529,7 @@ func (g *CanvasGroup) drawSubtree(dst *core.Drawing, stats *sprite.DrawCounter, 
 	}
 	if g.Draw != nil {
 		if probedDraw != nil {
-			replayDrawing(dst, probedDraw)
+			dst.AppendDrawing(probedDraw)
 		} else {
 			g.Draw(dst)
 		}
@@ -917,7 +917,7 @@ func (g *CachedGroup) recordCallback(offDraw *core.Drawing) {
 	}
 	if g.Draw != nil {
 		if g.pendingProbedDraw != nil {
-			replayDrawing(offDraw, g.pendingProbedDraw)
+			offDraw.AppendDrawing(g.pendingProbedDraw)
 		} else {
 			g.Draw(offDraw)
 		}
@@ -1332,7 +1332,7 @@ func (b *BackBufferCopy) finalizeSegment(
 		} else if canReplayDrawing(curBuf) {
 			capDraw = core.NewDrawing(nil)
 			capDraw.Translate(-x0, -y0)
-			replayDrawing(capDraw, curBuf)
+			capDraw.AppendDrawing(curBuf)
 		} else {
 			// Non-replayable drawing with slots/viewpaints: wrap curBuf inside clamped natural bounds.
 			capDraw = core.NewDrawing(nil)
@@ -1433,7 +1433,7 @@ func (b *BackBufferCopy) finalizeSegment(
 		if x0 != 0 || y0 != 0 {
 			rectDraw.Translate(-x0, -y0)
 		}
-		replayDrawing(rectDraw, curBuf)
+		rectDraw.AppendDrawing(curBuf)
 		rectOff := &core.OffscreenCanvas{
 			ID:      capID,
 			Version: ver,
@@ -1455,7 +1455,7 @@ func (b *BackBufferCopy) finalizeSegment(
 			return curBuf
 		}
 		finalTarget.Save()
-		replayDrawing(finalTarget, curBuf)
+		finalTarget.AppendDrawing(curBuf)
 		finalTarget.Restore()
 		return finalTarget
 	}
@@ -1528,7 +1528,7 @@ func replayOrBlitFallback(dst, src *core.Drawing, viewport core.Size, passID uin
 	}
 	if canReplayDrawing(src) {
 		dst.Save()
-		replayDrawing(dst, src)
+		dst.AppendDrawing(src)
 		dst.Restore()
 		return
 	}

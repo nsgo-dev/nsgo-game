@@ -51,7 +51,7 @@ func TestGameAdvancesAndDrawsSprite(t *testing.T) {
 	if !ok {
 		t.Fatal("expected updated canvas drawing to include a sprite DrawImageFrom op")
 	}
-	if first.X == later.X && first.Y == later.Y && first.ImageIndex == later.ImageIndex {
+	if first.X == later.X && first.Y == later.Y && firstView.Drawing.OpImageIndex(&first) == laterView.Drawing.OpImageIndex(&later) {
 		t.Fatalf("expected sprite draw op to change after advancing time, still %+v", later)
 	}
 }

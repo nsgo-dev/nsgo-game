@@ -460,9 +460,10 @@ func TestTitleScreenTitlesTheWindowFromTheProject(t *testing.T) {
 // canvasTexts returns the texts the stage canvas drew last.
 func canvasTexts(app *nsgotest.App) map[string]bool {
 	texts := map[string]bool{}
-	for _, op := range app.Find("canvas").Ops {
+	d := app.Find("canvas").Drawing
+	for _, op := range d.Ops {
 		if op.Kind == core.DrawFillText {
-			texts[op.Text] = true
+			texts[d.OpText(&op)] = true
 		}
 	}
 	return texts

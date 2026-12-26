@@ -392,7 +392,7 @@ func drawDrawableModulated(d *core.Drawing, fn func(*core.Drawing), m layerModul
 		switch op.Kind {
 		case core.DrawAlpha:
 			if m.alpha < 1 {
-				op.A *= m.alpha
+				op.X1 *= m.alpha
 			}
 		case core.DrawFillColor, core.DrawStrokeColor:
 			if m.tinted {
@@ -400,11 +400,12 @@ func drawDrawableModulated(d *core.Drawing, fn func(*core.Drawing), m layerModul
 			}
 		case core.DrawImage:
 			if m.tinted {
-				if op.Tinted {
+				if op.Tinted() {
 					op.Color = multiplyColorRGBA(op.Color, m.tintRGB)
 				} else {
-					op.Tinted = true
-					op.Color = m.tintRGB
+					tinted := d.AtlasSpriteImageOp(op, op.X1, op.Y1, op.X2, op.Y2, op.X, op.Y, op.W, op.H, true, m.tintRGB)
+					tinted.Shader = op.Shader
+					*op = tinted
 				}
 			}
 		}

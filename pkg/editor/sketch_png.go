@@ -130,9 +130,9 @@ func (m sketchTextAffine) apply(x, y float64) (float64, float64) {
 	return m.a*x + m.c*y + m.e, m.b*x + m.d*y + m.f
 }
 
-// renderSketchOverlayTextPNG replays DrawFillText operations from ops onto pngBytes so
+// renderSketchOverlayTextPNG replays DrawFillText operations from d onto pngBytes so
 // numbered sketch badges and labels appear clearly in PNGs sent to the agent.
-func renderSketchOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, bool) {
+func renderSketchOverlayTextPNG(pngBytes []byte, d *core.Drawing) ([]byte, bool) {
 	src, err := png.Decode(bytes.NewReader(pngBytes))
 	if err != nil {
 		return pngBytes, false
@@ -154,7 +154,7 @@ func renderSketchOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, boo
 	var stack []state
 	drewAny := false
 
-	for _, op := range ops {
+	for _, op := range d.Ops {
 		switch op.Kind {
 		case core.DrawSave:
 			stack = append(stack, cur)
@@ -168,7 +168,7 @@ func renderSketchOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, boo
 		case core.DrawScale:
 			cur.m = cur.m.mul(sketchTextAffine{a: float64(op.X), d: float64(op.Y)})
 		case core.DrawRotate:
-			sn, cs := math.Sincos(float64(op.A))
+			sn, cs := math.Sincos(float64(op.A()))
 			cur.m = cur.m.mul(sketchTextAffine{a: cs, b: sn, c: -sn, d: cs})
 		case core.DrawTransform:
 			cur.m = cur.m.mul(sketchTextAffine{
@@ -185,9 +185,9 @@ func renderSketchOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, boo
 		case core.DrawFillColor:
 			cur.color = op.Color
 		case core.DrawAlpha:
-			cur.alpha = min(max(float64(op.A), 0), 1)
+			cur.alpha = min(max(float64(op.A()), 0), 1)
 		case core.DrawFillText:
-			if op.Text == "" {
+			if d.OpText(&op) == "" {
 				continue
 			}
 			px, py := cur.m.apply(float64(op.X), float64(op.Y))
@@ -206,7 +206,7 @@ func renderSketchOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, boo
 			pixScale := int(math.Round(scale))
 			ox := int(math.Round(px))
 			oy := int(math.Round(py)) - 7*pixScale
-			drawSketchBitmapString(dst, ox, oy, op.Text, cur.color, cur.alpha, pixScale)
+			drawSketchBitmapString(dst, ox, oy, d.OpText(&op), cur.color, cur.alpha, pixScale)
 			drewAny = true
 		}
 	}

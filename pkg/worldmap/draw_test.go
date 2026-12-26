@@ -3,9 +3,9 @@ package worldmap_test
 import (
 	"image/color"
 	"math"
-	"reflect"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/worldmap"
@@ -119,7 +119,7 @@ func TestWorldMapDrawsOnlyDiscoveredRooms(t *testing.T) {
 		t.Errorf("outside every room painted %v", c)
 	}
 
-	if !reflect.DeepEqual(ops.Ops, draw().Ops) {
+	if !optest.Equal(ops, draw()) {
 		t.Fatal("drawing the same map twice recorded different ops")
 	}
 }
@@ -215,7 +215,7 @@ func TestMinimapCentersOnThePlayerAndClips(t *testing.T) {
 
 	var again core.Drawing
 	m.DrawMinimap(&again, dst, player, 0.25, testStyle())
-	if !reflect.DeepEqual(d.Ops, again.Ops) {
+	if !optest.Equal(&d, &again) {
 		t.Fatal("minimap ops differ between identical draws")
 	}
 
@@ -228,7 +228,7 @@ func TestMinimapCentersOnThePlayerAndClips(t *testing.T) {
 		}
 		var got core.Drawing
 		m.DrawMinimap(&got, dst, player, scale, testStyle())
-		if !reflect.DeepEqual(got.Ops, unit.Ops) {
+		if !optest.Equal(&got, &unit) {
 			t.Fatalf("minimap at scale %v differs from scale 1", scale)
 		}
 	}
@@ -252,7 +252,7 @@ func TestWorldMapSkipsANonFinitePlayer(t *testing.T) {
 	for _, p := range []math2d.Vec2{{X: float32(math.NaN()), Y: 90}, {X: 100, Y: float32(math.Inf(1))}} {
 		var got core.Drawing
 		m.DrawWorldMap(&got, dst, "", &p, testStyle())
-		if !reflect.DeepEqual(got.Ops, want.Ops) {
+		if !optest.Equal(&got, &want) {
 			t.Fatalf("world map with player %v differs from one without a player", p)
 		}
 	}

@@ -963,7 +963,7 @@ func viewportImage(ctx context.Context, c *Call) (*Result, error) {
 	pngBytes := r.PNG
 	skippedOps := r.SkippedOps
 	if skippedOps["DrawFillText"] > 0 {
-		if rendered, ok := renderOverlayTextPNG(pngBytes, drawing.Ops); ok {
+		if rendered, ok := renderOverlayTextPNG(pngBytes, drawing); ok {
 			pngBytes = rendered
 			delete(skippedOps, "DrawFillText")
 			if len(skippedOps) == 0 {

@@ -304,7 +304,8 @@ func TestVirtualPadDrawRecordsExpectedOps(t *testing.T) {
 		}
 	})
 
-	ops := app.Find("pad").Ops
+	d := app.Find("pad").Drawing
+	ops := d.Ops
 	if len(ops) == 0 {
 		t.Fatal("VirtualPad.Draw recorded no ops")
 	}
@@ -315,7 +316,7 @@ func TestVirtualPadDrawRecordsExpectedOps(t *testing.T) {
 	for _, op := range ops {
 		counts[op.Kind]++
 		if op.Kind == core.DrawFillText {
-			labels = append(labels, op.Text)
+			labels = append(labels, d.OpText(&op))
 		}
 		if op.Kind == core.DrawFillColor {
 			if op.Color == style.KnobActiveFill {

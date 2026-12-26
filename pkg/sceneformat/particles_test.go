@@ -795,7 +795,7 @@ emitters:
 						}
 					case core.DrawFillGradient:
 						gradients++
-						for _, s := range op.Gradient.Stops {
+						for _, s := range dr.OpGradient(op).Stops {
 							if a := s.Color & 0xff; a > 0x40 {
 								t.Fatalf("trail gradient stop alpha = %#02x, want at most 0x40", uint32(a))
 							}

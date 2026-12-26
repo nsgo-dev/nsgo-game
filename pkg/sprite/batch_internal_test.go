@@ -80,9 +80,9 @@ func stamps(t testing.TB, d *core.Drawing) []stamp {
 		case core.DrawTransform:
 			cur.m = mul(cur.m, [6]float64{f(op.X1), f(op.Y1), f(op.X2), f(op.Y2), f(op.X), f(op.Y)})
 		case core.DrawAlpha:
-			cur.alpha = f(op.A)
+			cur.alpha = f(op.A())
 		case core.DrawComposite:
-			cur.composite = op.Composite
+			cur.composite = op.Composite()
 		case core.DrawBeginPath:
 			path = ""
 		case core.DrawRect, core.DrawArc, core.DrawEllipse, core.DrawMoveTo, core.DrawLineTo, core.DrawClosePath:
@@ -98,7 +98,7 @@ func stamps(t testing.TB, d *core.Drawing) []stamp {
 				alpha:     cur.alpha,
 				composite: cur.composite,
 				clip:      cur.clip,
-				sampling:  op.Sampling,
+				sampling:  op.Sampling(),
 			})
 		case core.DrawAtlas:
 			for _, s := range d.AtlasSprites(&op) {
@@ -118,7 +118,7 @@ func stamps(t testing.TB, d *core.Drawing) []stamp {
 					alpha:     cur.alpha * alpha,
 					composite: cur.composite,
 					clip:      cur.clip,
-					sampling:  op.Sampling,
+					sampling:  op.Sampling(),
 				})
 			}
 		default:
@@ -326,7 +326,7 @@ func TestAFadedRunDrawsItsAlphasInPlaceOfTheDrawings(t *testing.T) {
 		kinds[i] = op.Kind
 	}
 	want := []core.DrawKind{core.DrawSave, core.DrawAlpha, core.DrawAtlas, core.DrawRestore, core.DrawAtlas}
-	if !slices.Equal(kinds, want) || d.Ops[1].A != 1 {
+	if !slices.Equal(kinds, want) || d.Ops[1].A() != 1 {
 		t.Fatalf("recorded %v, want %v with the alpha set to 1", kinds, want)
 	}
 	sprites := d.AtlasSprites(&d.Ops[2])

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
@@ -121,19 +122,19 @@ func TestDeterminismUnderLoop(t *testing.T) {
 	}
 	assertParticlesIdentical(t, e1.Particles(), e2.Particles())
 
-	ops1 := app.Find("e1").Ops
-	ops2 := app.Find("e2").Ops
-	opsDiff := app.Find("diff").Ops
-	if len(ops1) == 0 {
+	d1 := app.Find("e1").Drawing
+	d2 := app.Find("e2").Drawing
+	dDiff := app.Find("diff").Drawing
+	if len(d1.Ops) == 0 {
 		t.Fatal("expected draw ops from emitter")
 	}
-	if !reflect.DeepEqual(ops1, ops2) {
-		t.Fatalf("same-seed emitters drew different ops:\ne1: %+v\ne2: %+v", ops1, ops2)
+	if !optest.Equal(d1, d2) {
+		t.Fatalf("same-seed emitters drew different ops:\ne1: %+v\ne2: %+v", d1.Ops, d2.Ops)
 	}
 	if reflect.DeepEqual(e1.Particles(), eDiff.Particles()) {
 		t.Fatal("different seeds produced identical particles")
 	}
-	if reflect.DeepEqual(ops1, opsDiff) {
+	if optest.Equal(d1, dDiff) {
 		t.Fatal("different seeds produced identical draw ops")
 	}
 

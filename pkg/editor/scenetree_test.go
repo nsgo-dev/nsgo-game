@@ -2,9 +2,9 @@ package editor_test
 
 import (
 	"bytes"
-	"fmt"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -226,7 +226,6 @@ func TestHiddenObjectsAreNotDrawnInEitherViewport(t *testing.T) {
 			return core.View{Children: []core.Node{canvas("shown", shown), canvas("hidden", hidden), canvas("deleted", deleted)}}
 		})
 		shownView, hiddenView, deletedView := app.Find("shown"), app.Find("hidden"), app.Find("deleted")
-		shownOps, hiddenOps, deletedOps := shownView.Ops, hiddenView.Ops, deletedView.Ops
 		if mode == editor.ViewMode2D {
 			gametest.AssertSameImages(t, hiddenView.Drawing, deletedView.Drawing)
 			if len(gametest.ImageDraws(shownView.Drawing)) == len(gametest.ImageDraws(hiddenView.Drawing)) {
@@ -234,10 +233,10 @@ func TestHiddenObjectsAreNotDrawnInEitherViewport(t *testing.T) {
 			}
 			continue
 		}
-		if got, want := fmt.Sprint(hiddenOps), fmt.Sprint(deletedOps); got != want {
-			t.Fatalf("3D: the viewport with the ship hidden draws\n%s\nwant as with it deleted:\n%s", got, want)
+		if !optest.Equal(hiddenView.Drawing, deletedView.Drawing) {
+			t.Fatalf("3D: the viewport with the ship hidden draws\n%+v\nwant as with it deleted:\n%+v", hiddenView.Ops, deletedView.Ops)
 		}
-		if fmt.Sprint(shownOps) == fmt.Sprint(hiddenOps) {
+		if optest.Equal(shownView.Drawing, hiddenView.Drawing) {
 			t.Fatal("3D: hiding the ship changed nothing drawn")
 		}
 	}

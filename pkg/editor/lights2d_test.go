@@ -217,7 +217,7 @@ func TestEditorPlacedLightAndOccluderMatchGameShadowAndRoundTrip(t *testing.T) {
 		}
 		n := 0
 		for _, op := range d.Ops {
-			if op.Kind == core.DrawFillGradient && op.Gradient != nil && op.Gradient.Radial {
+			if op.Kind == core.DrawFillGradient && d.OpGradient(&op) != nil && d.OpGradient(&op).Radial {
 				n++
 			}
 		}

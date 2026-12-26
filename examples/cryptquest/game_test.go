@@ -138,11 +138,11 @@ func TestElderNPCDialogueMultiPageTypewriterAndClose(t *testing.T) {
 	}
 
 	// Verify canvas recorded DrawFillText operations for speaker, page counter, and body.
-	ops := app.Find("id:game-canvas").Ops
+	canvas := app.Find("id:game-canvas").Drawing
 	var drawnTexts []string
-	for _, op := range ops {
+	for _, op := range canvas.Ops {
 		if op.Kind == core.DrawFillText {
-			drawnTexts = append(drawnTexts, op.Text)
+			drawnTexts = append(drawnTexts, canvas.OpText(&op))
 		}
 	}
 	joined := strings.Join(drawnTexts, " | ")

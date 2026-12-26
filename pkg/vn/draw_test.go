@@ -42,7 +42,8 @@ func TestDrawTurnsRotatedPortraitsBack(t *testing.T) {
 		}
 	})
 	images := 0
-	for _, op := range app.Find("stage").Ops {
+	stage := app.Find("stage").Drawing
+	for _, op := range stage.Ops {
 		if op.Kind != core.DrawImage {
 			continue
 		}
@@ -92,9 +93,10 @@ func TestDrawShowsChoicesOfANodeOpeningWithThem(t *testing.T) {
 		}
 	})
 	texts := map[string]bool{}
-	for _, op := range app.Find("stage").Ops {
+	stage := app.Find("stage").Drawing
+	for _, op := range stage.Ops {
 		if op.Kind == core.DrawFillText {
-			texts[op.Text] = true
+			texts[stage.OpText(&op)] = true
 		}
 	}
 	if !texts["Stay"] || !texts["Leave"] {
@@ -116,8 +118,9 @@ func TestDrawBacklogShowsAnEntryTallerThanTheStage(t *testing.T) {
 		t.Fatalf("DrawBacklog drew %d entries, want the one", drawn)
 	}
 	named := false
-	for _, op := range app.Find("log").Ops {
-		named = named || (op.Kind == core.DrawFillText && op.Text == "Aiko")
+	log := app.Find("log").Drawing
+	for _, op := range log.Ops {
+		named = named || (op.Kind == core.DrawFillText && log.OpText(&op) == "Aiko")
 	}
 	if !named {
 		t.Fatal("the entry's name was not drawn")
@@ -142,16 +145,16 @@ func TestDrawRecordsStage(t *testing.T) {
 			},
 		}}
 	})
-	ops := app.Find("stage").Ops
+	stage := app.Find("stage").Drawing
 	images, texts, dimmed := 0, map[string]bool{}, false
-	for _, op := range ops {
+	for _, op := range stage.Ops {
 		switch op.Kind {
 		case core.DrawImage:
 			images++
 		case core.DrawFillText:
-			texts[op.Text] = true
+			texts[stage.OpText(&op)] = true
 		case core.DrawAlpha:
-			dimmed = dimmed || op.A == 0.5
+			dimmed = dimmed || op.A() == 0.5
 		}
 	}
 	if images != 2 {
@@ -167,8 +170,9 @@ func TestDrawRecordsStage(t *testing.T) {
 		t.Fatalf("no line text among %v", texts)
 	}
 	logged := false
-	for _, op := range app.Find("log").Ops {
-		logged = logged || (op.Kind == core.DrawFillText && op.Text == "Aiko")
+	log := app.Find("log").Drawing
+	for _, op := range log.Ops {
+		logged = logged || (op.Kind == core.DrawFillText && log.OpText(&op) == "Aiko")
 	}
 	if !logged {
 		t.Fatal("the backlog drew no entry")

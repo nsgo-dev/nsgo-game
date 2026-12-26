@@ -190,7 +190,7 @@ func compositeCanvasOpsOver3D(base *image.RGBA, d *core.Drawing) *image.RGBA {
 			cur.sx *= op.X
 			cur.sy *= op.Y
 		case core.DrawAlpha:
-			cur.alpha = op.A
+			cur.alpha = op.A()
 		case core.DrawFillColor:
 			cur.fill = op.Color
 		case core.DrawBeginPath:

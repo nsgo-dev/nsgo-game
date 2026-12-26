@@ -162,10 +162,10 @@ func TestVisualLogPanelFiltersAndTimelineScrubRedrawsShapes(t *testing.T) {
 	if vpBefore == nil {
 		t.Fatal("missing editor-viewport")
 	}
-	if !hasDrawTextContaining(vpBefore.Ops, "patrol") {
+	if !hasDrawTextContaining(vpBefore.Drawing, "patrol") {
 		t.Fatal("expected step 12 viewport drawing to include 'patrol' shape label")
 	}
-	if hasDrawTextContaining(vpBefore.Ops, "blocked") {
+	if hasDrawTextContaining(vpBefore.Drawing, "blocked") {
 		t.Fatal("step 12 viewport drawing should not include step 14 'blocked' label")
 	}
 
@@ -204,10 +204,10 @@ func TestVisualLogPanelFiltersAndTimelineScrubRedrawsShapes(t *testing.T) {
 
 	// Verify step 14 shapes replaced step 12 shapes on the paused viewport.
 	vpAfter := app.Find("id:editor-viewport")
-	if !hasDrawTextContaining(vpAfter.Ops, "blocked") {
+	if !hasDrawTextContaining(vpAfter.Drawing, "blocked") {
 		t.Fatal("expected step 14 viewport drawing to include 'blocked' shape label")
 	}
-	if hasDrawTextContaining(vpAfter.Ops, "patrol") {
+	if hasDrawTextContaining(vpAfter.Drawing, "patrol") {
 		t.Fatal("step 14 viewport drawing should no longer include step 12 'patrol' label")
 	}
 
@@ -248,9 +248,9 @@ func TestVisualLogPanelFiltersAndTimelineScrubRedrawsShapes(t *testing.T) {
 	}
 }
 
-func hasDrawTextContaining(ops []core.DrawOp, substr string) bool {
-	for _, op := range ops {
-		if op.Kind == core.DrawFillText && strings.Contains(op.Text, substr) {
+func hasDrawTextContaining(d *core.Drawing, substr string) bool {
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawFillText && strings.Contains(d.OpText(&op), substr) {
 			return true
 		}
 	}

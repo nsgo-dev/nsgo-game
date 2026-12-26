@@ -38,7 +38,7 @@ skins:
 		t.Fatalf("zero Tint drew %d images, want 1", len(imgs))
 	}
 	for _, op := range d0.Ops {
-		if op.Kind == core.DrawImage && op.Tinted {
+		if op.Kind == core.DrawImage && op.Tinted() {
 			t.Fatalf("zero Tint unexpectedly emitted tinted DrawImage: %#08x", uint32(op.Color))
 		}
 	}
@@ -52,12 +52,12 @@ skins:
 	var lastAlpha float32 = 1
 	for _, op := range d1.Ops {
 		if op.Kind == core.DrawAlpha {
-			lastAlpha = op.A
+			lastAlpha = op.A()
 		}
 		if op.Kind == core.DrawImage {
 			found = true
-			if !op.Tinted || op.Color != core.RGB(0xff8040) {
-				t.Fatalf("tinted skeleton color = (tinted=%v, %#08x), want (true, %#08x)", op.Tinted, uint32(op.Color), uint32(core.RGB(0xff8040)))
+			if !op.Tinted() || op.Color != core.RGB(0xff8040) {
+				t.Fatalf("tinted skeleton color = (tinted=%v, %#08x), want (true, %#08x)", op.Tinted(), uint32(op.Color), uint32(core.RGB(0xff8040)))
 			}
 			wantAlpha := float32(0.5) * (128.0 / 255.0)
 			if !(math.Abs(float64(lastAlpha-wantAlpha)) <= 1e-3) {

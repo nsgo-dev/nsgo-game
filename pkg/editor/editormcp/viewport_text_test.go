@@ -22,27 +22,23 @@ func TestRenderOverlayTextPNGGuardsNonFiniteAndHugeScale(t *testing.T) {
 	inf := float32(math.Inf(1))
 
 	// Non-finite positions and transforms must be skipped safely without panicking or hanging.
-	badOps := []core.DrawOp{
-		{Kind: core.DrawFillColor, Color: core.RGBA(0xFFFFFF, 1)},
-		{Kind: core.DrawFillText, X: nan, Y: 10, Text: "nan"},
-		{Kind: core.DrawFillText, X: inf, Y: 10, Text: "inf"},
-		{Kind: core.DrawFillText, X: 1e20, Y: 10, Text: "huge-pos"},
-		{Kind: core.DrawSave},
-		{Kind: core.DrawScale, X: inf, Y: 1},
-		{Kind: core.DrawFillText, X: 4, Y: 16, Text: "inf-scale"},
-		{Kind: core.DrawRestore},
-	}
-	if _, ok := renderOverlayTextPNG(basePNG, badOps); ok {
+	bad := new(core.Drawing).SetFillColor(core.RGBA(0xFFFFFF, 1)).
+		FillText("nan", nan, 10, core.Font{}).
+		FillText("inf", inf, 10, core.Font{}).
+		FillText("huge-pos", 1e20, 10, core.Font{}).
+		Save().
+		Scale(inf, 1).
+		FillText("inf-scale", 4, 16, core.Font{}).
+		Restore()
+	if _, ok := renderOverlayTextPNG(basePNG, bad); ok {
 		t.Fatal("expected non-finite / out-of-range text ops to be skipped")
 	}
 
 	// Extreme finite scale must be clamped to maxOverlayTextPixScale rather than overflowing or hanging.
-	hugeScaleOps := []core.DrawOp{
-		{Kind: core.DrawFillColor, Color: core.RGBA(0xFFFFFF, 1)},
-		{Kind: core.DrawScale, X: 1e30, Y: 1e30},
-		{Kind: core.DrawFillText, X: 0, Y: 0, Text: "A"},
-	}
-	if _, ok := renderOverlayTextPNG(basePNG, hugeScaleOps); !ok {
+	hugeScale := new(core.Drawing).SetFillColor(core.RGBA(0xFFFFFF, 1)).
+		Scale(1e30, 1e30).
+		FillText("A", 0, 0, core.Font{})
+	if _, ok := renderOverlayTextPNG(basePNG, hugeScale); !ok {
 		t.Fatal("expected clamped huge-scale text op at origin to render cleanly without overflow")
 	}
 }

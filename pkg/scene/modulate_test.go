@@ -87,12 +87,12 @@ func TestLayerTintOpacityAndSceneTint(t *testing.T) {
 	var imgAlpha float32 = 1
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawAlpha {
-			imgAlpha = op.A
+			imgAlpha = op.A()
 		}
 		if op.Kind == core.DrawImage {
 			foundImg = true
-			if !op.Tinted || op.Color != wantSpriteTint {
-				t.Fatalf("sprite draw tint = (tinted=%v, color=%#08x), want (true, %#08x)", op.Tinted, uint32(op.Color), uint32(wantSpriteTint))
+			if !op.Tinted() || op.Color != wantSpriteTint {
+				t.Fatalf("sprite draw tint = (tinted=%v, color=%#08x), want (true, %#08x)", op.Tinted(), uint32(op.Color), uint32(wantSpriteTint))
 			}
 			if !(math.Abs(float64(imgAlpha-0.25)) <= 1e-4) {
 				t.Fatalf("sprite draw alpha = %v, want 0.25", imgAlpha)

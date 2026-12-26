@@ -2354,7 +2354,7 @@ func TestStylizedReviewRegressions(t *testing.T) {
 	}
 	defer roTex.Close()
 	stencilTex, err := dev.CreateTexture(nil, gpu.TextureDesc{
-		Label: "bad.stencil", Width: 16, Height: 16, Format: gpu.FormatStencil8, Usage: gpu.TextureSampled | gpu.TextureRenderAttachment,
+		Label: "bad.stencil", Width: 16, Height: 16, Format: gpu.FormatStencil8, Usage: gpu.TextureRenderAttachment,
 	})
 	if err != nil {
 		t.Fatal(err)

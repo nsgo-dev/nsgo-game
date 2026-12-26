@@ -23,7 +23,7 @@ type Options struct {
 
 // RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels. It implements all 26 W3C Compositing and Blending Level 1 core.CompositeOp modes (Porter-Duff and separable/non-separable Photoshop blend modes), scanline NonZero and EvenOdd clipping (DrawClip / Drawing.ClipPath), and bitmap FillText and StrokeText with recorded alignment and baseline offsets. A size that is not positive gives an empty image.
 //
-// Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetLineWidth, SetLineDash, SetShadow, SetComposite, Clear, Clip / ClipEvenOdd / ClipPath, Rect + Fill/Stroke (including FillRect and StrokeRect), RoundRect, Arc, Ellipse, polygon and Bezier paths (MoveTo, LineTo, QuadTo, CubicTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom (including offscreen drawings), DrawAtlas, and DrawVertices. Images and atlas sprites resolve against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require.
+// Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetLineWidth, SetLineDash, SetShadow, SetComposite, Clear, Clip / ClipEvenOdd / ClipPath, Rect + Fill/Stroke (including FillRect and StrokeRect), RoundRect, Arc, Ellipse, polygon and Bezier paths (MoveTo, LineTo, QuadTo, CubicTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom (including offscreen drawings), DrawAtlas, and DrawVertices. Texts, dashes, images and atlas sprites resolve against the drawing's own buffers, which the operations index.
 //
 // An image, atlas or vertices op shaded by a program (Drawing.SetShader) draws as the program does when the program has a CPU reference: the ColorMatrix and Effect paints package sprite makes in a program that links softraster, drawn as sprite's CPU fallback (-tags nsgo_noshader) draws them. The reference shades each texel of the source image before it is sampled. Any other shaded op draws as a platform without canvas shading draws it, an image unshaded and a DrawShader not at all; RenderOpsReport counts those ops.
 func RenderOps(width, height int, d *core.Drawing, opt Options) *image.RGBA {
@@ -183,7 +183,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 		case core.DrawScale:
 			cur.m = cur.m.mul(affine{a: float64(op.X), d: float64(op.Y)})
 		case core.DrawRotate:
-			sin, cos := math.Sincos(float64(op.A))
+			sin, cos := math.Sincos(float64(op.A()))
 			cur.m = cur.m.mul(affine{a: cos, b: sin, c: -sin, d: cos})
 		case core.DrawTransform:
 			cur.m = cur.m.mul(affine{
@@ -198,7 +198,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				e: float64(op.X), f: float64(op.Y),
 			})
 		case core.DrawAlpha:
-			cur.alpha = clamp01(float64(op.A))
+			cur.alpha = clamp01(float64(op.A()))
 		case core.DrawFillColor:
 			cur.fillColor = op.Color
 		case core.DrawStrokeColor:
@@ -209,27 +209,27 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			}
 		case core.DrawLineDash:
 			cur.dash = nil
-			if op.Dash != nil && len(*op.Dash) > 0 {
-				d := make([]float64, 0, len(*op.Dash))
-				for _, v := range *op.Dash {
+			if lengths := d.OpDash(&op); lengths != nil && len(*lengths) > 0 {
+				dash := make([]float64, 0, len(*lengths))
+				for _, v := range *lengths {
 					if v > 0 {
-						d = append(d, float64(v))
+						dash = append(dash, float64(v))
 					}
 				}
-				if len(d) > 0 {
-					if len(d)%2 == 1 {
-						d = append(d, d...)
+				if len(dash) > 0 {
+					if len(dash)%2 == 1 {
+						dash = append(dash, dash...)
 					}
-					cur.dash = d
+					cur.dash = dash
 				}
 			}
 		case core.DrawComposite:
-			cur.composite = op.Composite
+			cur.composite = op.Composite()
 		case core.DrawShadow:
 			cur.shadowColor = op.Color
 			cur.shadowDX = float64(op.X)
 			cur.shadowDY = float64(op.Y)
-			if r := float64(op.R); r > 0 && !math.IsInf(r, 0) {
+			if r := float64(op.R()); r > 0 && !math.IsInf(r, 0) {
 				cur.shadowBlur = min(r, 64)
 			} else {
 				cur.shadowBlur = 0
@@ -246,11 +246,11 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				m: cur.m,
 			})
 		case core.DrawRoundRect:
-			if sub, ok := buildRoundRectSub(cur.m, float64(op.X), float64(op.Y), float64(op.W), float64(op.H), float64(op.R)); ok {
+			if sub, ok := buildRoundRectSub(cur.m, float64(op.X), float64(op.Y), float64(op.W), float64(op.H), float64(op.R())); ok {
 				subs = append(subs, sub)
 			}
 		case core.DrawArc:
-			if pts := buildArcPoints(cur.m, float64(op.X), float64(op.Y), float64(op.R), float64(op.R), float64(op.A0), float64(op.A1), op.CCW); len(pts) > 0 {
+			if pts := buildArcPoints(cur.m, float64(op.X), float64(op.Y), float64(op.R()), float64(op.R()), float64(op.A0()), float64(op.A1()), op.CCW()); len(pts) > 0 {
 				if len(curSub) == 0 && hasClosedPt {
 					curSub = []pathPt{closedPt}
 					hasClosedPt = false
@@ -258,7 +258,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				curSub = append(curSub, pts...)
 			}
 		case core.DrawEllipse:
-			rx, ry := float64(op.R), float64(op.RY)
+			rx, ry := float64(op.R()), float64(op.RY())
 			if ry == 0 {
 				ry = rx
 			}
@@ -367,7 +367,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			if len(curSub) >= 3 {
 				clipSubs = append(clipSubs, pathSub{pts: curSub, closed: true})
 			}
-			cur.clip = intersectClipPolygons(cur.clip, full, clipSubs, op.EvenOdd)
+			cur.clip = intersectClipPolygons(cur.clip, full, clipSubs, op.EvenOdd())
 		case core.DrawFill:
 			if cur.clip.empty() {
 				continue
@@ -419,7 +419,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 						return
 					}
 					if all := buildFillSubs(shift); len(all) > 0 {
-						fillPolygons(tmp, nil, all, op.EvenOdd, sr, sg, sb, sa, core.CompositeSourceOver)
+						fillPolygons(tmp, nil, all, op.EvenOdd(), sr, sg, sb, sa, core.CompositeSourceOver)
 					}
 				})
 				continue
@@ -442,7 +442,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				continue
 			}
 			if all := buildFillSubs(identityAffine()); len(all) > 0 {
-				fillPolygons(dst, cur.clip, all, op.EvenOdd, sr, sg, sb, sa, cur.composite)
+				fillPolygons(dst, cur.clip, all, op.EvenOdd(), sr, sg, sb, sa, cur.composite)
 			}
 		case core.DrawStroke:
 			if cur.clip.empty() {
@@ -494,7 +494,8 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			}
 			drawStroke(dst, cur.clip, identityAffine(), cur.composite)
 		case core.DrawFillText, core.DrawStrokeText:
-			if op.Text == "" || cur.clip.empty() {
+			text := d.OpText(&op)
+			if text == "" || cur.clip.empty() {
 				continue
 			}
 			textColor := cur.fillColor
@@ -523,13 +524,13 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 						if shA > 0 {
 							sx := tx + int(shift.e) + int(math.Round(cur.shadowDX))
 							sy := ty + int(shift.f) + int(math.Round(cur.shadowDY))
-							drawBitmapTextStyled(tmp, nil, sx, sy, op.Text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, core.CompositeSourceOver)
+							drawBitmapTextStyled(tmp, nil, sx, sy, text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, core.CompositeSourceOver)
 						}
 					}
 					if sa <= 0 {
 						return
 					}
-					drawBitmapTextStyled(tmp, nil, tx+int(shift.e), ty+int(shift.f), op.Text, sr, sg, sb, sa, scale, strokeRadius, 0, core.CompositeSourceOver)
+					drawBitmapTextStyled(tmp, nil, tx+int(shift.e), ty+int(shift.f), text, sr, sg, sb, sa, scale, strokeRadius, 0, core.CompositeSourceOver)
 				})
 				continue
 			}
@@ -538,13 +539,13 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				if shA > 0 {
 					sx := tx + int(math.Round(cur.shadowDX))
 					sy := ty + int(math.Round(cur.shadowDY))
-					drawBitmapTextStyled(dst, cur.clip, sx, sy, op.Text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, cur.composite)
+					drawBitmapTextStyled(dst, cur.clip, sx, sy, text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, cur.composite)
 				}
 			}
 			if sa <= 0 {
 				continue
 			}
-			drawBitmapTextStyled(dst, cur.clip, tx, ty, op.Text, sr, sg, sb, sa, scale, strokeRadius, 0, cur.composite)
+			drawBitmapTextStyled(dst, cur.clip, tx, ty, text, sr, sg, sb, sa, scale, strokeRadius, 0, cur.composite)
 		case core.DrawClear:
 			if cur.clip.empty() {
 				continue
@@ -597,7 +598,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 							dw, dh = sw, sh
 						}
 					}
-					drawTransformedImage(tmp, nil, shift.mul(cur.m), img, sx+float64(shadeShift.X), sy+float64(shadeShift.Y), sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, core.CompositeSourceOver)
+					drawTransformedImage(tmp, nil, shift.mul(cur.m), img, sx+float64(shadeShift.X), sy+float64(shadeShift.Y), sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted(), op.Color, core.CompositeSourceOver)
 				})
 				continue
 			}
@@ -625,7 +626,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 					dw, dh = sw, sh
 				}
 			}
-			drawTransformedImage(dst, cur.clip, cur.m, img, sx+float64(shadeShift.X), sy+float64(shadeShift.Y), sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color, cur.composite)
+			drawTransformedImage(dst, cur.clip, cur.m, img, sx+float64(shadeShift.X), sy+float64(shadeShift.Y), sw, sh, dx, dy, dw, dh, cur.alpha, op.Tinted(), op.Color, cur.composite)
 		case core.DrawAtlas:
 			if cur.clip.empty() {
 				continue
@@ -717,7 +718,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				if !(ptsW > 0) || !(ptsH > 0) || math.IsInf(ptsW, 0) || math.IsInf(ptsH, 0) {
 					return
 				}
-				drawVerticesMesh(target, target.Bounds(), clip, shift.mul(cur.m), img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, comp)
+				drawVerticesMesh(target, target.Bounds(), clip, shift.mul(cur.m), img, ptsW, ptsH, vertices, cur.alpha, op.Sampling() == core.ImageSamplingNearest, comp)
 			}
 			if unbounded {
 				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {

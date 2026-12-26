@@ -358,7 +358,7 @@ func TestCameraTraumaApplyAndParallax(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("got").Ops, app.Find("want").Ops)
+	sameOps(t, app.Find("got").Drawing, app.Find("want").Drawing)
 
 	// SetTrauma(0) cancels immediately to exact zero.
 	cam.SetTrauma(0)

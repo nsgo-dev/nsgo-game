@@ -577,7 +577,7 @@ func TestViewportOverlayLegendTogglesAndRestartPersistence(t *testing.T) {
 	// Verify 2D viewport initially draws Selection, Agent, Added, Changed, and Removed labels.
 	vp := app.Find("id:editor-viewport")
 	for _, wantText := range []string{"tuning knight", "+ new_slime", "z 10 → 12", "coin_04"} {
-		if !hasOverlayFillText(vp.Ops, wantText) {
+		if !hasOverlayFillText(vp.Drawing, wantText) {
 			t.Fatalf("2D viewport missing overlay text %q before toggling legend off", wantText)
 		}
 	}
@@ -601,13 +601,13 @@ func TestViewportOverlayLegendTogglesAndRestartPersistence(t *testing.T) {
 	}
 
 	vpAfter := app.Find("id:editor-viewport")
-	if hasOverlayFillText(vpAfter.Ops, "+ new_slime") {
+	if hasOverlayFillText(vpAfter.Drawing, "+ new_slime") {
 		t.Fatal("Added overlay still drew after turning legend-added off")
 	}
-	if hasOverlayFillText(vpAfter.Ops, "coin_04") {
+	if hasOverlayFillText(vpAfter.Drawing, "coin_04") {
 		t.Fatal("Removed overlay still drew after turning legend-removed off")
 	}
-	if !hasOverlayFillText(vpAfter.Ops, "tuning knight") || !hasOverlayFillText(vpAfter.Ops, "z 10 → 12") {
+	if !hasOverlayFillText(vpAfter.Drawing, "tuning knight") || !hasOverlayFillText(vpAfter.Drawing, "z 10 → 12") {
 		t.Fatal("turning off other legend kinds hid Agent or Changed overlays unexpectedly")
 	}
 
@@ -621,10 +621,10 @@ func TestViewportOverlayLegendTogglesAndRestartPersistence(t *testing.T) {
 		t.Fatal("3D viewport legend-added did not reflect persisted off state")
 	}
 	vp3D := app.Find("id:editor-viewport")
-	if hasOverlayFillText(vp3D.Ops, "+ new_slime") {
+	if hasOverlayFillText(vp3D.Drawing, "+ new_slime") {
 		t.Fatal("3D viewport drew Added overlay while legend-added was off")
 	}
-	if !hasOverlayFillText(vp3D.Ops, "tuning knight") || !hasOverlayFillText(vp3D.Ops, "z 10 → 12") {
+	if !hasOverlayFillText(vp3D.Drawing, "tuning knight") || !hasOverlayFillText(vp3D.Drawing, "z 10 → 12") {
 		t.Fatal("3D viewport missing active Agent/Changed overlays through shared helper")
 	}
 
@@ -732,7 +732,7 @@ func TestViewportOverlayProblemsPanelIntegration2DAnd3D(t *testing.T) {
 	// 2D viewport draws the Problem overlay on live object "lever".
 	var d2 core.Drawing
 	ed.DrawViewport(&d2, core.Size{Width: 640, Height: 360})
-	if !hasFillTextContaining(d2.Ops, `target "door_3" not found`) {
+	if !hasFillTextContaining(&d2, `target "door_3" not found`) {
 		t.Fatal("2D viewport missing Problem overlay pill on live object lever")
 	}
 
@@ -741,7 +741,7 @@ func TestViewportOverlayProblemsPanelIntegration2DAnd3D(t *testing.T) {
 	ed.FrameSelection()
 	var d3 core.Drawing
 	ed.DrawViewport(&d3, core.Size{Width: 640, Height: 360})
-	if !hasFillTextContaining(d3.Ops, `target "door_3" not found`) {
+	if !hasFillTextContaining(&d3, `target "door_3" not found`) {
 		t.Fatal("3D viewport missing Problem overlay pill on live object lever")
 	}
 
@@ -751,13 +751,13 @@ func TestViewportOverlayProblemsPanelIntegration2DAnd3D(t *testing.T) {
 	}
 	var d3Off core.Drawing
 	ed.DrawViewport(&d3Off, core.Size{Width: 640, Height: 360})
-	if hasFillTextContaining(d3Off.Ops, `target "door_3" not found`) {
+	if hasFillTextContaining(&d3Off, `target "door_3" not found`) {
 		t.Fatal("3D viewport still drew Problem overlay after turning Problem legend toggle off")
 	}
 	ed.SetViewMode(editor.ViewMode2D)
 	var d2Off core.Drawing
 	ed.DrawViewport(&d2Off, core.Size{Width: 640, Height: 360})
-	if hasFillTextContaining(d2Off.Ops, `target "door_3" not found`) {
+	if hasFillTextContaining(&d2Off, `target "door_3" not found`) {
 		t.Fatal("2D viewport still drew Problem overlay after turning Problem legend toggle off")
 	}
 }
@@ -915,13 +915,13 @@ func TestViewportOverlayLifecyclePlayHistoryAndFocus(t *testing.T) {
 	}
 	var play2D core.Drawing
 	ed.DrawViewport(&play2D, core.Size{Width: 640, Height: 360})
-	if hasOverlayFillText(play2D.Ops, "+ new_slime") {
+	if hasOverlayFillText(&play2D, "+ new_slime") {
 		t.Fatal("2D overlays drew during Play mode")
 	}
 	ed.SetViewMode(editor.ViewMode3D)
 	var play3D core.Drawing
 	ed.DrawViewport(&play3D, core.Size{Width: 640, Height: 360})
-	if hasOverlayFillText(play3D.Ops, "+ new_slime") || hasOverlayFillText(play3D.Ops, objID) {
+	if hasOverlayFillText(&play3D, "+ new_slime") || hasOverlayFillText(&play3D, objID) {
 		t.Fatal("3D overlays drew during Play mode")
 	}
 
@@ -953,13 +953,13 @@ func TestViewportOverlayLifecyclePlayHistoryAndFocus(t *testing.T) {
 	}
 	var hist2D core.Drawing
 	ed.DrawViewport(&hist2D, core.Size{Width: 640, Height: 360})
-	if hasOverlayFillText(hist2D.Ops, "+ new_slime") {
+	if hasOverlayFillText(&hist2D, "+ new_slime") {
 		t.Fatal("2D overlays drew during History preview")
 	}
 	ed.SetViewMode(editor.ViewMode3D)
 	var hist3D core.Drawing
 	ed.DrawViewport(&hist3D, core.Size{Width: 640, Height: 360})
-	if hasOverlayFillText(hist3D.Ops, "+ new_slime") || hasOverlayFillText(hist3D.Ops, "coin_04") {
+	if hasOverlayFillText(&hist3D, "+ new_slime") || hasOverlayFillText(&hist3D, "coin_04") {
 		t.Fatal("3D overlays drew during History preview")
 	}
 	app.Post(func() {
@@ -1043,14 +1043,14 @@ func TestViewportOverlaySequentialFadeRearmsTimer(t *testing.T) {
 		ed.AddSceneOverlay(editor.SceneOverlayEntry{ID: "second", ObjectID: "slime_01", Kind: editor.OverlayKindAdded, Label: "slime_01", StartedAt: secondStart})
 	})
 	app.Settle()
-	if hasOverlayFillText(app.Find("id:editor-viewport").Ops, "+ slime_01") {
+	if hasOverlayFillText(app.Find("id:editor-viewport").Drawing, "+ slime_01") {
 		t.Fatal("expected second Added overlay to start invisible at t=0")
 	}
 
 	now = secondStart.Add(300 * time.Millisecond)
 	app.Advance(50 * time.Millisecond)
 	app.Settle()
-	if !hasOverlayFillText(app.Find("id:editor-viewport").Ops, "+ slime_01") {
+	if !hasOverlayFillText(app.Find("id:editor-viewport").Drawing, "+ slime_01") {
 		t.Fatal("sequential Added overlay stayed invisible: fade animation timer did not re-arm")
 	}
 }

@@ -1110,12 +1110,7 @@ func drawTexturedLight(d *core.Drawing, l *Light, comp core.CompositeOp, scale f
 		if a <= 0 {
 			return
 		}
-		d.DrawImageIn(l.Texture, tx-w*0.5, ty-h*0.5, w, h)
-		if len(d.Ops) > 0 {
-			op := &d.Ops[len(d.Ops)-1]
-			op.Tinted = true
-			op.Color = core.RGBA(rgb, float32(clamp01(a)))
-		}
+		d.DrawTintedImageIn(l.Texture, core.RGBA(rgb, float32(clamp01(a))), tx-w*0.5, ty-h*0.5, w, h)
 	}
 	if comp == core.CompositeLighter && eff > 1 {
 		rem := min(eff, 4.0)

@@ -645,7 +645,7 @@ animations:
 			curComp = compStack[len(compStack)-1]
 			compStack = compStack[:len(compStack)-1]
 		case core.DrawComposite:
-			curComp = op.Composite
+			curComp = op.Composite()
 		case core.DrawVertices:
 			verts := d.MeshVertices(op)
 			if len(verts) == 0 {

@@ -54,9 +54,9 @@ func TestWidgetTransformDrawAlphaScaleRotationPivot(t *testing.T) {
 	for _, op := range d.Ops {
 		switch op.Kind {
 		case core.DrawAlpha:
-			alphas = append(alphas, op.A)
+			alphas = append(alphas, op.A())
 		case core.DrawRotate:
-			if math.Abs(float64(op.A)-math.Pi/4) < 1e-4 {
+			if math.Abs(float64(op.A())-math.Pi/4) < 1e-4 {
 				foundRot = true
 			}
 		case core.DrawScale:

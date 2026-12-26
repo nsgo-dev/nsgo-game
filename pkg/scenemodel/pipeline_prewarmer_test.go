@@ -228,11 +228,8 @@ func TestPipelinePrewarmerZeroCompilationsAfterWarmup(t *testing.T) {
 	}
 
 	const width, height = 64, 48
-	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
-	defer sr.Close()
-	dev := sr.Device()
 	cache := gpu.NewMemoryPipelineCache()
-	dev.SetPipelineCache(cache)
+	dev, counts := scenemodel.CachingDevice(t, width, height, cache)
 
 	baseBuilt, err := scenemodel.Build(baseDoc, scene3d.NewNode("root"), assets)
 	if err != nil {
@@ -276,7 +273,7 @@ func TestPipelinePrewarmerZeroCompilationsAfterWarmup(t *testing.T) {
 
 	// Snapshot compilations after warmup finishes.
 	statsAfterWarmup := pw.CacheStats()
-	if statsAfterWarmup.Compilations == 0 {
+	if counts && statsAfterWarmup.Compilations == 0 {
 		t.Fatalf("expected non-zero compilations during warmup, got %+v", statsAfterWarmup)
 	}
 
@@ -316,11 +313,8 @@ func TestPipelinePrewarmerZeroCompilationsAfterWarmup(t *testing.T) {
 }
 
 func TestPipelinePrewarmerTimeSliceBudgetAndMonotonicProgress(t *testing.T) {
-	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
-	defer sr.Close()
-	dev := sr.Device()
 	cache := gpu.NewMemoryPipelineCache()
-	dev.SetPipelineCache(cache)
+	dev, _ := scenemodel.CachingDevice(t, 32, 32, cache)
 
 	baseDoc := prewarmBaseSceneDoc(t)
 	assets := scenemodel.NewAssets(prewarmTestAssetsFS(t))
@@ -451,11 +445,8 @@ func TestRecordPipelineManifestRoundTripToFreshRendererZeroCompilations(t *testi
 	}
 
 	// Phase 3: Fresh Renderer with a cold cache prewarms from loaded YAML -> 0 compilations on Draw/RecordScene!
-	sr2 := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
-	defer sr2.Close()
-	dev2 := sr2.Device()
 	cache2 := gpu.NewMemoryPipelineCache()
-	dev2.SetPipelineCache(cache2)
+	dev2, _ := scenemodel.CachingDevice(t, width, height, cache2)
 
 	baseBuilt2, err := scenemodel.Build(baseDoc, scene3d.NewNode("root2"), assets)
 	if err != nil {
@@ -572,11 +563,8 @@ func TestPipelinePrewarmerScopeIsolationInsideReactiveEffect(t *testing.T) {
 	)
 
 	const width, height = 64, 48
-	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
-	defer sr.Close()
-	dev := sr.Device()
 	cache := gpu.NewMemoryPipelineCache()
-	dev.SetPipelineCache(cache)
+	dev, _ := scenemodel.CachingDevice(t, width, height, cache)
 
 	baseBuilt, err := scenemodel.Build(baseDoc, scene3d.NewNode("root"), assets)
 	if err != nil {

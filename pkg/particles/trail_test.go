@@ -2,10 +2,10 @@ package particles_test
 
 import (
 	"math"
-	"reflect"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -185,22 +185,22 @@ func TestTrailDrawDeterministicAndRGBA(t *testing.T) {
 	}
 
 	// Deterministic gradient draw ops and RGBA stops check.
-	g1Ops := app.Find("grad1").Ops
-	g2Ops := app.Find("grad2").Ops
-	if len(g1Ops) == 0 {
+	g1 := app.Find("grad1").Drawing
+	g2 := app.Find("grad2").Drawing
+	if len(g1.Ops) == 0 {
 		t.Fatal("gradient trail emitted no draw ops")
 	}
-	if !reflect.DeepEqual(g1Ops, g2Ops) {
+	if !optest.Equal(g1, g2) {
 		t.Fatal("identical gradient trails produced different draw ops")
 	}
 	gradCount := 0
 	var firstTailColor, lastHeadColor core.Color
-	for _, op := range g1Ops {
-		if op.Gradient != nil && len(op.Gradient.Stops) == 2 {
+	for _, op := range g1.Ops {
+		if grad := g1.OpGradient(&op); grad != nil && len(grad.Stops) == 2 {
 			if gradCount == 0 {
-				firstTailColor = op.Gradient.Stops[0].Color
+				firstTailColor = grad.Stops[0].Color
 			}
-			lastHeadColor = op.Gradient.Stops[1].Color
+			lastHeadColor = grad.Stops[1].Color
 			gradCount++
 		}
 	}

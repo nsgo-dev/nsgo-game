@@ -115,7 +115,7 @@ func TestTilemapOriginDrawQueryAndProjections(t *testing.T) {
 		}}
 	})
 	// "live" became a reserved live: selector in nsgotest (nsgo-dev/nsgo#2751), so the canvas is addressed by id.
-	sameOps(t, app.Find("id:live").Ops, app.Find("want").Ops)
+	sameOps(t, app.Find("id:live").Drawing, app.Find("want").Drawing)
 
 	// Static cache also honors Origin when drawn (even if Origin changes after baking).
 	if _, _, err := m.CacheStaticLayer(0, nil); err != nil {
@@ -132,7 +132,7 @@ func TestTilemapOriginDrawQueryAndProjections(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, appCached.Find("cached").Ops, appCached.Find("want").Ops)
+	sameOps(t, appCached.Find("cached").Drawing, appCached.Find("want").Drawing)
 
 	// Projections (isometric, staggered, hexagonal) all round-trip with non-zero Origin.
 	for _, orient := range []tilemap.Orientation{
@@ -388,7 +388,7 @@ func TestLDtkAdjacentLevelsDrawSeamlesslyAndWalkAcrossSeam(t *testing.T) {
 					}},
 				}}
 			})
-			sameOps(t, app.Find("world").Ops, app.Find("want").Ops)
+			sameOps(t, app.Find("world").Drawing, app.Find("want").Drawing)
 
 			// 4. Cross-seam raycast from Room_West into Room_East's far right wall.
 			rayFrom := core.Point{X: core.Points(tc.x0 + 24), Y: core.Points(tc.y0 + 20)}

@@ -137,13 +137,11 @@ type graphicsSubpath struct {
 	subY   float32
 }
 
-var emptyGraphicsLineDash core.LineDash
-
 type graphicsCmd struct {
 	isStroke   bool
 	fill       GraphicsFill
 	stroke     GraphicsStroke
-	strokeDash core.LineDash
+	strokeDash *core.Drawing // The recorded SetLineDash of stroke.Dash, nil when it is empty: Draw appends it without copying the lengths, and nothing writes to it.
 	opStart    int
 	opLen      int
 }
@@ -232,7 +230,6 @@ func (c *GraphicsContext) Clone() *GraphicsContext {
 		cmd.fill.Gradient = cloneCanvasGradient(cmd.fill.Gradient)
 		cmd.stroke.Gradient = cloneCanvasGradient(cmd.stroke.Gradient)
 		cmd.stroke.Dash = slices.Clone(cmd.stroke.Dash)
-		cmd.strokeDash = core.LineDash(cmd.stroke.Dash)
 		out.cmds[i] = cmd
 	}
 	for i, sub := range c.pending {
@@ -890,10 +887,14 @@ func (c *GraphicsContext) StrokeStyle(style GraphicsStroke) *GraphicsContext {
 	if !finite(strokeCopy.DashOffset) {
 		strokeCopy.DashOffset = 0
 	}
+	var strokeDash *core.Drawing
+	if len(strokeCopy.Dash) > 0 {
+		strokeDash = new(core.Drawing).SetLineDash(strokeCopy.Dash...)
+	}
 	c.cmds = append(c.cmds, graphicsCmd{
 		isStroke:   true,
 		stroke:     strokeCopy,
-		strokeDash: core.LineDash(strokeCopy.Dash),
+		strokeDash: strokeDash,
 		opStart:    start,
 		opLen:      count,
 	})
@@ -1488,11 +1489,11 @@ func (g *Graphics) Draw(d *core.Drawing) {
 			d.SetLineJoin(cmd.stroke.Join)
 			d.SetMiterLimit(cmd.stroke.effectiveMiterLimit())
 			if len(cmd.stroke.Dash) > 0 {
-				d.Ops = append(d.Ops, core.DrawOp{Kind: core.DrawLineDash, Dash: &cmd.strokeDash})
+				d.AppendDrawing(cmd.strokeDash)
 				d.SetLineDashOffset(cmd.stroke.DashOffset)
 				dashCleared = false
 			} else if !dashCleared {
-				d.Ops = append(d.Ops, core.DrawOp{Kind: core.DrawLineDash, Dash: &emptyGraphicsLineDash})
+				d.SetLineDash()
 				d.SetLineDashOffset(0)
 				dashCleared = true
 			}

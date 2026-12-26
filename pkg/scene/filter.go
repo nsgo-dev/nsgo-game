@@ -37,7 +37,7 @@ func cameraAffine(pcam *tilemap.Camera) math2d.Affine {
 		case core.DrawScale:
 			m = m.Mul(math2d.Scale(op.X, op.Y))
 		case core.DrawRotate:
-			m = m.Mul(math2d.Rotate(op.A))
+			m = m.Mul(math2d.Rotate(op.A()))
 		case core.DrawTransform:
 			m = m.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
 		}
@@ -204,44 +204,6 @@ func canReplayDrawing(src *core.Drawing) bool {
 	return true
 }
 
-// replayDrawing appends all recorded ops and referenced image/sprite/vertex
-// buffers from src into dst, remapping slice indices so Drawable.Draw is only
-// invoked once per frame.
-func replayDrawing(dst, src *core.Drawing) {
-	if dst == nil || src == nil || len(src.Ops) == 0 {
-		return
-	}
-	imgBase := int32(len(dst.Images))
-	if len(src.Images) > 0 {
-		dst.Images = append(dst.Images, src.Images...)
-	}
-	spriteBase := int32(len(dst.Sprites))
-	if len(src.Sprites) > 0 {
-		dst.Sprites = append(dst.Sprites, src.Sprites...)
-	}
-	vertBase := int32(len(dst.Vertices))
-	if len(src.Vertices) > 0 {
-		dst.Vertices = append(dst.Vertices, src.Vertices...)
-	}
-	for i := range src.Ops {
-		op := src.Ops[i]
-		if op.Kind == core.DrawShader {
-			dst.DrawShader(op.Shader, op.X, op.Y, op.W, op.H)
-			continue
-		}
-		if op.ImageIndex > 0 {
-			op.ImageIndex += imgBase
-		}
-		if op.SpriteLen > 0 {
-			op.SpriteStart += spriteBase
-		}
-		if op.VertexLen > 0 {
-			op.VertexStart += vertBase
-		}
-		dst.Ops = append(dst.Ops, op)
-	}
-}
-
 type boundsDrawState struct {
 	xform     math2d.Affine
 	lineWidth float32
@@ -334,7 +296,7 @@ func drawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 		case core.DrawScale:
 			cur.xform = cur.xform.Mul(math2d.Scale(op.X, op.Y))
 		case core.DrawRotate:
-			cur.xform = cur.xform.Mul(math2d.Rotate(op.A))
+			cur.xform = cur.xform.Mul(math2d.Rotate(op.A()))
 		case core.DrawTransform:
 			cur.xform = cur.xform.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
 		case core.DrawSetTransform:
@@ -412,13 +374,13 @@ func drawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 				}
 			}
 		case core.DrawArc:
-			r := float32(math.Abs(float64(op.R)))
+			r := float32(math.Abs(float64(op.R())))
 			if r > 0 {
 				add(math2d.Rect{X: op.X - r, Y: op.Y - r, W: 2 * r, H: 2 * r})
 			}
 		case core.DrawEllipse:
-			rx := float32(math.Abs(float64(op.R)))
-			ry := float32(math.Abs(float64(op.RY)))
+			rx := float32(math.Abs(float64(op.R())))
+			ry := float32(math.Abs(float64(op.RY())))
 			if rx > 0 && ry > 0 {
 				add(math2d.Rect{X: op.X - rx, Y: op.Y - ry, W: 2 * rx, H: 2 * ry})
 			}

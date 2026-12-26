@@ -146,11 +146,11 @@ func TestCameraApplyRecordsExpectedTransformOps(t *testing.T) {
 		}}
 	})
 
-	sameOps(t, app.Find("full-got").Ops, app.Find("full-want").Ops)
+	sameOps(t, app.Find("full-got").Drawing, app.Find("full-want").Drawing)
 	if len(app.Find("ident-got").Ops) != 0 {
 		t.Fatalf("identity camera recorded %d ops, want 0", len(app.Find("ident-got").Ops))
 	}
-	sameOps(t, app.Find("shake-got").Ops, app.Find("shake-want").Ops)
+	sameOps(t, app.Find("shake-got").Drawing, app.Find("shake-want").Drawing)
 }
 
 func TestCameraFollowConvergesDeterministicallyOnLoop(t *testing.T) {

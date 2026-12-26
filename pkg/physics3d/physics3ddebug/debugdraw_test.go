@@ -68,7 +68,7 @@ func extractSegments(t *testing.T, ops []core.DrawOp) []seg2D {
 		pathSegs   []seg2D
 	)
 	for i, op := range ops {
-		for _, v := range []float32{op.X, op.Y, op.X1, op.Y1, op.X2, op.Y2, op.W, op.H, op.R} {
+		for _, v := range []float32{op.X, op.Y, op.X1, op.Y1, op.X2, op.Y2, op.W, op.H, op.R()} {
 			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
 				t.Fatalf("op %d (%v) has non-finite value %v", i, op.Kind, v)
 			}

@@ -172,7 +172,7 @@ func TestLights2DDrawEmitsSameOpsAsDirectLightsScene(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("built").Ops, app.Find("direct").Ops)
+	sameOps(t, app.Find("built").Drawing, app.Find("direct").Drawing)
 }
 
 func TestLights2DTilemapCollisionOccluders(t *testing.T) {

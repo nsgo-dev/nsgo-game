@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -2058,9 +2056,7 @@ func TestGPUCullerOrthoSpecialAABBsAndGuards(t *testing.T) {
 	}
 }
 
-// TestGPUCullerAndHiZShadersCrossBackendLowering compiles all 6 WGSL shaders
-// and verifies pipeline creation with a PipelineCache (which exercises NSGo's
-// cross-backend shader lowering across MSL, HLSL, GLSL, GLES, and WGSL).
+// TestGPUCullerAndHiZShadersCrossBackendLowering compiles all 6 WGSL shaders, translates each to MSL, HLSL, GLSL, GLES and WGSL, and creates the pipelines that use them.
 func TestGPUCullerAndHiZShadersCrossBackendLowering(t *testing.T) {
 	shaders := []struct {
 		name    string
@@ -2092,46 +2088,29 @@ func TestGPUCullerAndHiZShadersCrossBackendLowering(t *testing.T) {
 		if s.frag != "" && !mod.HasFragmentEntry(s.frag) {
 			t.Fatalf("%s missing fragment entry %q", s.name, s.frag)
 		}
+		if _, err := gpu.TranslateShaderModule(mod); err != nil {
+			t.Fatalf("TranslateShaderModule(%s): %v", s.name, err)
+		}
 	}
 
-	cacheDir := t.TempDir()
-	cache, err := gpu.NewPipelineCache(cacheDir)
-	if err != nil {
-		t.Fatalf("NewPipelineCache: %v", err)
-	}
 	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth32Float)
 	defer sr.Close()
 	dev := sr.Device()
-	dev.SetPipelineCache(cache)
 
 	sc := newCullTestScope(t)
 	defer sc.Dispose()
 
 	if _, err := NewHiZPyramid(sc, dev, HiZPyramidOptions{Width: 16, Height: 16}); err != nil {
-		t.Fatalf("NewHiZPyramid compute with PipelineCache: %v", err)
+		t.Fatalf("NewHiZPyramid compute: %v", err)
 	}
 	hizFrag, err := NewHiZPyramid(sc, dev, HiZPyramidOptions{Width: 16, Height: 16, ForceFragmentFallback: true})
 	if err != nil {
-		t.Fatalf("NewHiZPyramid frag with PipelineCache: %v", err)
+		t.Fatalf("NewHiZPyramid frag: %v", err)
 	}
 	if err := hizFrag.ensureBlitFallback(); err != nil {
-		t.Fatalf("ensureBlitFallback with PipelineCache: %v", err)
+		t.Fatalf("ensureBlitFallback: %v", err)
 	}
 	if _, err := NewGPUCuller(sc, dev, GPUCullerOptions{}); err != nil {
-		t.Fatalf("NewGPUCuller compute with PipelineCache: %v", err)
-	}
-
-	entries, err := os.ReadDir(cacheDir)
-	if err != nil {
-		t.Fatalf("ReadDir cacheDir: %v", err)
-	}
-	jsonCount := 0
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".json") {
-			jsonCount++
-		}
-	}
-	if jsonCount == 0 {
-		t.Fatalf("expected PipelineCache to emit lowered backend artifacts")
+		t.Fatalf("NewGPUCuller compute: %v", err)
 	}
 }

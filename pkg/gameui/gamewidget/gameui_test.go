@@ -523,7 +523,8 @@ func TestDrawRecordsCleanOpsAndPreservesCallerState(t *testing.T) {
 		}
 	})
 
-	ops := app.Find("game-canvas").Ops
+	canvas := app.Find("game-canvas")
+	ops := canvas.Ops
 	if uiOpsEnd <= uiOpsStart {
 		t.Fatal("root.Draw recorded no DrawOps")
 	}
@@ -557,11 +558,11 @@ func TestDrawRecordsCleanOpsAndPreservesCallerState(t *testing.T) {
 
 	// Verify caller's TextAlign and TextBaseline survived root.Draw intact.
 	lastOp := ops[len(ops)-1]
-	if lastOp.Kind != core.DrawFillText || lastOp.Text != "after" {
+	if lastOp.Kind != core.DrawFillText || canvas.Drawing.OpText(&lastOp) != "after" {
 		t.Fatalf("expected final op to be caller's FillText, got %+v", lastOp)
 	}
-	if lastOp.TextAlign != core.TextAlignEnd || lastOp.TextBaseline != core.BaselineTop {
-		t.Fatalf("caller text state mutated: align=%v baseline=%v, want End/Top", lastOp.TextAlign, lastOp.TextBaseline)
+	if lastOp.TextAlign() != core.TextAlignEnd || lastOp.TextBaseline() != core.BaselineTop {
+		t.Fatalf("caller text state mutated: align=%v baseline=%v, want End/Top", lastOp.TextAlign(), lastOp.TextBaseline())
 	}
 
 	// Verify pressing on the real core.Canvas routes through OnPress to activate the Button.

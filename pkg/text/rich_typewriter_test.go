@@ -377,7 +377,7 @@ func TestDrawRichColoredSpansIconsBatchAndStyles(t *testing.T) {
 
 	// PNG Data source tinting:
 	pngView := app.Find("png")
-	if len(pngView.Ops) != 1 || pngView.Ops[0].ImageIndex == 0 {
+	if len(pngView.Ops) != 1 || pngView.Drawing.OpImageIndex(&pngView.Ops[0]) == 0 {
 		t.Fatalf("png ops = %+v, want 1 tinted op", pngView.Ops)
 	}
 	pngSrc := pngView.Drawing.Image(&pngView.Ops[0])
@@ -435,7 +435,7 @@ func TestAppendRichToBatchSharedAtlas(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("batched").Ops, app.Find("direct").Ops)
+	sameOps(t, app.Find("batched").Drawing, app.Find("direct").Drawing)
 }
 
 func TestDrawRichPlatformSpansAndIcons(t *testing.T) {
@@ -480,18 +480,18 @@ func TestDrawRichPlatformSpansAndIcons(t *testing.T) {
 		case core.DrawFillColor:
 			curColor = op.Color
 		case core.DrawFillText:
-			switch op.Text {
+			switch platView.Drawing.OpText(&op) {
 			case "CRIT":
-				if curColor == core.RGB(0xff0000) && op.Font.Weight == core.FontWeightBold {
+				if curColor == core.RGB(0xff0000) && platView.Drawing.OpFont(&op).Weight == core.FontWeightBold {
 					sawRedBold = true
 				}
 			case "100":
-				if curColor == core.RGB(0xffd700) && op.Font.Italic {
+				if curColor == core.RGB(0xffd700) && platView.Drawing.OpFont(&op).Italic {
 					sawGoldItalic = true
 				}
 			case " plain": // the space before it shares its run, which the platform draws whole
 				// Must have restored back to the canvas's white fill color!
-				if curColor == core.RGB(0xffffff) && !op.Font.Italic && op.Font.Weight != core.FontWeightBold {
+				if curColor == core.RGB(0xffffff) && !platView.Drawing.OpFont(&op).Italic && platView.Drawing.OpFont(&op).Weight != core.FontWeightBold {
 					sawPlain = true
 				}
 			}
@@ -869,12 +869,13 @@ func TestUnicodeAlternateFontsAndPlatformTypewriter(t *testing.T) {
 		})
 
 		var textOps []core.DrawOp
-		for _, op := range app.Find("ptw").Ops {
+		ptw := app.Find("ptw").Drawing
+		for _, op := range ptw.Ops {
 			if op.Kind == core.DrawFillText {
 				textOps = append(textOps, op)
 			}
 		}
-		if len(textOps) != 2 || textOps[0].Text != "A" || textOps[1].Text != "B" {
+		if len(textOps) != 2 || ptw.OpText(&textOps[0]) != "A" || ptw.OpText(&textOps[1]) != "B" {
 			t.Fatalf("platform typewriter text ops = %+v, want A and B only", textOps)
 		}
 		eff := text.GlyphEffect{Kind: text.EffectWave, Amplitude: 4, Frequency: 1, Speed: 2}

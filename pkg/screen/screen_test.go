@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/screen"
 	"github.com/nsgo-dev/nsgo-game/pkg/softraster"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -398,7 +399,7 @@ func TestLayoutAndDrawAllModesAcrossWindows(t *testing.T) {
 				}}
 			})
 			assertSizeNear(t, "callback size", gotSize, c.wantVirtual)
-			sameOps(t, app.FindMounted("vp").Ops, app.FindMounted("hand").Ops)
+			sameOps(t, app.FindMounted("vp").Drawing, app.FindMounted("hand").Drawing)
 		})
 	}
 }
@@ -459,8 +460,8 @@ func TestBarColorCustomAndTransparent(t *testing.T) {
 			},
 		}}
 	})
-	sameOps(t, app.FindMounted("custom").Ops, app.FindMounted("custom_hand").Ops)
-	sameOps(t, app.FindMounted("transparent").Ops, app.FindMounted("transparent_hand").Ops)
+	sameOps(t, app.FindMounted("custom").Drawing, app.FindMounted("custom_hand").Drawing)
+	sameOps(t, app.FindMounted("transparent").Drawing, app.FindMounted("transparent_hand").Drawing)
 }
 
 func TestViewToGameAndGameToViewRoundTrip(t *testing.T) {
@@ -680,7 +681,7 @@ func TestIntegerScaleAndPixelSnapAcrossScales(t *testing.T) {
 				},
 			}}
 		})
-		sameOps(t, app.Find("snapped").Ops, app.Find("hand").Ops)
+		sameOps(t, app.Find("snapped").Drawing, app.Find("hand").Drawing)
 	}
 }
 
@@ -1104,8 +1105,8 @@ func TestStretchViewportLocksRotatedGeometryToVirtualPixelGrid(t *testing.T) {
 	foundNearest := false
 	for _, op := range dPixel.Ops {
 		if op.Kind == core.DrawImage {
-			if op.Sampling != core.ImageSamplingNearest {
-				t.Fatalf("StretchViewport default sampling = %v, want Nearest", op.Sampling)
+			if op.Sampling() != core.ImageSamplingNearest {
+				t.Fatalf("StretchViewport default sampling = %v, want Nearest", op.Sampling())
 			}
 			foundNearest = true
 		}
@@ -1199,7 +1200,7 @@ func TestStretchViewportLocksRotatedGeometryToVirtualPixelGrid(t *testing.T) {
 	var samplings []core.ImageSampling
 	for _, op := range dMulti.Ops {
 		if op.Kind == core.DrawImage {
-			samplings = append(samplings, op.Sampling)
+			samplings = append(samplings, op.Sampling())
 		}
 	}
 	if len(samplings) != 2 || samplings[0] != core.ImageSamplingNearest || samplings[1] != core.ImageSamplingSmooth {
@@ -1215,7 +1216,7 @@ func TestStretchViewportLocksRotatedGeometryToVirtualPixelGrid(t *testing.T) {
 	var restoreSamplings1 []core.ImageSampling
 	for _, op := range dRestore1.Ops {
 		if op.Kind == core.DrawImage {
-			restoreSamplings1 = append(restoreSamplings1, op.Sampling)
+			restoreSamplings1 = append(restoreSamplings1, op.Sampling())
 		}
 	}
 	if len(restoreSamplings1) != 2 || restoreSamplings1[0] != core.ImageSamplingNearest || restoreSamplings1[1] != core.ImageSamplingSmooth {
@@ -1229,7 +1230,7 @@ func TestStretchViewportLocksRotatedGeometryToVirtualPixelGrid(t *testing.T) {
 	var restoreSamplings2 []core.ImageSampling
 	for _, op := range dRestore2.Ops {
 		if op.Kind == core.DrawImage {
-			restoreSamplings2 = append(restoreSamplings2, op.Sampling)
+			restoreSamplings2 = append(restoreSamplings2, op.Sampling())
 		}
 	}
 	if len(restoreSamplings2) != 2 || restoreSamplings2[0] != core.ImageSamplingSmooth || restoreSamplings2[1] != core.ImageSamplingNearest {
@@ -1341,28 +1342,14 @@ func assertBoundsNear(t *testing.T, label string, got, want core.Bounds) {
 }
 
 // sameOps fails t unless got and want are the same operations, their numbers within float rounding.
-func sameOps(t *testing.T, got, want []core.DrawOp) {
+func sameOps(t *testing.T, got, want *core.Drawing) {
 	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got), len(want), got, want)
+	if len(got.Ops) != len(want.Ops) {
+		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got.Ops), len(want.Ops), got.Ops, want.Ops)
 	}
-	for i := range want {
-		g, w := got[i], want[i]
-		near := func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-3 }
-		gf := []float32{g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY}
-		wf := []float32{w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY}
-		for j := range gf {
-			if !near(gf[j], wf[j]) {
-				t.Fatalf("op %d is %+v, want %+v", i, g, w)
-			}
-		}
-		if g.Kind != w.Kind || g.ImageIndex != w.ImageIndex {
+	for i, w := range want.Ops {
+		if g := got.Ops[i]; !optest.Near(got, g, want, w, 1e-3) {
 			t.Fatalf("op %d is %+v, want %+v", i, g, w)
-		}
-		g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY = w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY
-		g.ImageIndex = w.ImageIndex
-		if !reflect.DeepEqual(g, w) {
-			t.Fatalf("op %d is %+v, want %+v", i, got[i], want[i])
 		}
 	}
 }

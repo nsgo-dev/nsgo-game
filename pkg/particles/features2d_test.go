@@ -455,7 +455,7 @@ func TestBlendModesAndAdditiveRendering(t *testing.T) {
 			if tc.wantWrap {
 				if len(d.Ops) != 4 ||
 					d.Ops[0].Kind != core.DrawSave ||
-					d.Ops[1].Kind != core.DrawComposite || d.Ops[1].Composite != tc.blend ||
+					d.Ops[1].Kind != core.DrawComposite || d.Ops[1].Composite() != tc.blend ||
 					d.Ops[2].Kind != core.DrawVertices ||
 					d.Ops[3].Kind != core.DrawRestore {
 					t.Fatalf("blend %s ops = %+v, want Save/SetComposite/DrawVertices/Restore", tc.name, d.Ops)

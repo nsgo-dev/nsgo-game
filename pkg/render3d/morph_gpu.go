@@ -1028,7 +1028,7 @@ type GPUMorphTable struct {
 // 2D FormatRGBA32Float texture on dev, and initializes a dynamic-offset
 // weight uniform ring owned by cx.
 //
-// It returns gpu.ErrUnsupported when dev.SupportsFormat(gpu.FormatRGBA32Float) is false, which NSGo currently reports on every backend except Vulkan and the software device; use the CPU [GPUMorphMesh] there.
+// It returns gpu.ErrUnsupported when dev.SupportsFormat(gpu.FormatRGBA32Float) is false; use the CPU [GPUMorphMesh] there.
 func NewGPUMorphTable(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MorphTableOptions) (*GPUMorphTable, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err

@@ -1268,16 +1268,17 @@ func TestGTAOPostComposerValidationScopeAndLeaks(t *testing.T) {
 		Height:    h,
 		MipLevels: 1,
 		Format:    gpu.FormatStencil8,
-		Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment,
+		Usage:     gpu.TextureRenderAttachment,
 	})
-	if err == nil {
-		defer func() { _ = stencilTex.Close() }()
-		enc := dev.BeginEncoder()
-		if _, err := gtao.ComputeAO(dev, enc, stencilTex, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
-			t.Errorf("ComputeAO(Stencil8) = %v, want ErrInvalidPostProcess", err)
-		}
-		_ = enc.Finish()
+	if err != nil {
+		t.Fatalf("CreateTexture stencil: %v", err)
 	}
+	defer func() { _ = stencilTex.Close() }()
+	stencilEnc := dev.BeginEncoder()
+	if _, err := gtao.ComputeAO(dev, stencilEnc, stencilTex, nil); !errors.Is(err, render3d.ErrInvalidPostProcess) {
+		t.Errorf("ComputeAO(Stencil8) = %v, want ErrInvalidPostProcess", err)
+	}
+	_ = stencilEnc.Finish()
 
 	// Verify infinite ReversedZ config validation (Far = +Inf allowed when ReversedZ=true, rejected when false).
 	infCfg := render3d.DefaultGTAOConfig()

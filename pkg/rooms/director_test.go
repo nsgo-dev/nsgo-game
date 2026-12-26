@@ -269,7 +269,7 @@ func TestFadeCoverKeepsItsColorWhileClearing(t *testing.T) {
 	for _, op := range app.Find("cover").Ops {
 		switch op.Kind {
 		case core.DrawAlpha:
-			alpha = op.A
+			alpha = op.A()
 		case core.DrawFillColor:
 			color = op.Color
 		case core.DrawFill:
@@ -428,7 +428,7 @@ func TestDrawFadePaintsTheCover(t *testing.T) {
 	for _, op := range ops {
 		switch op.Kind {
 		case core.DrawAlpha:
-			alpha = op.A
+			alpha = op.A()
 		case core.DrawFillColor:
 			color = op.Color
 		case core.DrawFill:

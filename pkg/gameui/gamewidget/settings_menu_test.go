@@ -1415,9 +1415,9 @@ func TestSettingsMenuCaptionLivePreviewReactsAndDrawsSwatches(t *testing.T) {
 		}
 	}, nsgotest.Size(960, 540))
 
-	ops := app.Find("id:preview-canvas").Ops
+	d := app.Find("id:preview-canvas").Drawing
 	var sawLightSwatch, sawDarkSwatch, sawPreviewText bool
-	for _, op := range ops {
+	for _, op := range d.Ops {
 		if op.Kind == core.DrawFillColor {
 			if op.Color == core.RGB(0xE8EEF5) {
 				sawLightSwatch = true
@@ -1426,7 +1426,7 @@ func TestSettingsMenuCaptionLivePreviewReactsAndDrawsSwatches(t *testing.T) {
 				sawDarkSwatch = true
 			}
 		}
-		if op.Kind == core.DrawFillText && strings.Contains(op.Text, "Wind howling") {
+		if op.Kind == core.DrawFillText && strings.Contains(d.OpText(&op), "Wind howling") {
 			sawPreviewText = true
 		}
 	}

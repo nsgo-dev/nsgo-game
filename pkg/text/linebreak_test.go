@@ -537,7 +537,7 @@ func TestEllipsisAndMaxLinesBitmapSDFRichAndPlatformIncludingRTL(t *testing.T) {
 		var drawn []string
 		for _, op := range d.Ops {
 			if op.Kind == core.DrawFillText {
-				drawn = append(drawn, op.Text)
+				drawn = append(drawn, d.OpText(&op))
 			}
 		}
 		if len(drawn) != 1 || !strings.HasSuffix(drawn[0], "…") {
@@ -560,7 +560,7 @@ func TestEllipsisAndMaxLinesBitmapSDFRichAndPlatformIncludingRTL(t *testing.T) {
 		var rtlDrawn []string
 		for _, op := range dRTL.Ops {
 			if op.Kind == core.DrawFillText {
-				rtlDrawn = append(rtlDrawn, op.Text)
+				rtlDrawn = append(rtlDrawn, dRTL.OpText(&op))
 			}
 		}
 		if len(rtlDrawn) != 1 || !strings.HasSuffix(rtlDrawn[0], "…") {

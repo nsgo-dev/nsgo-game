@@ -364,7 +364,7 @@ func TestBillboardRendererDraw(t *testing.T) {
 		case core.DrawTransform:
 			transforms++
 		case core.DrawAlpha:
-			alpha = op.A
+			alpha = op.A()
 		}
 	}
 	if images != 1 || clips != 1 || transforms != 1 || !math3d.ApproxEqual(alpha, 128.0/255, 1e-3) {

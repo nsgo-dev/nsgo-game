@@ -58,8 +58,8 @@ func TestPlatformLetterSpacingWidensEachGap(t *testing.T) {
 		t.Fatalf("spaced draw ops = %d, want one per character: %+v", len(ops), ops)
 	}
 	for i, op := range ops {
-		if want := float32(5 + 8*i); !(math.Abs(float64(op.X-want)) <= 1e-4) || op.Text != string("ABCD"[i]) {
-			t.Errorf("op %d = %q at %v, want %q at %v", i, op.Text, op.X, string("ABCD"[i]), want)
+		if want := float32(5 + 8*i); !(math.Abs(float64(op.X-want)) <= 1e-4) || d.OpText(&op) != string("ABCD"[i]) {
+			t.Errorf("op %d = %q at %v, want %q at %v", i, d.OpText(&op), op.X, string("ABCD"[i]), want)
 		}
 	}
 
@@ -87,7 +87,7 @@ func TestPlatformLetterSpacingKeepsCursiveWordsJoinedAndTabsAtStops(t *testing.T
 	style := PlatformStyle{Font: core.Font{Size: 10}, LetterSpacing: 3}
 	DrawPlatform(d, "سلام", 0, 10, style)
 	ops := fillTextOps(d)
-	if len(ops) != 1 || !strings.Contains(ops[0].Text, "سلام") {
+	if len(ops) != 1 || !strings.Contains(d.OpText(&ops[0]), "سلام") {
 		t.Fatalf("Arabic word split by letter spacing: %+v", ops)
 	}
 
@@ -172,7 +172,7 @@ func TestPlatformLetterSpacingScalesWithFitToBox(t *testing.T) {
 		t.Fatalf("fitted ops = %+v, want 4", ops)
 	}
 	// A glyph is 0.6 of the fitted size wide and the spacing 0.4 of it, so characters sit one fitted font size apart.
-	size := float32(ops[0].Font.Size)
+	size := float32(d.OpFont(&ops[0]).Size)
 	if !(size < 10) || !(math.Abs(float64(ops[1].X-ops[0].X-size)) <= 1e-4) {
 		t.Fatalf("fitted size %v, characters %v apart; want them one font size apart below 10", size, ops[1].X-ops[0].X)
 	}

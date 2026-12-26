@@ -280,7 +280,7 @@ func TestAlignJustifyBMFontSDFPlatformAndRich(t *testing.T) {
 		if !(math.Abs(float64(line0Ops[0].X-5)) <= 1e-3) {
 			t.Fatalf("first word X = %v, want 5", line0Ops[0].X)
 		}
-		lastWordRight := line0Ops[2].X + d.MeasureText(line0Ops[2].Text, style.Font)
+		lastWordRight := line0Ops[2].X + d.MeasureText(d.OpText(&line0Ops[2]), style.Font)
 		if !(math.Abs(float64(lastWordRight-65)) <= 1e-3) {
 			t.Fatalf("last word right = %v, want 65 (5+60)", lastWordRight)
 		}
@@ -427,7 +427,7 @@ func TestFitToBoxAutoShrinkAndOverrunFallback(t *testing.T) {
 		DrawPlatform(d, "Hello World Long Button", 0, 0, pStyle)
 		foundShrunk := false
 		for _, op := range d.Ops {
-			if op.Kind == core.DrawFillText && op.Font.Size < 20 && op.Font.Size >= 5 {
+			if op.Kind == core.DrawFillText && d.OpFont(&op).Size < 20 && d.OpFont(&op).Size >= 5 {
 				foundShrunk = true
 			}
 		}
@@ -630,7 +630,7 @@ func TestTextGradientSamplingAndRendering(t *testing.T) {
 		})
 		hasGradOp := false
 		for _, op := range d.Ops {
-			if op.Kind == core.DrawFillGradient && op.Gradient != nil && len(op.Gradient.Stops) == 2 {
+			if op.Kind == core.DrawFillGradient && d.OpGradient(&op) != nil && len(d.OpGradient(&op).Stops) == 2 {
 				hasGradOp = true
 				break
 			}
@@ -788,7 +788,7 @@ func TestVerticalCJKLayoutAcrossBackends(t *testing.T) {
 			if op.Kind == core.DrawRotate {
 				sawRotate = true
 			}
-			if op.Kind == core.DrawFillText && (op.Text == "日" || op.Text == "縦") {
+			if op.Kind == core.DrawFillText && (d.OpText(&op) == "日" || d.OpText(&op) == "縦") {
 				colXs = append(colXs, op.X)
 			}
 		}
@@ -903,8 +903,8 @@ func TestReviewRegressionFixes(t *testing.T) {
 			t.Fatalf("expected 2 justified RTL words on line 0, got %d (%+v)", len(line0), line0)
 		}
 		// Visually left-to-right: "بكم" on the left, "مرحبا" on the right — each in LOGICAL order (not reversed)!
-		leftText := strings.Trim(line0[0].Text, "\u200E\u200F")
-		rightText := strings.Trim(line0[1].Text, "\u200E\u200F")
+		leftText := strings.Trim(d.OpText(&line0[0]), "\u200E\u200F")
+		rightText := strings.Trim(d.OpText(&line0[1]), "\u200E\u200F")
 		if leftText != "بكم" || rightText != "مرحبا" {
 			t.Fatalf("RTL justified visual segments = [%q, %q], want logical [\"بكم\", \"مرحبا\"]", leftText, rightText)
 		}
@@ -912,8 +912,8 @@ func TestReviewRegressionFixes(t *testing.T) {
 			t.Fatalf("expected left segment X (%v) < right segment X (%v)", line0[0].X, line0[1].X)
 		}
 		// Mixed-direction segments must be wrapped in direction marks.
-		if !strings.HasPrefix(line0[0].Text, "\u200F") || !strings.HasSuffix(line0[0].Text, "\u200F") {
-			t.Fatalf("expected RLM marks around RTL justified segment, got %q", line0[0].Text)
+		if !strings.HasPrefix(d.OpText(&line0[0]), "\u200F") || !strings.HasSuffix(d.OpText(&line0[0]), "\u200F") {
+			t.Fatalf("expected RLM marks around RTL justified segment, got %q", d.OpText(&line0[0]))
 		}
 	})
 
@@ -1083,10 +1083,10 @@ func TestReviewRegressionFixes(t *testing.T) {
 				inRotate = true
 			} else if op.Kind == core.DrawRestore && inRotate {
 				inRotate = false
-			} else if inRotate && op.Kind == core.DrawFillGradient && op.Gradient != nil {
+			} else if inRotate && op.Kind == core.DrawFillGradient && dp.OpGradient(&op) != nil {
 				// For a vertical layout gradient (y0 != y1, x0 == x1), after inverse 90° CW rotation
 				// lx = py - cy, ly = -(px - cx), the rotated gradient runs along local X (X1 != X2, Y1 == Y2)!
-				g := op.Gradient
+				g := dp.OpGradient(&op)
 				if math.Abs(float64(g.X2-g.X1)) > 1 && math.Abs(float64(g.Y2-g.Y1)) < 1e-3 {
 					sawRotatedGrad = true
 				}

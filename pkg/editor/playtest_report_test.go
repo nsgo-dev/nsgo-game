@@ -459,7 +459,7 @@ func TestPlaytestReportAllFourChartKinds(t *testing.T) {
 			var drawnTexts []string
 			for _, op := range ops {
 				if op.Kind == core.DrawFillText {
-					drawnTexts = append(drawnTexts, op.Text)
+					drawnTexts = append(drawnTexts, d.OpText(&op))
 				}
 			}
 			joined := strings.Join(drawnTexts, " | ")
