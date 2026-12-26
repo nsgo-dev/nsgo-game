@@ -17,7 +17,7 @@ A scene's `reflectionProbe.cubemap` accepted only a Radiance `.hdr` or `.pic` im
 ## Alternatives considered
 
 - **BC6H probes**: the issue lists BC6H as optional. It needs a BC6H encoder and a CPU decoder for devices without BC6H sampling and for `HDRCubemap`, far more code than the two float formats; RGBA16F already removes the load-time prefilter, which is the cost the issue is about.
-- **Letting `Decode` return cubemaps**: one entry point, but every existing caller (`render3d.LoadKTX2`, the launcher viewport, asset tools) treats `Levels[i].Data` as one 2D image and would silently upload six faces as one. A separate `DecodeCubemap` keeps that assumption true.
+- **Letting `Decode` return cubemaps**: one entry point, but every existing caller (`render3d.LoadKTX2`, asset tools) treats `Levels[i].Data` as one 2D image and would silently upload six faces as one. A separate `DecodeCubemap` keeps that assumption true.
 - **Prefiltering `.ktx2` probes again on load**: would accept unfiltered KTX2 cubemaps too, but re-runs the cost the change removes and makes the file's mips meaningless.
 
 ## Consequences

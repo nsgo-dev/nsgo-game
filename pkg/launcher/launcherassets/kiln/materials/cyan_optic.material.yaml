@@ -1,9 +1,0 @@
-type: material
-version: 1
-name: Cyan Optic
-baseColor: '#183848'
-metallic: 0.1
-roughness: 0.12
-emissive: '#2be4ff'
-clearcoat: 0.9
-clearcoatRoughness: 0.12

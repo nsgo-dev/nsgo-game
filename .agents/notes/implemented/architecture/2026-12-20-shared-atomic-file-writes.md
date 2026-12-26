@@ -15,7 +15,7 @@ Root `internal/atomicfile` is the one writer. `Write(path, data, perm)` and `Wri
 - `IsTemp(name)` recognizes the staging files. The editor's disk watcher skips them along with the `.scene-*.tmp` files earlier versions left behind.
 - The package depends only on the standard library and is listed in `headlessPackages`.
 
-Migrated writers keep their modes: scenes, reviewed files and `game l10n` output 0644; publish records, `agents.yaml`, `launcher.yaml` and queued crash reports 0600; the news cache 0644; MCP install files and the other `game` commands pass their caller's mode. `liveops.NewsOptions.Now` only named the news cache's temp file, so it is deprecated and ignored.
+Migrated writers keep their modes: scenes, reviewed files and `game l10n` output 0644; publish records, `agents.yaml` and queued crash reports 0600; the news cache 0644; MCP install files and the other `game` commands pass their caller's mode. `liveops.NewsOptions.Now` only named the news cache's temp file, so it is deprecated and ignored.
 
 ## Alternatives considered
 

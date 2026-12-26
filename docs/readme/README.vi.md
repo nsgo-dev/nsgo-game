@@ -42,7 +42,7 @@
 - **Thuần Go, sáu nền tảng**: Build một mã nguồn cho macOS, iOS, Windows, Linux, Android và Web không cần `cgo` ([Nền tảng](../../docs/public/en/platforms.md)).
 - **Nền tảng 2D & 3D chung**: Kết hợp 2D và 3D trên cùng vòng lặp bước cố định, nhập liệu, bộ trộn âm, tài nguyên và cảnh.
 - **3D ngoài game**: Dựng cảnh glTF, PBR, CSG trên timeline và render bằng GPU hoặc headless ([scenemodel](../../docs/public/en/scenemodel.md), [render3d](../../docs/public/en/render3d.md), [cutscene](../../docs/public/en/cutscene.md)).
-- **Trình chỉnh sửa & launcher**: Chạy `go tool game editor` hoặc cài ứng dụng desktop để sửa cảnh 2D/3D trực tiếp ([Editor](../../docs/public/en/editor.md), [Launcher](../../docs/public/en/launcher.md)).
+- **Trình chỉnh sửa trực quan**: Chạy `go tool game editor` hoặc cài ứng dụng desktop để sửa cảnh 2D/3D trực tiếp ([Editor](../../docs/public/en/editor.md)).
 - **Mọi thứ bằng YAML văn bản thuần**: Cảnh, prefab, vật liệu, hoạt ảnh, bảng dữ liệu và cấu hình có phiên bản và schema ([Định dạng](../../docs/public/en/formats.md)).
 - **Tối ưu cho tác nhân AI**: Đi kèm `llms.txt`, JSON Schema, kiểm tra chạy thực qua [`mcp`](../../docs/public/en/mcp.md), diff [`statedump`](../../docs/public/en/statedump.md) và [Agent Skill](../../docs/public/en/agent-skill.md).
 
@@ -90,7 +90,7 @@ Chỉ import gói cần dùng từ `github.com/nsgo-dev/nsgo-game/pkg/<name>`. X
 | **Lối chơi** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI & L10n** | `gameui`, `l10n`, `a11y` |
 | **Trực tuyến** | `online/netplay`, `online/voice`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/httpfetch`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **Editor & Công cụ** | `editor`, `launcher` ([Launcher](../../docs/public/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **Editor & Công cụ** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## Mẫu và ví dụ
 

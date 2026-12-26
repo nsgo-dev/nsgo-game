@@ -7,7 +7,7 @@ Contributions are welcome: bug fixes, new packages, examples and documentation.
 ```
 game/
 ├─ go.mod / go.work  Go module github.com/nsgo-dev/nsgo-game (library packages live under pkg/)
-├─ apps/             standalone applications and service daemons: editor/, launcher/, accountsd/, analyticsd/, cloudsaved/, economyd/, leaderboardd/
+├─ apps/             standalone applications and service daemons: editor/, accountsd/, analyticsd/, cloudsaved/, economyd/, leaderboardd/
 ├─ cmd/              CLI binaries shipped to users: game, nsgo-game; a front end over one library is a game subcommand instead
 ├─ internal/         helpers imported from two or more subtrees, the CLI implementation (gamecli/), repo-only libraries the tools module imports (apiref/), repocheck/ (repo-wide checks) and sizeprobe/ (the CI size fixture); a helper one subtree uses lives in that subtree's internal/
 ├─ pkg/              every other library package (github.com/nsgo-dev/nsgo-game/pkg/<name>)

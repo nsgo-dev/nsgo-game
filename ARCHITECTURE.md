@@ -6,13 +6,13 @@ NSGo Game (`github.com/nsgo-dev/nsgo-game`) is a pure-Go 2D and 3D game engine a
 
 | Path | Responsibility |
 | --- | --- |
-| `go.mod` / `go.work` | Root Go module (`github.com/nsgo-dev/nsgo-game`, no `.go` files at root) and workspace joining `tools/`, `examples/`, `template/`, and `pkg/launcher/launcherassets` |
+| `go.mod` / `go.work` | Root Go module (`github.com/nsgo-dev/nsgo-game`, no `.go` files at root) and workspace joining `tools/`, `examples/`, and `template/` |
 | `pkg/` | Independently importable 2D, 3D, physics, audio, UI, and gameplay packages (`github.com/nsgo-dev/nsgo-game/pkg/<name>`) |
 | `pkg/online/` | Netcode, dedicated server, and online service packages (`accounts`, `cloudsave`, `leaderboard`, `netplay`, `gameserver`, `liveops`, etc.) |
 | `pkg/tooling/` | Build, asset, debug, and playtest packages whose real code a release build never links (`//go:build release` stubs where imported by games) |
 | `pkg/editor/` | Visual 2D/3D scene editor facade (`Editor`), public subpackages (`theme`, `keychain`, `editorcmd`, `editormcp`), and extracted `internal/` features |
 | `cmd/` | Shipped CLI binaries (`game`, `nsgo-game`) whose names match NSGo's extension lookup |
-| `apps/` | Standalone desktop apps (`editor`, `launcher`) and self-hostable daemons (`accountsd`, `analyticsd`, `cloudsaved`, `economyd`, `leaderboardd`) |
+| `apps/` | The standalone desktop `editor` and self-hostable daemons (`accountsd`, `analyticsd`, `cloudsaved`, `economyd`, `leaderboardd`) |
 | `internal/` | Multi-subtree helpers (`gamecli`, `detmath`, `formattest`, `releaseplan`, etc.), `internal/repocheck` repo tests, and `internal/sizeprobe` |
 | `skills/` | `nsgo-game` Agent Skill (`skills/nsgo-game/`) and `skills/embed.go` embedding it for the editor's MCP server |
 | `template/` | Starter project templates, each its own Go module (`template/<name>/template/`) plus embedded copies under `internal/gamecli/_templates/projects` |
@@ -45,7 +45,7 @@ NSGo Game (`github.com/nsgo-dev/nsgo-game`) is a pure-Go 2D and 3D game engine a
 
 - **Author-authored assets**: Scenes, prefabs, materials, rigs, particle and sound definitions, input bindings, localization, data tables, and `game.yaml` are deterministic YAML with explicit versions and strict unknown-field rejection.
 - **External tool exports**: Maps (Tiled, LDtk), atlases (Aseprite, TexturePacker), and 3D models (glTF/GLB) are read directly in the format those tools export, without a mandatory binary conversion step.
-- **Program-written state**: Save slots, crash reports, launcher/editor configs (`launcher.yaml`), and caches are stored as YAML or JSON, never `encoding/gob` or custom binary layouts.
+- **Program-written state**: Save slots, crash reports, editor settings, and caches are stored as YAML or JSON, never `encoding/gob` or custom binary layouts.
 - **Binary data**: Reserved strictly for inherently binary media (images, audio, fonts, mesh buffers, compressed textures) and wire protocols (multiplayer packets).
 
 ## Verification

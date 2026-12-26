@@ -28,7 +28,6 @@ go run ./tools/changelog bump X.Y.Z
 - `README.md`（兼容性表格行）
 - `docs/readme/README.*.md`（所有本地化 README 的兼容性表格行）
 - `apps/editor/nsgo.yaml`（`version:` 字段）
-- `apps/launcher/nsgo.yaml`（`version:` 字段）
 - 所有 `template/**/go.mod.tmpl` 与 `internal/gamecli/_templates/projects/*/go.mod.tmpl`（`github.com/nsgo-dev/nsgo-game` 固定版本，将开发期的伪版本替换为 `vX.Y.Z`）
 
 `docs/public/en/index.md` 与 `docs/public/zh/index.md` 跟随 `main`，不写版本号，因此 `bump` 不修改它们。

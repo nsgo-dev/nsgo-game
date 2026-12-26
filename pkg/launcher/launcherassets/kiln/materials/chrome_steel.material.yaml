@@ -1,6 +1,0 @@
-type: material
-version: 1
-name: Brushed Chrome
-baseColor: '#bcc6d4'
-metallic: 0.95
-roughness: 0.18

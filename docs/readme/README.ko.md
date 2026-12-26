@@ -42,7 +42,7 @@
 - **순수 Go, 6개 빌드 타깃**: `cgo` 없이 macOS, iOS, Windows, Linux, Android, Web으로 빌드([플랫폼 지원](../../docs/public/en/platforms.md)).
 - **통합 2D & 3D 기반**: 고정 스텝 루프, 입력, 사운드 믹서, 에셋 파이프라인, 씬 관리를 공유해 한 게임에서 2D와 3D를 자유롭게 혼합.
 - **게임을 넘는 3D**: glTF, PBR, CSG 씬을 타임라인으로 재생하고 GPU 또는 헤드리스로 렌더링([scenemodel](../../docs/public/en/scenemodel.md), [render3d](../../docs/public/en/render3d.md), [cutscene](../../docs/public/en/cutscene.md)).
-- **비주얼 씬 에디터 & 런처**: `go tool game editor` 또는 독립 데스크톱 앱으로 2D/3D 씬 실시간 편집([에디터](../../docs/public/en/editor.md), [런처](../../docs/public/en/launcher.md)).
+- **비주얼 씬 에디터**: `go tool game editor` 또는 독립 데스크톱 앱으로 2D/3D 씬 실시간 편집([에디터](../../docs/public/en/editor.md)).
 - **모든 파일이 평문 YAML**: 씬, 프리팹, 머티리얼, 애니메이션, 데이터 테이블, 설정을 버전과 스키마 검증이 있는 YAML로 저장([파일 형식](../../docs/public/en/formats.md)).
 - **AI 코딩 에이전트 지원**: `llms.txt`, JSON Schema, [`mcp`](../../docs/public/en/mcp.md) 런타임 검사, [`statedump`](../../docs/public/en/statedump.md) diff, [Agent Skill](../../docs/public/en/agent-skill.md) 제공.
 
@@ -90,7 +90,7 @@ bunx skills add nsgo-dev/nsgo-game
 | **게임플레이** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI & L10n** | `gameui`, `l10n`, `a11y` |
 | **온라인** | `online/netplay`, `online/voice`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/httpfetch`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **에디터 & 도구** | `editor`, `launcher` ([Launcher](../../docs/public/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **에디터 & 도구** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## 템플릿 및 예제
 

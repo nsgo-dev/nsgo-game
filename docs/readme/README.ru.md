@@ -42,7 +42,7 @@
 - **Чистый Go, шесть платформ**: Сборка для macOS, iOS, Windows, Linux, Android и Web без `cgo` ([Платформы](../../docs/public/en/platforms.md)).
 - **Единая база 2D и 3D**: Общий цикл с фиксированным шагом, ввод, микшер звука, ассеты и сцены для свободного сочетания 2D и 3D.
 - **3D вне игр**: Сцены glTF, PBR и CSG на таймлайнах с рендерингом на GPU или в headless-режиме ([scenemodel](../../docs/public/en/scenemodel.md), [render3d](../../docs/public/en/render3d.md), [cutscene](../../docs/public/en/cutscene.md)).
-- **Визуальный редактор и лаунчер**: `go tool game editor` или настольное приложение для 2D/3D-редактирования ([Editor](../../docs/public/en/editor.md), [Launcher](../../docs/public/en/launcher.md)).
+- **Визуальный редактор**: `go tool game editor` или настольное приложение для 2D/3D-редактирования ([Editor](../../docs/public/en/editor.md)).
 - **Текстовый YAML для всего**: Версионируемый YAML со схемами для сцен, префабов, материалов, анимаций и настроек ([Форматы](../../docs/public/en/formats.md)).
 - **Готов к ИИ-агентам**: `llms.txt`, JSON Schema, инспекция через [`mcp`](../../docs/public/en/mcp.md), диффы [`statedump`](../../docs/public/en/statedump.md) и [Agent Skill](../../docs/public/en/agent-skill.md).
 
@@ -90,7 +90,7 @@ bunx skills add nsgo-dev/nsgo-game
 | **Геймплей** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI и L10n** | `gameui`, `l10n`, `a11y` |
 | **Онлайн** | `online/netplay`, `online/voice`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/httpfetch`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **Редактор** | `editor`, `launcher` ([Launcher](../../docs/public/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **Редактор** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## Шаблоны и примеры
 

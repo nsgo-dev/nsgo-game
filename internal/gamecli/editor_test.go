@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/templateart"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
@@ -489,7 +490,7 @@ createDone:
 				t.Fatalf("go %s in created starter: %v\n%s", strings.Join(args, " "), err, out)
 			}
 		}
-		goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, replaceLauncherAssets(gameDir), "-tool="+gameTool)
+		goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, "-tool="+gameTool)
 		// The starter's go.mod.tmpl pins the released NSGo, which may differ from this checkout's, and resolving the replaced game module loads the go.mod of every module the starter requires. Bring over this checkout's go.sum and download what the module cache lacks, as go get -tool would have, the same way TestNewProjectBuildsAndPassesItsTests does; with a warm cache this reads only the cache.
 		mergeGoSum(t, filepath.Join(createdDir, "go.sum"), filepath.Join(gameDir, "go.sum"))
 		download := exec.Command("go", "mod", "download")
@@ -520,6 +521,18 @@ createDone:
 	}, nsgotest.Size(1280, 800))
 	if !app2.Exists("id:start-recent-section") || !app2.Exists("id:start-recent-0") {
 		t.Fatal("restarted Start Screen did not render recent project row")
+	}
+}
+
+// TestStartScreenTemplatesShowTheirCovers checks that every template's card shows its art-directed cover from templateart instead of the gallery capture its manifest declares.
+func TestStartScreenTemplatesShowTheirCovers(t *testing.T) {
+	for _, tmpl := range editorTemplatesFromRegistry() {
+		want, ok := templateart.Cover(tmpl.Name)
+		if !ok {
+			t.Errorf("template %s has no cover in internal/templateart/covers", tmpl.Name)
+		} else if !bytes.Equal(tmpl.Cover, want) {
+			t.Errorf("template %s: card shows a %d-byte cover, want the %d-byte one from templateart", tmpl.Name, len(tmpl.Cover), len(want))
+		}
 	}
 }
 

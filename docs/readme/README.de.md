@@ -42,7 +42,7 @@
 - **Reines Go, sechs Ziele**: Eine Codebasis für macOS, iOS, Windows, Linux, Android und Web ohne `cgo` ([Plattformen](../../docs/public/en/platforms.md)).
 - **Gemeinsame 2D- & 3D-Basis**: Kombiniere 2D und 3D auf einer Fixed-Step-Schleife mit Eingabe, Audiomixer, Assets und Szenen.
 - **3D über Spiele hinaus**: Beschreibe glTF-, PBR- und CSG-Szenen auf Timelines und rendere auf GPU oder headless ([scenemodel](../../docs/public/en/scenemodel.md), [render3d](../../docs/public/en/render3d.md), [cutscene](../../docs/public/en/cutscene.md)).
-- **Visueller Editor & Launcher**: Starte `go tool game editor` oder die Desktop-App für Live-2D/3D-Bearbeitung ([Editor](../../docs/public/en/editor.md), [Launcher](../../docs/public/en/launcher.md)).
+- **Visueller Editor**: Starte `go tool game editor` oder die Desktop-App für Live-2D/3D-Bearbeitung ([Editor](../../docs/public/en/editor.md)).
 - **Alles als Klartext-YAML**: Versioniertes, Schema-validiertes YAML für Szenen, Prefabs, Materialien, Animationen und Einstellungen ([Formate](../../docs/public/en/formats.md)).
 - **Für KI-Coding-Agenten**: Enthält `llms.txt`, JSON Schemas, Live-Inspektion über [`mcp`](../../docs/public/en/mcp.md), [`statedump`](../../docs/public/en/statedump.md)-Diffs und [Agent Skill](../../docs/public/en/agent-skill.md).
 
@@ -90,7 +90,7 @@ Importiere nur benötigte Pakete aus `github.com/nsgo-dev/nsgo-game/pkg/<name>`.
 | **Gameplay** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI & L10n** | `gameui`, `l10n`, `a11y` |
 | **Online** | `online/netplay`, `online/voice`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/httpfetch`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **Editor & Tools** | `editor`, `launcher` ([Launcher](../../docs/public/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **Editor & Tools** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## Vorlagen und Beispiele
 

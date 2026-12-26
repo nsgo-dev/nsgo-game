@@ -176,10 +176,10 @@ jobs:
         with:
           path: ~/.cache/actionlint
           key: ${{ steps.actionlint.outputs.cache-primary-key }}
-      # The editor, launcher and game commands' tests each run go build . at once, from an empty build cache on GitHub's runner, and compiled the same packages four times over while everything after them, internal/gamecli first, waited. Building them once here took four cores from 11 minutes to 7 for those tests.
+      # The editor and game commands' tests each run go build . at once, from an empty build cache on GitHub's runner, and would compile the same packages several times over while internal/gamecli, which builds a project's editor beside them, waits inside its -timeout. They are built once here first.
       - name: Build the main packages the tests build
         if: needs.scope.outputs.full == 'true'
-        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./apps/launcher ./cmd/game ./cmd/nsgo-game
+        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./cmd/game ./cmd/nsgo-game
       # Never pass -short here: TestGeneratedProjectCIWorkflowRuns, which runs the generated project's CI, runs only in this step. internal/gamecli builds and tests a project from every template, which takes it past go test's default 10-minute package timeout; the package alone has needed 28 to over 40 minutes, so it gets 60 within the job's 150. REQUIRE_BUN_E2E makes the Go ServerWorld to TypeScript decoder test fail rather than skip without Bun.
       - name: Test
         if: needs.scope.outputs.full == 'true'

@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/templateart"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/nsgo-game/pkg/launcher"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
@@ -184,7 +184,7 @@ func editorTemplatesFromRegistry() []editor.ProjectTemplate {
 	for i, t := range ok {
 		m := t.manifest
 		cover := t.cover
-		if art, hasArt := launcher.TemplateArtwork(t.name); hasArt {
+		if art, hasArt := templateart.Cover(t.name); hasArt {
 			cover = art
 		}
 		out[i] = editor.ProjectTemplate{

@@ -151,21 +151,6 @@ go tool game editor [flags] [project-dir | game.yaml | scene.yaml] [clip.animati
 | `-project string` | `.` | for status, tools, call, resources and read: the project directory, a directory inside it, or its game.yaml |
 | `-timeout duration` | `30s` | for status, tools, call, resources and read: timeout for connecting to and calling the running editor (0 disables) |
 
-## game launcher
-
-Open the NSGo Game Launcher desktop hub for projects, engines, Kiln modeling, examples, templates, offline docs, and game library.
-
-```sh
-go tool game launcher [flags]
-```
-
-| 参数 | 默认值 | 说明 |
-| --- | --- | --- |
-| `-config string` |  | path to launcher.yaml configuration file (defaults to the OS user config directory) |
-| `-docs string` |  | optional docs directory containing en/ and zh/ Markdown pages for live offline reading |
-| `-plugins-dir string` |  | optional directory scanned for local launcher-plugin.yaml or plugin.yaml plugins |
-| `-view string` |  | initial launcher view: home, engine, kiln, demos, templates, docs, library, profile, plugins, or settings |
-
 ## game mcp
 
 Serve the editor's MCP tools on stdio, run \`mcp install\` to configure Claude Code and Codex for this project, print an agent setup prompt with \`mcp prompt\`, or run \`mcp selftest\` with a YAML evidence report.

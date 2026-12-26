@@ -84,14 +84,14 @@ jobs:
           cd tools
           go tool nsgo test -run '^$' ./... -- -exec true
       # Nightly's macOS jobs restore this cache too, and test the root and tools modules on macOS: without their test binaries in it, the root suite compiled for most of its run and never finished.
-      # The main packages are built too: their tests run `go build .` (apps/editor, apps/launcher, cmd/game, cmd/nsgo-game), a build the test binaries do not cover, and all of them at once on the 3-core runner passed the suite's 25-minute -timeout.
+      # The main packages are built too: their tests run `go build .` (apps/editor, cmd/game, cmd/nsgo-game), a build the test binaries do not cover, and all of them at once on the 3-core runner passed the suite's 25-minute -timeout.
       - name: Vet iOS and build the macOS test binaries
         if: matrix.job == 'macos'
         run: |
           set -euo pipefail
           go tool nsgo check -target ios,ios_simulator
           go tool nsgo test -run '^$' ./... -- -exec true
-          go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./apps/launcher ./cmd/game ./cmd/nsgo-game
+          go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./cmd/game ./cmd/nsgo-game
           go tool nsgo test -run '^$' ./template/rts2d/template -- -exec true
           cd tools
           go tool nsgo test -run '^$' ./... -- -exec true
@@ -189,7 +189,7 @@ jobs:
                 curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
               done
 
-  # Nightly has no schedule of its own: GitHub delays scheduled runs by hours, so with two schedules Nightly ran on whichever cache was there, up to a day behind main, and its macOS suite recompiled the editor and launcher until it ran out of time. Starting it here orders the two whatever the delay.
+  # Nightly has no schedule of its own: GitHub delays scheduled runs by hours, so with two schedules Nightly ran on whichever cache was there, up to a day behind main, and its macOS suite recompiled the editor until it ran out of time. Starting it here orders the two whatever the delay.
   nightly:
     name: Start Nightly
     needs: [hosted, cirun]

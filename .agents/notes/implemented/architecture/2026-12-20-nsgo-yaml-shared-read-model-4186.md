@@ -15,7 +15,7 @@ Separately, four packages decoded `nsgo.yaml` into private anonymous structs: `i
 - The decode stays lenient: unknown keys are ignored and values are not checked. `nsgo` validates its own file strictly when it runs, and the game tool may be built against an older NSGo than the project, so a strict decode would turn every new NSGo key into a game tool error.
 - `ValidDevTarget` accepts native, tui, web, ios, ios_simulator, tvos, tvos_simulator, watchos, watchos_simulator, android, and every mini program and mini game target in `targets.Names()`. NSGo exports no list of `nsgo dev -target` values (only its flag help in `cmd/nsgo/flags.go`), so the non-mini-program part is a hand copy with a comment naming its source.
 - `internal/releaseplan.parseNSGoSettings` takes name, id, version and `build.output` from `project.ParseNSGoSettings` and decodes only its release-only sections (`build_number`, `updates`, `itch`, `icon`, `sign`, `apple`, `miniprogram`, `minigame`) itself; its exported `NSGoSettings` keeps its shape. Name, id and version are now trimmed there too.
-- `game dev` and the launcher both read `dev.target` through `ValidDevTarget`: a value outside it reads as `native`. The launcher's `validDevTarget` is gone; its config validation and `SetProjectDevTarget` use the shared check. The launcher still decodes `icon` itself, as a YAML node, because only it reads the path-or-map form.
+- `game dev` reads `dev.target` through `ValidDevTarget`: a value outside it reads as `native`. NSGo Launcher, which has since moved to [its own repository](2026-12-27-launcher-in-its-own-repository.md), can use the same exported check.
 
 ## Alternatives considered
 

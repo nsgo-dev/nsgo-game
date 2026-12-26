@@ -13,7 +13,7 @@ go tool game editor
 
 It edits the same YAML files the game loads, so a scene saved here and one written by hand look the same in Git. Place and move objects, paint tiles, change settings, and play the scene without leaving the window. Code and Tiled maps keep working as they are; nothing has to go through the editor.
 
-New to it? Open a [template](templates.md) and read [3D viewport](#3d-viewport-890), [Painting, erasing and picking tiles](#painting-erasing-and-picking-tiles-875) and [Keyboard shortcuts](#keyboard-shortcuts-menu-bar-and-command-palette-920) first. The [Launcher](launcher.md) manages several projects, and [Plugins](plugins.md) add your own tools.
+New to it? Open a [template](templates.md) and read [3D viewport](#3d-viewport-890), [Painting, erasing and picking tiles](#painting-erasing-and-picking-tiles-875) and [Keyboard shortcuts](#keyboard-shortcuts-menu-bar-and-command-palette-920) first. [NSGo Launcher](https://github.com/nsgo-dev/nsgo-launcher) manages several projects, and [Plugins](plugins.md) add your own tools.
 
 ## Install the desktop app
 

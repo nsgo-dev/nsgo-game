@@ -42,7 +42,7 @@
 - **Pure Go, six build targets**: Ship one codebase to macOS, iOS, Windows, Linux, Android, and Web without `cgo` ([Platform Support](docs/public/en/platforms.md)).
 - **Shared 2D & 3D foundation**: Mix 2D and 3D freely on one fixed-step loop, input system, sound mixer, asset pipeline, and scene manager.
 - **3D beyond games**: Author glTF, PBR, and CSG scenes on seekable timelines and render on GPU or headless ([scenemodel](docs/public/en/scenemodel.md), [render3d](docs/public/en/render3d.md), [cutscene](docs/public/en/cutscene.md)).
-- **Visual scene editor & launcher**: Run `go tool game editor` or install the standalone desktop app for live 2D/3D editing ([Editor](docs/public/en/editor.md), [Launcher](docs/public/en/launcher.md)).
+- **Visual scene editor**: Run `go tool game editor` or install the standalone desktop app for live 2D/3D editing ([Editor](docs/public/en/editor.md)).
 - **Plain-text YAML everything**: Versioned, schema-validated YAML for scenes, prefabs, materials, animations, tables, and settings ([File Formats](docs/public/en/formats.md)).
 - **Built for AI coding agents**: Ships `llms.txt`, JSON Schemas, runtime inspection via [`mcp`](docs/public/en/mcp.md), [`statedump`](docs/public/en/statedump.md) diffs, and an [Agent Skill](docs/public/en/agent-skill.md).
 
@@ -90,7 +90,7 @@ Import only what you need from `github.com/nsgo-dev/nsgo-game/pkg/<name>`. Brows
 | **Gameplay Kits** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI & L10n** | `gameui`, `l10n`, `a11y` |
 | **Online** | `online/netplay`, `online/voice`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/httpfetch`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **Editor & Tools** | `editor`, `launcher` ([Launcher](docs/public/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **Editor & Tools** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## Templates & Examples
 

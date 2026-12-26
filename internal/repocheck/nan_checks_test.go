@@ -22,7 +22,7 @@ import (
 // TestFloatChecksFailOnNaN keeps every float tolerance check in the repository's tests failing on NaN. Every ordered comparison with NaN is false, so `if math.Abs(got-want) > tol { t.Errorf(...) }` passes silently when got is NaN; the check is written `!(math.Abs(got-want) <= tol)` instead, or guards the operand with math.IsNaN in the same condition (#5017, #5034). Only an if whose body does nothing but fail counts as a check: one that also sets a flag, counts or picks which assertions run, and one whose else branch can fail too, classifies the value, and a NaN guard belongs before it. A running maximum or minimum in a loop, `if d > worst { worst = d }`, skips NaN the same way when a later check reads worst, and is written `if math.IsNaN(d) || d > worst`. A comparison of operands that cannot be NaN (constants, and range values over a literal of constants) is never reported, so a selector on test inputs such as `zeta > 0 && ...` keeps its form; any other operand of && is reported with the advice to nest a selector rather than negate it. The test type-checks every test package of the workspace's modules (the root, examples, templates and tools) for the host platform, so integer and Duration comparisons are told apart from float ones. The light CI lane skips it, as it compiles the whole workspace.
 func TestFloatChecksFailOnNaN(t *testing.T) {
 	const mod = "github.com/nsgo-dev/nsgo-game/"
-	findings, err := nanBlindChecks("./...", mod+"examples/...", mod+"template/...", mod+"tools/...", mod+"pkg/launcher/launcherassets/...")
+	findings, err := nanBlindChecks("./...", mod+"examples/...", mod+"template/...", mod+"tools/...")
 	if err != nil {
 		t.Fatal(err)
 	}

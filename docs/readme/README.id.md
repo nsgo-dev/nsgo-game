@@ -42,7 +42,7 @@
 - **Murni Go, enam target**: Kirim satu basis kode ke macOS, iOS, Windows, Linux, Android, dan Web tanpa `cgo` ([Platform](../../docs/public/en/platforms.md)).
 - **Fondasi 2D & 3D bersama**: Gabungkan 2D dan 3D pada satu loop langkah tetap, input, mixer audio, aset, dan manajemen adegan.
 - **3D di luar game**: Susun adegan glTF, PBR, dan CSG di timeline lalu render di GPU atau headless ([scenemodel](../../docs/public/en/scenemodel.md), [render3d](../../docs/public/en/render3d.md), [cutscene](../../docs/public/en/cutscene.md)).
-- **Editor visual & launcher**: Jalankan `go tool game editor` atau aplikasi desktop mandiri untuk mengedit adegan 2D/3D ([Editor](../../docs/public/en/editor.md), [Launcher](../../docs/public/en/launcher.md)).
+- **Editor visual**: Jalankan `go tool game editor` atau aplikasi desktop mandiri untuk mengedit adegan 2D/3D ([Editor](../../docs/public/en/editor.md)).
 - **Semua dalam YAML teks polos**: Adegan, prefab, material, animasi, tabel data, dan pengaturan berversi dan tervalidasi skema ([Format](../../docs/public/en/formats.md)).
 - **Siap untuk agen AI**: Menyertakan `llms.txt`, JSON Schema, inspeksi langsung via [`mcp`](../../docs/public/en/mcp.md), diff [`statedump`](../../docs/public/en/statedump.md), dan [Agent Skill](../../docs/public/en/agent-skill.md).
 
@@ -90,7 +90,7 @@ Impor hanya yang dibutuhkan dari `github.com/nsgo-dev/nsgo-game/pkg/<name>`. Lih
 | **Gameplay** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI & L10n** | `gameui`, `l10n`, `a11y` |
 | **Online** | `online/netplay`, `online/voice`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/httpfetch`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **Editor & Alat** | `editor`, `launcher` ([Launcher](../../docs/public/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **Editor & Alat** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## Templat dan contoh
 

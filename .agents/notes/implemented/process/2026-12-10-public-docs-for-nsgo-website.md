@@ -12,7 +12,7 @@ The repository carried its own website (`apps/website`) beside the guides, while
 - The order runs from setup to reference. `index.md` is the numbered path; a chapter page (`game-loop.md`, `input-and-audio.md`, `3d-scenes.md`, ...) opens each subject with the shortest working code and ends with a table of every guide in it. `package-catalog.md` holds the package table `index.md` used to start with, and `TestPackageCatalogsComplete` reads it there.
 - `docs/public/schemas/` holds the JSON Schemas and OpenAPI files served at `https://nsgo.games/schemas/`. It has its own `go.mod` to stay out of the module zip, and `internal/ciscope` classifies it as code, since the full suite checks it against the Go packages.
 - `apps/website` and its workflow are gone. The desktop apps' icon moved to `apps/editor/assets/icon.png`.
-- The command reference's front matter is written by hand and `TestReference` generates the rest of the page. The launcher skips front matter when it shows a page's excerpt.
+- The command reference's front matter is written by hand and `TestReference` generates the rest of the page.
 
 ## Alternatives considered
 
@@ -28,4 +28,4 @@ The repository carried its own website (`apps/website`) beside the guides, while
 ## Verification
 
 - `internal/repocheck` checks the catalog, formats, schemas, guide samples, bilingual parity and the light lane's list; `internal/ciscope` tests that a schema change runs the full suite.
-- `pkg/launcher/live_docs_internal_test.go` covers excerpts with and without front matter; `TestReference` covers the generated page.
+- `TestReference` covers the generated page.

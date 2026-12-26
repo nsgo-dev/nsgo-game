@@ -164,7 +164,7 @@ blender --background --python tools/blender/export_glb.py -- \
 
 传入 `--material-yaml` 时，每个活跃的 `Principled BSDF` 材质都会输出严格匹配 `hotreload.ParseMaterial` 的确定性 v1 `.material.yaml` 旁注文件（包含 `version: 1`、`blend`、`cull`、`frontFace`、`depthWrite`、按键排序的 `scalars`、`vec3`/`vec4`、CSS `colors` 以及斜杠分隔的相对 `textures` 路径，且不含任何未知字段）。传入 `--import-yaml` 时，还会在 `.glb` 旁生成关联上述材质的 `.glb.import.yaml`。
 
-在 NSGo Launcher 中启用 **`kiln-blender-sync`**（*Kiln ↔ Blender 桥接*）插件，即可一键通过 `blender --background <file.blend> --python tools/blender/export_glb.py -- --output <out.glb>` 将 `art/` 下的 `.blend` 文件导出至 `resources/models/` 并自动执行 `game check`。
+在 [NSGo Launcher](https://github.com/nsgo-dev/nsgo-launcher) 中启用 **`kiln-blender-sync`**（*Kiln ↔ Blender 桥接*）插件，即可一键通过 `blender --background <file.blend> --python tools/blender/export_glb.py -- --output <out.glb>` 将 `art/` 下的 `.blend` 文件导出至 `resources/models/` 并自动执行 `game check`。
 
 ### 常见源工具差异处理
 
