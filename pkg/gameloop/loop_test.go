@@ -694,6 +694,38 @@ func TestLoopKeepsDisplayAwakeInForegroundAndSleepsWhenPaused(t *testing.T) {
 	}
 }
 
+// TestLoopAllowsDisplaySleep checks that a loop nobody has to watch never holds the display awake, whatever it does.
+func TestLoopAllowsDisplaySleep(t *testing.T) {
+	updates := 0
+	l := &gameloop.Loop{AllowDisplaySleep: true, OnDemand: true, PausedAwake: time.Minute, Update: func(time.Duration) { updates++ }}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		l.Run(cx)
+		return core.View{}
+	})
+	none := func(when string) {
+		t.Helper()
+		if len(app.Awake) != 0 || len(app.AwakeReleases) != 0 {
+			t.Fatalf("%s: awake holds = %+v and releases = %v, want none", when, app.Awake, app.AwakeReleases)
+		}
+	}
+	app.Advance(time.Second)
+	if updates == 0 {
+		t.Fatal("the loop ran no updates")
+	}
+	none("running")
+	app.Post(l.MarkDirty)
+	app.Advance(time.Second)
+	none("marked dirty")
+	app.Post(func() { l.SetPaused(true); l.StepOnce() })
+	app.Advance(time.Second)
+	none("stepped while paused")
+	app.Post(func() { l.SetPaused(false) })
+	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleBackground})
+	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleActive})
+	app.Advance(time.Second)
+	none("back from the background")
+}
+
 func TestLoopStartingInBackgroundDoesNotKeepAwakeUntilForeground(t *testing.T) {
 	l := &gameloop.Loop{}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

@@ -39,6 +39,8 @@ type Loop struct {
 	PauseOnLeave LeaveMode
 	// PausedAwake is how long the loop keeps the display awake (core.Scope.KeepAwake) after it is Paused or while an OnDemand loop is idle (Idle returns true with no MarkDirty or updates). Zero or negative releases the display hold at once.
 	PausedAwake time.Duration
+	// AllowDisplaySleep lets the display sleep while the loop runs, for a scene that lives on its own behind an app, such as an animated backdrop, which nobody has to watch. The loop then never holds the display awake, PausedAwake has no effect, and once the display sleeps the window goes to the background, which stops the loop.
+	AllowDisplaySleep bool
 	// TimeScale scales simulated time, 1 when 0 or less (or not finite). Update still receives the fixed 1/Rate step, so 0.5 runs half as many updates a second and 2 runs twice as many.
 	TimeScale float64
 	// DrawRate caps Draw to at most DrawRate calls a second, uncapped when 0 or less. Update still runs at Rate.
@@ -644,7 +646,7 @@ func (r *loopRun) postSync(resetIdle bool) {
 // syncAwake acquires or releases the display keep-awake hold to match whether the run is active in the foreground (or within PausedAwake). active is true while the current frame is executing pending Step updates or an OnDemand dirty wake/draw.
 func (r *loopRun) syncAwake(active bool) {
 	paused, pendingSteps, _ := r.loop.pauseSnapshot()
-	want := !r.ended && r.cancel != nil && (active ||
+	want := !r.ended && r.cancel != nil && !r.loop.AllowDisplaySleep && (active ||
 		(!paused && !r.loop.isIdle()) ||
 		pendingSteps > 0 ||
 		(r.loop.OnDemand && r.loop.dirty) ||
