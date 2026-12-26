@@ -375,7 +375,7 @@ model:
     - ratio: 0.05                # 最粗糙级别，无下限回退
 ```
 
-校验会拒绝设在 `lods[0]` 上的 `ratio`、`(0, 1)` 之外的 `ratio`、`ratio` 与 `model`/`node`/`mesh` 混用、各生成级别间未严格递减的 `ratio`、负的 `maxError`，以及未设置 `ratio` 却设置 `maxError` 的条目。`import.v1.json` 与 `import.v2.json` 均支持 `lods[].ratio` 和 `lods[].maxError`。`scenemodel.Build` 加载模型时会通过 `render3d.SimplifyMesh` 从 LOD 0 简化网格（保留 UV/法线接缝与开放边界），把生成的级别挂载到 `DrawItem.LODs` 和 `occluder: { mode: model }`（使用最粗糙的生成级别），并在 `scenemodel.Assets` 中缓存简化结果供重复构建复用。
+校验会拒绝设在 `lods[0]` 上的 `ratio`、`(0, 1)` 之外的 `ratio`、`ratio` 与 `model`/`node`/`mesh` 混用、各生成级别间未严格递减的 `ratio`、负的 `maxError`，以及未设置 `ratio` 却设置 `maxError` 的条目。`import.v1.json` 与 `import.v2.json` 均支持 `lods[].ratio` 和 `lods[].maxError`。`scenemodel.Build` 加载模型时会通过 `render3d.SimplifyMesh` 从 LOD 0 简化网格（UV 与法线接缝保持分开，只在代价最低时才去掉硬角点和箍带侧面），把生成的级别挂载到 `DrawItem.LODs` 和 `occluder: { mode: model }`（使用最粗糙的生成级别），并在 `scenemodel.Assets` 中缓存简化结果供重复构建复用。
 
 ## 插件资源导入器
 
