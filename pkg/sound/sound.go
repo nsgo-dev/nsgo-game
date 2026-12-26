@@ -704,7 +704,7 @@ func (s *Effect) PlayHandleWith(v audio.Voice, opts PlayOptions) *Playback {
 	return h
 }
 
-// Volume returns the playback's own volume from 0 to 1, before its group's, the master volume and ducking apply.
+// Volume returns the playback's own volume from 0 to 4, before its group's, the master volume and ducking apply.
 func (p *Playback) Volume() float32 {
 	if p == nil {
 		return 0
@@ -712,7 +712,7 @@ func (p *Playback) Volume() float32 {
 	return p.volume
 }
 
-// SetVolume changes the playback's own volume, from 0 (silent, still playing) to 1, clamped, with NaN as 1. It plays at that volume times its group's and the master volume and any ducking, and goes on following them as they change.
+// SetVolume changes the playback's own volume, from 0 (silent, still playing) to 4, clamped, with NaN as 1. It plays at that volume times its group's and the master volume and any ducking, and goes on following them as they change.
 func (p *Playback) SetVolume(v float32) {
 	if p == nil {
 		return
@@ -720,7 +720,7 @@ func (p *Playback) SetVolume(v float32) {
 	if v != v {
 		v = 1
 	}
-	p.volume = min(max(v, 0), 1)
+	p.volume = min(max(v, 0), maxVoiceVolume)
 	if p.Ended() {
 		return
 	}
@@ -1213,12 +1213,15 @@ func ended(cx *core.Scope, p voicePlayback) bool {
 	return p.endedUntracked(cx)
 }
 
-// voiceVolume is a voice's volume as audio plays it: from 0 to 1, 1 for 0.
+// maxVoiceVolume is the loudest a voice's own volume can be, the most audio.Voice plays at. The voice's product with its group's and the master volume is clamped by audio.
+const maxVoiceVolume = 4
+
+// voiceVolume is a voice's volume as audio plays it: from 0 to maxVoiceVolume, 1 for 0.
 func voiceVolume(v float32) float32 {
 	if v == 0 || v != v {
 		return 1
 	}
-	return min(max(v, 0), 1)
+	return min(max(v, 0), maxVoiceVolume)
 }
 
 // Music plays long tracks through a mixer, one at a time, each through an audio.Player, crossfading from one to the next.

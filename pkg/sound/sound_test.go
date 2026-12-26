@@ -193,6 +193,28 @@ func TestGroupAndMasterVolumesApplyToNewAndPlayingSounds(t *testing.T) {
 	}
 }
 
+// A voice's own volume can go above 1, so a cue can stand out of a group the player turned down; only the product with the group's and the master volume is clamped, by audio.
+func TestAVoiceAboveOneAmplifiesWithinItsGroup(t *testing.T) {
+	m := startMixed(t)
+	m.mixer.SetVolume("effects", 0.5)
+	p := m.click.PlayHandle(audio.Voice{Volume: 1.5})
+	if plays := m.plays(); len(plays) != 1 || !near(plays[0].Volume, 0.75) {
+		t.Fatalf("plays %+v, want one at 0.75", plays)
+	}
+	click := m.playbacks()[0]
+	m.expectPlayback(t, click, 0.75)
+	p.SetVolume(1.2)
+	m.expectPlayback(t, click, 0.6)
+	if got := p.Volume(); !near(got, 1.2) {
+		t.Fatalf("the playback reports %v, want 1.2", got)
+	}
+	// 4 is the most a voice plays at.
+	p.SetVolume(9)
+	if got := p.Volume(); got != 4 {
+		t.Fatalf("a volume of 9 is kept as %v, want 4", got)
+	}
+}
+
 func TestVolumesClampToZeroToOne(t *testing.T) {
 	m := startMixed(t)
 	m.mixer.SetMaster(2)
