@@ -2,10 +2,10 @@ package particles_test
 
 import (
 	"math"
-	"reflect"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -471,7 +471,7 @@ func TestSubEmitterSequentialTriggersWorldAndLocal(t *testing.T) {
 						}},
 					}}
 				})
-				if !reflect.DeepEqual(app.Find("local").Ops, app.Find("world").Ops) {
+				if !optest.Equal(app.Find("local").Drawing, app.Find("world").Drawing) {
 					t.Fatalf("unrotated local and world child draw ops differ:\nlocal: %+v\nworld: %+v", app.Find("local").Ops, app.Find("world").Ops)
 				}
 			}

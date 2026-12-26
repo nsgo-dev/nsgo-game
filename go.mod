@@ -18,7 +18,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mewkiz/flac v1.0.14
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261224.0.20261224124540-b854dc2f5365
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261225.0.20261226025136-53314df32b6c
 	github.com/nsgo-dev/nsgo-game/pkg/launcher/launcherassets v0.0.0-20261218182545-5541870b0c3f
 	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261221152502-5e834a85263d
 	github.com/pb33f/libopenapi v0.44.0
@@ -41,7 +41,7 @@ require (
 require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	github.com/MoeForge/moego v0.1.0-alpha.3 // indirect
-	github.com/MoeForge/moejs v0.1.1 // indirect
+	github.com/MoeForge/moejs v0.2.0-alpha.5 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/basgys/goxml2json v1.1.1-0.20231018121955-e66ee54ceaad // indirect
 	github.com/buger/jsonparser v1.6.1 // indirect

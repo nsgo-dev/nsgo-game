@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"image"
 	"math"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -67,27 +67,14 @@ func checkBone(t *testing.T, name string, got, want skeletal.BoneTransform) {
 	}
 }
 
-func sameOps(t *testing.T, got, want []core.DrawOp) {
+func sameOps(t *testing.T, got, want *core.Drawing) {
 	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got), len(want), got, want)
+	if len(got.Ops) != len(want.Ops) {
+		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got.Ops), len(want.Ops), got.Ops, want.Ops)
 	}
-	for i := range want {
-		g, w := got[i], want[i]
-		gf := []float32{g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY}
-		wf := []float32{w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY}
-		for j := range gf {
-			if !near(gf[j], wf[j], 1e-4) {
-				t.Fatalf("op %d is %+v, want %+v", i, g, w)
-			}
-		}
-		if g.Kind != w.Kind || g.ImageIndex != w.ImageIndex {
+	for i, w := range want.Ops {
+		if g := got.Ops[i]; !optest.Near(got, g, want, w, 1e-4) {
 			t.Fatalf("op %d is %+v, want %+v", i, g, w)
-		}
-		g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY = w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY
-		g.ImageIndex = w.ImageIndex
-		if !reflect.DeepEqual(g, w) {
-			t.Fatalf("op %d is %+v, want %+v", i, got[i], want[i])
 		}
 	}
 }
@@ -503,7 +490,7 @@ func TestBindPoseDrawMatchesHandWrittenOps(t *testing.T) {
 	if n := len(gametest.ImageDraws(skelView.Drawing)); n != 6 {
 		t.Fatalf("got %d image draws, want 6", n)
 	}
-	sameOps(t, skelView.Ops, app.Find("batch").Ops)
+	sameOps(t, skelView.Drawing, app.Find("batch").Drawing)
 	gametest.AssertSameImages(t, skelView.Drawing, app.Find("hand").Drawing)
 }
 
@@ -615,7 +602,7 @@ func TestAnimationPlaybackOnGameLoop(t *testing.T) {
 	})
 	foundHalfAlpha := false
 	for _, op := range appAlpha.Find("j").Ops {
-		if op.Kind == core.DrawAlpha && near(op.A, 0.5, 1e-4) {
+		if op.Kind == core.DrawAlpha && near(op.A(), 0.5, 1e-4) {
 			foundHalfAlpha = true
 		}
 	}

@@ -636,7 +636,7 @@ func TestEffectWithTransformsTintFlipAndMask(t *testing.T) {
 		case core.DrawAlpha:
 			hasAlpha = true
 		case core.DrawComposite:
-			if op.Composite == core.CompositeLighter {
+			if op.Composite() == core.CompositeLighter {
 				hasBlend = true
 			}
 		}
@@ -750,7 +750,7 @@ func TestEffectURIOnlyFallback(t *testing.T) {
 	// No canvas-wide composite op was mutated.
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawComposite {
-			t.Fatalf("URI effect unexpectedly set composite %v", op.Composite)
+			t.Fatalf("URI effect unexpectedly set composite %v", op.Composite())
 		}
 	}
 }

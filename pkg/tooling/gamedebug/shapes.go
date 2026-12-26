@@ -147,7 +147,7 @@ func drawingScale(d *core.Drawing) float32 {
 			cur.c *= op.Y
 			cur.d *= op.Y
 		case core.DrawRotate:
-			sn, cs := math.Sincos(float64(op.A))
+			sn, cs := math.Sincos(float64(op.A()))
 			sin, cos := float32(sn), float32(cs)
 			cur = mat2{
 				a: cur.a*cos + cur.c*sin,

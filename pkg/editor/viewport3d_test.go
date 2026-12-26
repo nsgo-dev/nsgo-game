@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -754,7 +755,7 @@ func TestEditor3DViewportShowsTheClipPose(t *testing.T) {
 	view := app.Find("id:editor-viewport")
 	want := &core.Drawing{}
 	ed.DrawViewport(want, view.Bounds().Size)
-	if got := fmt.Sprint(view.Ops); got != fmt.Sprint(want.Ops) || got == end {
+	if !optest.Equal(view.Drawing, want) || fmt.Sprint(view.Ops) == end {
 		t.Fatal("after closing the clip the 3D viewport does not draw the scene as edited")
 	}
 }

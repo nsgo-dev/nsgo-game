@@ -216,8 +216,8 @@ func TestModulateAppliesToSkeletonsAndParticleEmitters(t *testing.T) {
 		switch op.Kind {
 		case core.DrawImage:
 			drawCount++
-			if !op.Tinted || op.Color != wantTint {
-				t.Fatalf("draw op %d tint = (tinted=%v, color=%#08x), want (true, %#08x)", drawCount, op.Tinted, uint32(op.Color), uint32(wantTint))
+			if !op.Tinted() || op.Color != wantTint {
+				t.Fatalf("draw op %d tint = (tinted=%v, color=%#08x), want (true, %#08x)", drawCount, op.Tinted(), uint32(op.Color), uint32(wantTint))
 			}
 		case core.DrawVertices:
 			drawCount++
@@ -433,7 +433,7 @@ func TestLayerTintOpacityAutoscrollTransformAndCullMask(t *testing.T) {
 	built.Layer("clouds").Draw(d, nil)
 	foundTinted := false
 	for _, op := range d.Ops {
-		if op.Kind == core.DrawImage && op.Tinted && op.Color == core.RGB(0xc0d0ff) {
+		if op.Kind == core.DrawImage && op.Tinted() && op.Color == core.RGB(0xc0d0ff) {
 			foundTinted = true
 		}
 	}

@@ -826,7 +826,7 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 			if e.drawable != nil && e.drawable.Visible && e.drawable.Draw != nil {
 				if probed := l.lookupProbedDrawable(e.drawable); probed != nil {
 					drawDrawableModulated(d, func(dst *core.Drawing) {
-						replayDrawing(dst, probed)
+						dst.AppendDrawing(probed)
 					}, mod)
 				} else {
 					drawDrawableModulated(d, e.drawable.Draw, mod)

@@ -2,9 +2,9 @@ package sprite_test
 
 import (
 	"math"
-	"reflect"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -72,45 +72,14 @@ func TestABatchDrawsWhatHandWrittenCallsDraw(t *testing.T) {
 }
 
 // sameOps fails t unless got and want are the same operations, their numbers within float rounding, as a turn's sine and cosine are.
-func sameOps(t *testing.T, gotD, wantD *core.Drawing) {
+func sameOps(t *testing.T, got, want *core.Drawing) {
 	t.Helper()
-	got, want := gotD.Ops, wantD.Ops
-	if len(got) != len(want) {
-		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got), len(want), got, want)
+	if len(got.Ops) != len(want.Ops) {
+		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got.Ops), len(want.Ops), got.Ops, want.Ops)
 	}
-	for i := range want {
-		g, w := got[i], want[i]
-		near := func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-4 }
-		gf := []float32{g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY}
-		wf := []float32{w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY}
-		for j := range gf {
-			if !near(gf[j], wf[j]) {
-				t.Fatalf("op %d is %+v, want %+v", i, g, w)
-			}
-		}
-		if g.Kind != w.Kind || g.ImageIndex != w.ImageIndex {
+	for i, w := range want.Ops {
+		if g := got.Ops[i]; !optest.Near(got, g, want, w, 1e-4) {
 			t.Fatalf("op %d is %+v, want %+v", i, g, w)
-		}
-		if g.Kind == core.DrawAtlas && w.Kind == core.DrawAtlas {
-			ga, wa := gotD.AtlasSprites(&g), wantD.AtlasSprites(&w)
-			if len(ga) != len(wa) {
-				t.Fatalf("op %d draws %d sprites, want %d: %+v, want %+v", i, len(ga), len(wa), ga, wa)
-			}
-			for j := range wa {
-				a, b := ga[j], wa[j]
-				at, bt := a.Transform, b.Transform
-				if a.Rect != b.Rect || !near(at.A, bt.A) || !near(at.B, bt.B) || !near(at.C, bt.C) || !near(at.D, bt.D) ||
-					!near(at.TX, bt.TX) || !near(at.TY, bt.TY) || a.Color != b.Color {
-					t.Fatalf("op %d sprite %d is %+v, want %+v", i, j, a, b)
-				}
-			}
-			g.SpriteStart = w.SpriteStart
-		}
-		// The rest are the same exactly.
-		g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY = w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY
-		g.ImageIndex = w.ImageIndex
-		if !reflect.DeepEqual(g, w) {
-			t.Fatalf("op %d is %+v, want %+v", i, got[i], want[i])
 		}
 	}
 }
@@ -405,10 +374,10 @@ func TestTintedSpritesTintOnlyTheirOwnPixels(t *testing.T) {
 	// The tint belongs to the image draw alone: only the blended sprite changes the composite, so nothing recolors the backdrop drawn before the sprites.
 	tinted := 0
 	for _, op := range gotD.Ops {
-		if op.Kind == core.DrawComposite && op.Composite != core.CompositeLighter {
-			t.Fatalf("a tinted sprite set composite %v", op.Composite)
+		if op.Kind == core.DrawComposite && op.Composite() != core.CompositeLighter {
+			t.Fatalf("a tinted sprite set composite %v", op.Composite())
 		}
-		if op.Kind == core.DrawImage && op.Tinted {
+		if op.Kind == core.DrawImage && op.Tinted() {
 			tinted++
 		}
 	}

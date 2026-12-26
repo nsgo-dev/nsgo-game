@@ -158,11 +158,11 @@ func TestStreamedTilemapDrawsTheSameTilesAsInline(t *testing.T) {
 			}},
 		}}
 	})
-	want := app.Find("inline").Ops
-	if countImageDraws(want) == 0 {
+	want := app.Find("inline").Drawing
+	if countImageDraws(want.Ops) == 0 {
 		t.Fatal("the inline scene draws no tile")
 	}
-	sameOps(t, app.Find("streamed").Ops, want)
+	sameOps(t, app.Find("streamed").Drawing, want)
 }
 
 func TestStreamedTilemapFollowsTheCamera(t *testing.T) {

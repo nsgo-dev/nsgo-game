@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -46,45 +47,17 @@ func testTilemap() *tilemap.Tilemap {
 	}
 }
 
-// sameOps fails t unless the two drawings' operations match operation-for-operation within float rounding, their images read from each drawing's own buffer.
-func sameOps(t *testing.T, gotD, wantD *core.Drawing) {
+// sameOps fails t unless the two drawings' operations match operation-for-operation within float rounding.
+func sameOps(t *testing.T, got, want *core.Drawing) {
 	t.Helper()
-	got, want := gotD.Ops, wantD.Ops
-	if len(got) != len(want) {
-		t.Fatalf("%d ops, want %d:\ngot:  %+v\nwant: %+v", len(got), len(want), got, want)
+	if len(got.Ops) != len(want.Ops) {
+		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got.Ops), len(want.Ops), got.Ops, want.Ops)
 	}
-	for i := range want {
-		g, w := got[i], want[i]
-		near := func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-4 }
-		gf := []float32{g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY}
-		wf := []float32{w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY}
-		for j := range gf {
-			if !near(gf[j], wf[j]) {
-				t.Fatalf("op %d is %+v, want %+v", i, g, w)
-			}
-		}
-		if g.Kind != w.Kind || !sameImageSource(gotD, g, wantD, w) {
+	for i, w := range want.Ops {
+		if g := got.Ops[i]; !optest.Near(got, g, want, w, 1e-4) {
 			t.Fatalf("op %d is %+v, want %+v", i, g, w)
 		}
-		g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY = w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY
-		g.ImageIndex = w.ImageIndex
-		g.SpriteStart = w.SpriteStart
-		if !reflect.DeepEqual(g, w) {
-			t.Fatalf("op %d is %+v, want %+v", i, got[i], want[i])
-		}
 	}
-}
-
-// sameImageSource reports whether the two operations draw the same image: a DrawImage or DrawAtlas resolves each side against its own drawing's buffer and compares the sources; any other kind matches by kind alone.
-func sameImageSource(gotD *core.Drawing, g core.DrawOp, wantD *core.Drawing, w core.DrawOp) bool {
-	if g.Kind != core.DrawImage && g.Kind != core.DrawAtlas {
-		return true
-	}
-	gi, wi := gotD.Image(&g), wantD.Image(&w)
-	if (gi == nil) != (wi == nil) {
-		return false
-	}
-	return gi == nil || reflect.DeepEqual(*gi, *wi)
 }
 
 func TestSceneDrawsOrderedWorldAndScreenLayers(t *testing.T) {
@@ -160,8 +133,8 @@ func TestSceneDrawsOrderedWorldAndScreenLayers(t *testing.T) {
 	}
 
 	// Move the camera: world ops shift while screen HUD op stays at exact (8, 6).
-	before := app.Find("scene").Ops
-	lastBefore := before[len(before)-1]
+	before := new(core.Drawing).AppendDrawing(app.Find("scene").Drawing)
+	lastBefore := before.Ops[len(before.Ops)-1]
 	app.Post(func() {
 		cam.X = 75
 		cam.Y = -40
@@ -170,12 +143,11 @@ func TestSceneDrawsOrderedWorldAndScreenLayers(t *testing.T) {
 	app.Settle()
 
 	afterView := app.Find("scene")
-	after := afterView.Ops
-	sameOps(t, afterView.Drawing, app.Find("hand").Drawing)
-	lastAfter := after[len(after)-1]
+	after := afterView.Drawing
+	sameOps(t, after, app.Find("hand").Drawing)
+	lastAfter := after.Ops[len(after.Ops)-1]
 	// The HUD op is identical frame to frame; only its image index follows the drawing's own buffer, which the screen check below pins by kind and position.
-	lastBefore.ImageIndex = lastAfter.ImageIndex
-	if !reflect.DeepEqual(lastAfter, lastBefore) {
+	if !optest.Near(after, lastAfter, before, lastBefore, 0) {
 		t.Fatalf("screen HUD op changed with the camera: %+v -> %+v", lastBefore, lastAfter)
 	}
 	if lastAfter.Kind != core.DrawImage || lastAfter.X != 8 || lastAfter.Y != 6 {

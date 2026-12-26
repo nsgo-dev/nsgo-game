@@ -106,7 +106,7 @@ func TestLoadTiledTwoTilesetsFlipsAndDrawOps(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("tiled").Ops, app.Find("hand").Ops)
+	sameOps(t, app.Find("tiled").Drawing, app.Find("hand").Drawing)
 }
 
 func TestLoadTiledObjectsAndCustomProperties(t *testing.T) {
@@ -308,7 +308,7 @@ func TestLoadTiledAnimatedTileAdvancesOnLoop(t *testing.T) {
 		t.Helper()
 		app.Post(func() { wantIdx.Set(idx) })
 		app.Settle()
-		sameOps(t, app.Find("tiled").Ops, app.Find("want").Ops)
+		sameOps(t, app.Find("tiled").Drawing, app.Find("want").Drawing)
 	}
 
 	assertFrame(0)

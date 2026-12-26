@@ -178,18 +178,18 @@ func newOverlaysTestEditor(t *testing.T) *editor.Editor {
 	return ed
 }
 
-func drawOpsWithOverlays(t *testing.T, ed *editor.Editor, overlayIDs []string) []core.DrawOp {
+func drawWithOverlays(t *testing.T, ed *editor.Editor, overlayIDs []string) *core.Drawing {
 	t.Helper()
 	var d core.Drawing
 	if err := ed.DrawViewportWithOverlays(&d, core.Size{Width: 640, Height: 360}, overlayIDs); err != nil {
 		t.Fatalf("DrawViewportWithOverlays(%v): %v", overlayIDs, err)
 	}
-	return d.Ops
+	return &d
 }
 
-func hasOverlayFillText(ops []core.DrawOp, want string) bool {
-	for _, op := range ops {
-		if op.Kind == core.DrawFillText && op.Text == want {
+func hasOverlayFillText(d *core.Drawing, want string) bool {
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawFillText && d.OpText(&op) == want {
 			return true
 		}
 	}
@@ -254,7 +254,7 @@ func TestViewportOverlaysAllSevenBuiltinsAndCounts(t *testing.T) {
 	// Connections is off by default: no "pulled → open" arrow until turned on.
 	var before core.Drawing
 	ed.DrawViewport(&before, core.Size{Width: 640, Height: 360})
-	if hasOverlayFillText(before.Ops, "pulled → open") || hasCubicOp(before.Ops) {
+	if hasOverlayFillText(&before, "pulled → open") || hasCubicOp(before.Ops) {
 		t.Fatal("connections arrow drew while connections overlay was off")
 	}
 
@@ -264,7 +264,7 @@ func TestViewportOverlaysAllSevenBuiltinsAndCounts(t *testing.T) {
 	}
 	var after core.Drawing
 	ed.DrawViewport(&after, core.Size{Width: 640, Height: 360})
-	if !hasOverlayFillText(after.Ops, "pulled → open") {
+	if !hasOverlayFillText(&after, "pulled → open") {
 		t.Fatal("turning on connections did not draw \"pulled → open\" label")
 	}
 	if !hasCubicOp(after.Ops) {
@@ -272,22 +272,22 @@ func TestViewportOverlaysAllSevenBuiltinsAndCounts(t *testing.T) {
 	}
 
 	// Each individual overlay adds ops relative to the empty overlay set.
-	baseOps := drawOpsWithOverlays(t, ed, []string{})
+	base := drawWithOverlays(t, ed, []string{})
 	for _, id := range wantIDs {
-		ops := drawOpsWithOverlays(t, ed, []string{id})
-		if len(ops) <= len(baseOps) {
-			t.Errorf("overlay %q produced %d ops, expected more than base %d ops", id, len(ops), len(baseOps))
+		ops := drawWithOverlays(t, ed, []string{id}).Ops
+		if len(ops) <= len(base.Ops) {
+			t.Errorf("overlay %q produced %d ops, expected more than base %d ops", id, len(ops), len(base.Ops))
 		}
 	}
 
 	// Verify specific text captions for camera_bounds and labels.
-	camOps := drawOpsWithOverlays(t, ed, []string{editor.OverlayCameraBounds})
-	if !hasOverlayFillText(camOps, "bounds 1280 × 720") {
+	cam := drawWithOverlays(t, ed, []string{editor.OverlayCameraBounds})
+	if !hasOverlayFillText(cam, "bounds 1280 × 720") {
 		t.Fatal("camera_bounds overlay did not draw \"bounds 1280 × 720\" caption")
 	}
-	labelOps := drawOpsWithOverlays(t, ed, []string{editor.OverlayLabels})
+	labels := drawWithOverlays(t, ed, []string{editor.OverlayLabels})
 	for _, name := range []string{"Knight", "lever_01", "door_01", "slime_01"} {
-		if !hasOverlayFillText(labelOps, name) {
+		if !hasOverlayFillText(labels, name) {
 			t.Errorf("labels overlay did not draw label %q", name)
 		}
 	}
@@ -524,7 +524,7 @@ func TestViewportOverlaysPopoverUIAndScreenshot(t *testing.T) {
 
 	// Verify the live viewport canvas now draws the "pulled → open" connection arrow.
 	vp := app.Find("id:editor-viewport")
-	if !hasOverlayFillText(vp.Ops, "pulled → open") || !hasCubicOp(vp.Ops) {
+	if !hasOverlayFillText(vp.Drawing, "pulled → open") || !hasCubicOp(vp.Ops) {
 		t.Fatal("live 2D viewport canvas missing \"pulled → open\" connection arrow after toggling switch")
 	}
 

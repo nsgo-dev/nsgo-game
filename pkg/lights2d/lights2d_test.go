@@ -64,7 +64,8 @@ func TestSceneDrawAmbientAndLightsOps(t *testing.T) {
 		}}
 	})
 
-	ops := app.Find("default").Ops
+	d := app.Find("default").Drawing
+	ops := d.Ops
 	if len(ops) == 0 {
 		t.Fatal("Scene.Draw recorded no operations")
 	}
@@ -82,13 +83,13 @@ func TestSceneDrawAmbientAndLightsOps(t *testing.T) {
 				ambientFills++
 			}
 		case core.DrawComposite:
-			if op.Composite == core.CompositeLighter {
+			if op.Composite() == core.CompositeLighter {
 				lighterComposites++
 			}
 		case core.DrawAlpha:
-			t.Errorf("Scene.Draw must not override caller global alpha (found DrawAlpha %v)", op.A)
+			t.Errorf("Scene.Draw must not override caller global alpha (found DrawAlpha %v)", op.A())
 		case core.DrawFillGradient:
-			g := op.Gradient
+			g := d.OpGradient(&op)
 			if g == nil || !g.Radial {
 				t.Fatalf("expected radial gradient, got %+v", g)
 			}
@@ -128,8 +129,8 @@ func TestSceneDrawAmbientAndLightsOps(t *testing.T) {
 				spotArcs++
 				half := float64(spotLight.ConeSpread) * 0.5
 				center := float64(spotLight.ConeAngle)
-				wedgeHalf := float64(op.A1-op.A0) * 0.5
-				wedgeCenter := float64(op.A0+op.A1) * 0.5
+				wedgeHalf := float64(op.A1()-op.A0()) * 0.5
+				wedgeCenter := float64(op.A0()+op.A1()) * 0.5
 				if !(math.Abs(wedgeCenter-center) <= 1e-4) {
 					t.Errorf("spotlight wedge center = %v, want %v", wedgeCenter, center)
 				}
@@ -164,7 +165,7 @@ func TestSceneDrawAmbientAndLightsOps(t *testing.T) {
 	screenOps := app.Find("screen").Ops
 	var screenComposites int
 	for _, op := range screenOps {
-		if op.Kind == core.DrawComposite && op.Composite == core.CompositeScreen {
+		if op.Kind == core.DrawComposite && op.Composite() == core.CompositeScreen {
 			screenComposites++
 		}
 	}
@@ -260,7 +261,7 @@ func TestSceneLightCompositeModes(t *testing.T) {
 					stack = stack[:len(stack)-1]
 				}
 			case core.DrawComposite:
-				cur = op.Composite
+				cur = op.Composite()
 			case core.DrawFillGradient:
 				got = append(got, cur)
 			}
@@ -774,14 +775,15 @@ func TestNormalSpriteCachingAndDraw(t *testing.T) {
 			},
 		}
 	})
-	ops := app.Find("normal").Ops
+	d := app.Find("normal").Drawing
+	ops := d.Ops
 	if len(ops) != 1 || ops[0].Kind != core.DrawImage {
 		t.Fatalf("expected 1 DrawImage op, got %+v", ops)
 	}
-	if ops[0].ImageIndex == 0 {
+	if d.OpImageIndex(&ops[0]) == 0 {
 		t.Fatalf("DrawImage op has no image: %+v", ops[0])
 	}
-	img := app.Find("normal").Drawing.Image(&ops[0])
+	img := d.Image(&ops[0])
 	if img == nil || img.Pixels == nil {
 		t.Fatalf("DrawImage op missing Pixels: %+v", img)
 	}
@@ -832,7 +834,7 @@ func TestNormalSpriteHonorsDisableShadows(t *testing.T) {
 // evalRecordedAdditiveOps evaluates the recorded Scene.Draw ops (ambient rect +
 // additive radial-gradient wedges) at world point (x, y) in premultiplied sRGB
 // [0, 1], giving platform-independent verification alongside nsgotest.Render.
-func evalRecordedAdditiveOps(ops []core.DrawOp, x, y float64) (r, g, b float64) {
+func evalRecordedAdditiveOps(d *core.Drawing, x, y float64) (r, g, b float64) {
 	var grad *core.CanvasGradient
 	var fill core.Color
 	comp := core.CompositeSourceOver
@@ -864,7 +866,7 @@ func evalRecordedAdditiveOps(ops []core.DrawOp, x, y float64) (r, g, b float64) 
 		return rel <= sweep
 	}
 
-	for _, op := range ops {
+	for _, op := range d.Ops {
 		switch op.Kind {
 		case core.DrawSave:
 			stack = append(stack, state{grad: grad, fill: fill, comp: comp})
@@ -875,11 +877,11 @@ func evalRecordedAdditiveOps(ops []core.DrawOp, x, y float64) (r, g, b float64) 
 				grad, fill, comp = s.grad, s.fill, s.comp
 			}
 		case core.DrawComposite:
-			comp = op.Composite
+			comp = op.Composite()
 		case core.DrawFillColor:
 			fill, grad = op.Color, nil
 		case core.DrawFillGradient:
-			grad = op.Gradient
+			grad = d.OpGradient(&op)
 		case core.DrawBeginPath:
 			hasArc, hasRect = false, false
 		case core.DrawRect:
@@ -887,8 +889,8 @@ func evalRecordedAdditiveOps(ops []core.DrawOp, x, y float64) (r, g, b float64) 
 			rx, ry, rw, rh = float64(op.X), float64(op.Y), float64(op.W), float64(op.H)
 		case core.DrawArc:
 			hasArc = true
-			arcX, arcY, arcR = float64(op.X), float64(op.Y), float64(op.R)
-			arcA0, arcA1 = float64(op.A0), float64(op.A1)
+			arcX, arcY, arcR = float64(op.X), float64(op.Y), float64(op.R())
+			arcA0, arcA1 = float64(op.A0()), float64(op.A1())
 		case core.DrawFill:
 			if hasRect && grad == nil && x >= rx && x <= rx+rw && y >= ry && y <= ry+rh {
 				fr, fg, fb, fa := fill.Components()
@@ -1049,7 +1051,7 @@ func TestSceneDrawSpotlightSmoothstepMatchesEvaluateAt(t *testing.T) {
 					wantB := min(1, float64(eb))
 
 					// Platform-independent op evaluation check.
-					opR, opG, opB := evalRecordedAdditiveOps(d.Ops, float64(px), float64(py))
+					opR, opG, opB := evalRecordedAdditiveOps(d, float64(px), float64(py))
 					if err := max(math.Abs(opR-wantR), max(math.Abs(opG-wantG), math.Abs(opB-wantB))); !(err <= tc.tol) {
 						t.Errorf("ops at r=%.2fR offDeg=%.1f (%d,%d): got (%.3f,%.3f,%.3f), EvaluateAt (%.3f,%.3f,%.3f), diff=%.4f > %.4f",
 							frac, offDeg, ix, iy, opR, opG, opB, wantR, wantG, wantB, err, tc.tol)
@@ -1098,7 +1100,7 @@ func TestSceneDrawSpotlightReproIssue1584AndSymmetry(t *testing.T) {
 		iy := int(math.Round(120 + 100*math.Sin(rad)))
 		px, py := float32(ix)+0.5, float32(iy)+0.5
 		er, _, _ := scene.EvaluateAt(px, py)
-		opR, _, _ := evalRecordedAdditiveOps(d.Ops, float64(px), float64(py))
+		opR, _, _ := evalRecordedAdditiveOps(d, float64(px), float64(py))
 		return float64(er), opR
 	}
 
@@ -1212,7 +1214,7 @@ func TestSceneDrawSpotlightCompositeModesAndOmnidirectionalEdgeCases(t *testing.
 				atten := float64(l.AttenuationAt(px, py))
 				wr, wg, wb := tc.want(lr, lg, lb, atten)
 
-				opR, opG, opB := evalRecordedAdditiveOps(d.Ops, float64(px), float64(py))
+				opR, opG, opB := evalRecordedAdditiveOps(d, float64(px), float64(py))
 				if diff := max(math.Abs(opR-wr), max(math.Abs(opG-wg), math.Abs(opB-wb))); !(diff <= 0.05) {
 					t.Errorf("%s ops at deg=%.0f: got (%.3f,%.3f,%.3f), want (%.3f,%.3f,%.3f)", tc.name, deg, opR, opG, opB, wr, wg, wb)
 				}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/spatial"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -654,19 +655,19 @@ func TestCullBatchDrawsOnlyVisible20Of1000(t *testing.T) {
 		}}
 	})
 
-	gotCulled := app.Find("culled").Ops
-	gotCuller := app.Find("culler").Ops
-	wantOps := app.Find("ref").Ops
+	gotCulled := app.Find("culled").Drawing
+	gotCuller := app.Find("culler").Drawing
+	want := app.Find("ref").Drawing
 
 	// Count drawn sprites — must be exactly 20!
 	if n := len(gametest.ImageDraws(app.Find("culled").Drawing)); n != 20 {
 		t.Fatalf("CullBatch drew %d sprites, want 20", n)
 	}
-	if !reflect.DeepEqual(gotCulled, wantOps) {
-		t.Fatalf("CullBatch ops (%d) did not match 20-sprite reference batch ops (%d)", len(gotCulled), len(wantOps))
+	if !optest.Equal(gotCulled, want) {
+		t.Fatalf("CullBatch ops (%d) did not match 20-sprite reference batch ops (%d)", len(gotCulled.Ops), len(want.Ops))
 	}
-	if !reflect.DeepEqual(gotCuller, wantOps) {
-		t.Fatalf("BatchCuller.Draw ops (%d) did not match 20-sprite reference batch ops (%d)", len(gotCuller), len(wantOps))
+	if !optest.Equal(gotCuller, want) {
+		t.Fatalf("BatchCuller.Draw ops (%d) did not match 20-sprite reference batch ops (%d)", len(gotCuller.Ops), len(want.Ops))
 	}
 	if !slices.Equal(fullBatch.Sprites, origSnapshot) {
 		t.Fatal("CullBatch mutated batch.Sprites")

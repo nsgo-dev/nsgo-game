@@ -283,7 +283,7 @@ func TestSubViewportUpdateModesClearColorFilterAndShader(t *testing.T) {
 	var samplings []core.ImageSampling
 	for _, op := range dFilter.Ops {
 		if op.Kind == core.DrawImage {
-			samplings = append(samplings, op.Sampling)
+			samplings = append(samplings, op.Sampling())
 		}
 	}
 	if len(samplings) != 2 || samplings[0] != core.ImageSamplingNearest || samplings[1] != core.ImageSamplingSmooth {
@@ -302,7 +302,7 @@ func TestSubViewportUpdateModesClearColorFilterAndShader(t *testing.T) {
 	samplings = nil
 	for _, op := range dFilter2.Ops {
 		if op.Kind == core.DrawImage {
-			samplings = append(samplings, op.Sampling)
+			samplings = append(samplings, op.Sampling())
 		}
 	}
 	if len(samplings) != 2 || samplings[0] != core.ImageSamplingSmooth || samplings[1] != core.ImageSamplingNearest {

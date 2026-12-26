@@ -380,8 +380,8 @@ func TestEmitterReduceFlashesCoversTrails(t *testing.T) {
 					if op.Kind == core.DrawFillColor {
 						out = append(out, op.Color)
 					}
-					if op.Gradient != nil {
-						for _, st := range op.Gradient.Stops {
+					if d.OpGradient(&op) != nil {
+						for _, st := range d.OpGradient(&op).Stops {
 							out = append(out, st.Color)
 						}
 					}

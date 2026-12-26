@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func renderImageProgress(t *testing.T, ip *gamewidget.ImageProgress, w, h float32) []core.DrawOp {
+func renderImageProgress(t *testing.T, ip *gamewidget.ImageProgress, w, h float32) *core.Drawing {
 	t.Helper()
 	theme := gamewidget.DefaultTheme()
 	root := &gamewidget.Root{Theme: &theme, Child: ip}
@@ -24,7 +24,7 @@ func renderImageProgress(t *testing.T, ip *gamewidget.ImageProgress, w, h float3
 			},
 		}
 	})
-	return app.Find("ip").Ops
+	return app.Find("ip").Drawing
 }
 
 // clipRectOp returns the DrawRect op that feeds the single DrawClip in ops.
@@ -72,7 +72,7 @@ func TestImageProgressLinearClipRect(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.mode.String(), func(t *testing.T) {
 			ip := &gamewidget.ImageProgress{Fill: tt.mode, Value: 0.5}
-			ops := renderImageProgress(t, ip, w, h)
+			ops := renderImageProgress(t, ip, w, h).Ops
 			rect := clipRectOp(t, ops)
 			if rect.X != tt.x || rect.Y != tt.y || rect.W != tt.cw || rect.H != tt.ch {
 				t.Fatalf("clip rect = (%v,%v,%v,%v), want (%v,%v,%v,%v)", rect.X, rect.Y, rect.W, rect.H, tt.x, tt.y, tt.cw, tt.ch)
@@ -97,7 +97,7 @@ func TestImageProgressRadialPieClip(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ip := &gamewidget.ImageProgress{Fill: tt.fill, StartAngle: -90, Span: 360, Value: 0.25}
-			ops := renderImageProgress(t, ip, w, h)
+			ops := renderImageProgress(t, ip, w, h).Ops
 			var move, line, arc *core.DrawOp
 			for i := range ops {
 				switch ops[i].Kind {
@@ -122,14 +122,14 @@ func TestImageProgressRadialPieClip(t *testing.T) {
 			if !(math.Abs(float64(line.X-wantLX)) <= 1e-4) || !(math.Abs(float64(line.Y-wantLY)) <= 1e-4) {
 				t.Fatalf("pie LineTo = (%v,%v), want ray endpoint (%v,%v)", line.X, line.Y, wantLX, wantLY)
 			}
-			if arc.X != cx || arc.Y != cy || !(math.Abs(float64(arc.R-r)) <= 1e-4) {
-				t.Fatalf("arc center/radius = (%v,%v,%v), want (%v,%v,%v)", arc.X, arc.Y, arc.R, cx, cy, r)
+			if arc.X != cx || arc.Y != cy || !(math.Abs(float64(arc.R()-r)) <= 1e-4) {
+				t.Fatalf("arc center/radius = (%v,%v,%v), want (%v,%v,%v)", arc.X, arc.Y, arc.R(), cx, cy, r)
 			}
-			if !(math.Abs(float64(arc.A0)-a0) <= 1e-6) || !(math.Abs(float64(arc.A1)-tt.a1) <= 1e-6) {
-				t.Fatalf("arc angles = (%v,%v), want (%v,%v)", arc.A0, arc.A1, a0, tt.a1)
+			if !(math.Abs(float64(arc.A0())-a0) <= 1e-6) || !(math.Abs(float64(arc.A1())-tt.a1) <= 1e-6) {
+				t.Fatalf("arc angles = (%v,%v), want (%v,%v)", arc.A0(), arc.A1(), a0, tt.a1)
 			}
-			if arc.CCW != tt.ccw {
-				t.Fatalf("arc CCW = %v, want %v", arc.CCW, tt.ccw)
+			if arc.CCW() != tt.ccw {
+				t.Fatalf("arc CCW = %v, want %v", arc.CCW(), tt.ccw)
 			}
 		})
 	}
@@ -149,19 +149,19 @@ func TestImageProgressFractionGoldenOps(t *testing.T) {
 	digests := make(map[string]float32, len(fractions))
 	for _, f := range fractions {
 		ip := &gamewidget.ImageProgress{Fill: gamewidget.FillLeftToRight, Value: f.value}
-		ops1 := renderImageProgress(t, ip, w, h)
-		ops2 := renderImageProgress(t, &gamewidget.ImageProgress{Fill: gamewidget.FillLeftToRight, Value: f.value}, w, h)
-		d1, d2 := canonicalOpsDigest(ops1), canonicalOpsDigest(ops2)
-		if d1 != d2 {
-			t.Fatalf("fraction %v render is non-deterministic: %s != %s", f.value, d1, d2)
+		d1 := renderImageProgress(t, ip, w, h)
+		d2 := renderImageProgress(t, &gamewidget.ImageProgress{Fill: gamewidget.FillLeftToRight, Value: f.value}, w, h)
+		digest1, digest2 := canonicalOpsDigest(d1), canonicalOpsDigest(d2)
+		if digest1 != digest2 {
+			t.Fatalf("fraction %v render is non-deterministic: %s != %s", f.value, digest1, digest2)
 		}
-		if prev, dup := digests[d1]; dup {
+		if prev, dup := digests[digest1]; dup {
 			t.Fatalf("fractions %v and %v produced identical DrawOps", prev, f.value)
 		}
-		digests[d1] = f.value
+		digests[digest1] = f.value
 
 		clips := 0
-		for _, op := range ops1 {
+		for _, op := range d1.Ops {
 			if op.Kind == core.DrawClip {
 				clips++
 			}
@@ -172,7 +172,7 @@ func TestImageProgressFractionGoldenOps(t *testing.T) {
 			}
 			continue
 		}
-		rect := clipRectOp(t, ops1)
+		rect := clipRectOp(t, d1.Ops)
 		if rect.X != 0 || rect.Y != 0 || rect.W != f.clipW || rect.H != h {
 			t.Fatalf("fraction %v clip rect = (%v,%v,%v,%v), want (0,0,%v,%v)", f.value, rect.X, rect.Y, rect.W, rect.H, f.clipW, h)
 		}
@@ -198,7 +198,7 @@ func TestImageProgressNineSliceCapsPreserved(t *testing.T) {
 		Fill:     gamewidget.FillLeftToRight,
 		Value:    0.5,
 	}
-	ops := renderImageProgress(t, ip, w, h)
+	ops := renderImageProgress(t, ip, w, h).Ops
 
 	// dst rect (X,Y,W,H) tuples of each layer's DrawImage ops, in op order.
 	var under, progress, over [][4]float32

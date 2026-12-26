@@ -55,7 +55,7 @@ func TestMultiplyVsOverlayRedLightOnBlueWall(t *testing.T) {
 	// Verify Multiply records CompositeMultiply with an OffscreenCanvas light buffer.
 	foundMultiply := false
 	for _, op := range mulD.Ops {
-		if op.Kind == core.DrawComposite && op.Composite == core.CompositeMultiply {
+		if op.Kind == core.DrawComposite && op.Composite() == core.CompositeMultiply {
 			foundMultiply = true
 		}
 	}

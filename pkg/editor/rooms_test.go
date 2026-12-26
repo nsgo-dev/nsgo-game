@@ -329,8 +329,9 @@ func TestRoomsViewportCreateMoveResizeSnapDeleteAndUndo(t *testing.T) {
 
 	// Verify rooms draw their label in viewport ops.
 	foundRoomText := false
-	for _, op := range app.Find("id:editor-viewport").Ops {
-		if op.Kind == core.DrawFillText && strings.Contains(op.Text, "room_1") {
+	d := app.Find("id:editor-viewport").Drawing
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawFillText && strings.Contains(d.OpText(&op), "room_1") {
 			foundRoomText = true
 			break
 		}

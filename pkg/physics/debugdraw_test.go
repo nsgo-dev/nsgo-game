@@ -124,7 +124,7 @@ func TestDebugDrawShapes(t *testing.T) {
 			t.Fatalf("stroke color = %#x, want %#x", ops[1].Color, style.CircleColor)
 		}
 		arc := ops[4]
-		if !near(arc.X, 50, 1e-4) || !near(arc.Y, 60, 1e-4) || !near(arc.R, 10, 1e-4) || !near(arc.A0, 0, 1e-4) || !near(arc.A1, float32(2*math.Pi), 1e-4) {
+		if !near(arc.X, 50, 1e-4) || !near(arc.Y, 60, 1e-4) || !near(arc.R(), 10, 1e-4) || !near(arc.A0(), 0, 1e-4) || !near(arc.A1(), float32(2*math.Pi), 1e-4) {
 			t.Fatalf("arc = %+v, want center (50,60) r=10 full circle", arc)
 		}
 		// Orientation tick from center to (cx+r, cy).
@@ -229,8 +229,8 @@ func TestDebugDrawContactAndNormal(t *testing.T) {
 	if !foundDot {
 		t.Fatalf("missing contact point marker arc in ops: %+v", ops)
 	}
-	if !near(dotOp.X, contact.PointX, 1e-4) || !near(dotOp.Y, contact.PointY, 1e-4) || !near(dotOp.R, 3, 1e-4) {
-		t.Fatalf("contact arc = (%v,%v,r=%v), want (%v,%v,r=3)", dotOp.X, dotOp.Y, dotOp.R, contact.PointX, contact.PointY)
+	if !near(dotOp.X, contact.PointX, 1e-4) || !near(dotOp.Y, contact.PointY, 1e-4) || !near(dotOp.R(), 3, 1e-4) {
+		t.Fatalf("contact arc = (%v,%v,r=%v), want (%v,%v,r=3)", dotOp.X, dotOp.Y, dotOp.R(), contact.PointX, contact.PointY)
 	}
 	if !foundNormal {
 		t.Fatalf("missing normal arrow from (%v,%v) along (%v,%v)*%v in ops: %+v",
@@ -378,7 +378,7 @@ func TestDebugDrawRaycast(t *testing.T) {
 				foundHitNormal = true
 			}
 		}
-		if op.Kind == core.DrawArc && near(op.X, 40, 1e-4) && near(op.Y, 20, 1e-4) && near(op.R, 2, 1e-4) {
+		if op.Kind == core.DrawArc && near(op.X, 40, 1e-4) && near(op.Y, 20, 1e-4) && near(op.R(), 2, 1e-4) {
 			foundHitDot = true
 		}
 	}
@@ -531,7 +531,7 @@ func TestDebugDrawAlignsWithSpritesAtEveryZoom(t *testing.T) {
 				case core.DrawScale:
 					cur = cur.then(affine2D{a: float64(op.X), d: float64(op.Y)})
 				case core.DrawRotate:
-					sin, cos := math.Sincos(float64(op.A))
+					sin, cos := math.Sincos(float64(op.A()))
 					cur = cur.then(affine2D{a: cos, b: sin, c: -sin, d: cos})
 				case core.DrawTransform:
 					cur = cur.then(affine2D{float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2), float64(op.X), float64(op.Y)})
@@ -540,7 +540,7 @@ func TestDebugDrawAlignsWithSpritesAtEveryZoom(t *testing.T) {
 				case core.DrawImage:
 					spriteRects = append(spriteRects, rectCorners(cur, op.X, op.Y, op.W, op.H))
 				case core.DrawAtlas:
-					for _, s := range view.Drawing.Sprites[op.SpriteStart : op.SpriteStart+op.SpriteLen] {
+					for _, s := range view.Drawing.AtlasSprites(&op) {
 						x := s.Transform
 						m := cur.then(affine2D{float64(x.A), float64(x.B), float64(x.C), float64(x.D), float64(x.TX), float64(x.TY)})
 						spriteRects = append(spriteRects, rectCorners(m, 0, 0, float32(s.Rect.Size.Width), float32(s.Rect.Size.Height)))
@@ -557,10 +557,10 @@ func TestDebugDrawAlignsWithSpritesAtEveryZoom(t *testing.T) {
 				case core.DrawArc:
 					if near(op.X, ballCircle.X, 1e-4) && near(op.Y, ballCircle.Y, 1e-4) {
 						circleCenterX, circleCenterY = cur.apply(op.X, op.Y)
-						circleScreenR = op.R * cur.scale()
+						circleScreenR = op.R() * cur.scale()
 					}
 					if near(op.X, contact.PointX, 1e-4) && near(op.Y, contact.PointY, 1e-4) {
-						contactScreenR = op.R * cur.scale()
+						contactScreenR = op.R() * cur.scale()
 					}
 				case core.DrawMoveTo:
 					if i+1 < len(ops) && ops[i+1].Kind == core.DrawLineTo &&

@@ -84,9 +84,9 @@ func testTwoLODResolver(t *testing.T, ratio float32) (*editorLODModelResolver, u
 	return res, uint64(len(high.Indices) / 3), uint64(len(low.Indices) / 3)
 }
 
-func hasFillText(ops []core.DrawOp, want string) bool {
-	for _, op := range ops {
-		if op.Kind == core.DrawFillText && op.Text == want {
+func hasFillText(d *core.Drawing, want string) bool {
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawFillText && d.OpText(&op) == want {
 			return true
 		}
 	}
@@ -129,7 +129,7 @@ func TestEditor3DViewportLODSwitchesAtDeclaredRatio(t *testing.T) {
 	if nearStats.Triangles != highTris {
 		t.Fatalf("near RenderStats.Triangles = %d, want %d", nearStats.Triangles, highTris)
 	}
-	if !hasFillText(app.Find("id:editor-viewport").Ops, "LOD0") {
+	if !hasFillText(app.Find("id:editor-viewport").Drawing, "LOD0") {
 		t.Fatal("expected 3D viewport DrawOps to draw LOD0 label when close")
 	}
 	if txt := app.Find("id:viewport3d-render-stats").Text; !strings.Contains(txt, "pillar=LOD0") {
@@ -155,7 +155,7 @@ func TestEditor3DViewportLODSwitchesAtDeclaredRatio(t *testing.T) {
 	if farStats.Triangles != lowTris {
 		t.Fatalf("far RenderStats.Triangles = %d, want %d", farStats.Triangles, lowTris)
 	}
-	if !hasFillText(app.Find("id:editor-viewport").Ops, "LOD1") {
+	if !hasFillText(app.Find("id:editor-viewport").Drawing, "LOD1") {
 		t.Fatal("expected 3D viewport DrawOps to draw LOD1 label when far")
 	}
 	if txt := app.Find("id:viewport3d-render-stats").Text; !strings.Contains(txt, "pillar=LOD1") {
@@ -171,7 +171,7 @@ func TestEditor3DViewportLODSwitchesAtDeclaredRatio(t *testing.T) {
 	if ed.ShowLODOverlay {
 		t.Fatal("ShowLODOverlay remained true after pressing toggle")
 	}
-	if hasFillText(app.Find("id:editor-viewport").Ops, "LOD1") {
+	if hasFillText(app.Find("id:editor-viewport").Drawing, "LOD1") {
 		t.Fatal("expected LOD1 label to be hidden when ShowLODOverlay is false")
 	}
 
@@ -227,7 +227,7 @@ func TestEditor3DViewportOccluderWallCullsAndDraws(t *testing.T) {
 	if txt := app.Find("id:viewport3d-render-stats").Text; !strings.Contains(txt, "Occluded: 2") {
 		t.Fatalf("viewport3d-render-stats = %q, want Occluded: 2", txt)
 	}
-	if !hasFillText(app.Find("id:editor-viewport").Ops, "OCC BOX") {
+	if !hasFillText(app.Find("id:editor-viewport").Drawing, "OCC BOX") {
 		t.Fatal("expected 3D viewport to draw OCC BOX occluder visualization")
 	}
 
@@ -237,7 +237,7 @@ func TestEditor3DViewportOccluderWallCullsAndDraws(t *testing.T) {
 	if ed.ShowOccluders {
 		t.Fatal("ShowOccluders remained true after pressing toggle")
 	}
-	if hasFillText(app.Find("id:editor-viewport").Ops, "OCC BOX") {
+	if hasFillText(app.Find("id:editor-viewport").Drawing, "OCC BOX") {
 		t.Fatal("expected OCC BOX visualization to hide when ShowOccluders is false")
 	}
 

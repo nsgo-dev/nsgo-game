@@ -1599,7 +1599,7 @@ func extractDrawnImageOrderDeep(d *core.Drawing) []string {
 				}
 				continue
 			case core.DrawComposite:
-				curComp = op.Composite
+				curComp = op.Composite()
 				continue
 			}
 			img := dr.Image(op)

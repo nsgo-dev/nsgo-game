@@ -122,7 +122,7 @@ func overlayFillAlpha(ops []core.DrawOp) (float32, core.Color, bool) {
 	for _, op := range ops {
 		switch op.Kind {
 		case core.DrawAlpha:
-			curAlpha = op.A
+			curAlpha = op.A()
 		case core.DrawFillColor:
 			curColor = op.Color
 		case core.DrawFill:

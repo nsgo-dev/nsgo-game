@@ -323,7 +323,7 @@ func atlasDraws(d *core.Drawing) []core.DrawOp {
 	for _, op := range d.Ops {
 		switch op.Kind {
 		case core.DrawAlpha:
-			faded = op.A < 1
+			faded = op.A() < 1
 		case core.DrawImage, core.DrawAtlas:
 			if faded {
 				out = append(out, op)

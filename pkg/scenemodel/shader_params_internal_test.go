@@ -36,20 +36,6 @@ fn fs_main() -> @location(0) vec4<f32> {
 }
 `
 
-// gpuObjectID reads the device-wide id of a gpu.BindGroup or gpu.Buffer, which recorded commands name it by.
-func gpuObjectID(t *testing.T, obj any) uint64 {
-	t.Helper()
-	v := reflect.ValueOf(obj)
-	if v.Kind() != reflect.Pointer || v.IsNil() {
-		t.Fatalf("gpuObjectID(%T): want a non-nil pointer", obj)
-	}
-	f := v.Elem().FieldByName("id")
-	if !f.IsValid() || !f.CanUint() {
-		t.Fatalf("gpuObjectID(%T): no integer id field; update this test for the gpu package", obj)
-	}
-	return f.Uint()
-}
-
 type recordedCommand struct {
 	id   uint64
 	slot uint64
@@ -151,13 +137,9 @@ func TestBatchedOpaqueRebindsCameraGroupAfterCustomMaterial(t *testing.T) {
 	if r.batchInst.buf == nil {
 		t.Fatal("no instance buffer after an instanced draw")
 	}
-	instBuf := reflect.ValueOf(r.batchInst.buf).Elem().FieldByName("buf")
-	if !instBuf.IsValid() || instBuf.IsNil() {
-		t.Fatal("render3d.InstanceBuffer has no buf field")
-	}
-	camID := gpuObjectID(t, r.cam.BindGroup())
-	frameID := gpuObjectID(t, r.frame.BindGroup())
-	instID := instBuf.Elem().FieldByName("id").Uint()
+	camID := r.cam.BindGroup().ID()
+	frameID := r.frame.BindGroup().ID()
+	instID := r.batchInst.buf.Buffer().ID()
 
 	frameBoundBeforeBatch := false
 	instancedDraws := 0

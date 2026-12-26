@@ -2830,8 +2830,8 @@ type clipPaintState struct {
 	fillColor   core.Color
 	strokeColor core.Color
 	lineWidth   float32
-	dash        *core.LineDash
-	composite   core.CompositeOp
+	dash        core.DrawOp // The DrawLineDash in effect, whose lengths the drawing it came from holds.
+	composite   core.DrawOp // The DrawComposite in effect.
 	shadowColor core.Color
 	shadowX     float32
 	shadowY     float32
@@ -2847,19 +2847,19 @@ func (s clipPaintState) emitSetup(dst *[]core.DrawOp) {
 			X2: float32(s.m.c), Y2: float32(s.m.d),
 			X: float32(s.m.e), Y: float32(s.m.f),
 		},
-		core.DrawOp{Kind: core.DrawAlpha, A: s.alpha},
+		core.DrawOp{Kind: core.DrawAlpha, X1: s.alpha},
 		core.DrawOp{Kind: core.DrawFillColor, Color: s.fillColor},
 		core.DrawOp{Kind: core.DrawStrokeColor, Color: s.strokeColor},
 		core.DrawOp{Kind: core.DrawLineWidth, W: s.lineWidth},
-		core.DrawOp{Kind: core.DrawComposite, Composite: s.composite},
-		// Always emit DrawLineDash and DrawShadow (even when nil/zero) so restored state clears any active dash or shadow.
-		core.DrawOp{Kind: core.DrawLineDash, Dash: s.dash},
+		s.composite,
+		// Always emit DrawLineDash and DrawShadow (even when solid/zero) so restored state clears any active dash or shadow.
+		s.dash,
 		core.DrawOp{
 			Kind:  core.DrawShadow,
 			Color: s.shadowColor,
 			X:     s.shadowX,
 			Y:     s.shadowY,
-			R:     s.shadowR,
+			X1:    s.shadowR,
 		},
 	)
 }
@@ -2903,7 +2903,8 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 		fillColor:   core.RGB(0x000000),
 		strokeColor: core.RGB(0x000000),
 		lineWidth:   1,
-		composite:   core.CompositeSourceOver,
+		dash:        core.DrawOp{Kind: core.DrawLineDash},
+		composite:   core.DrawOp{Kind: core.DrawComposite}, // CompositeSourceOver, the zero CompositeOp.
 		clip:        full,
 	}
 	var stack []clipPaintState
@@ -2921,13 +2922,7 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			batchSaveDepth = 0
 			return
 		}
-		seg := core.Drawing{
-			Ops:      batchOps,
-			Images:   d.Images,
-			Vertices: d.Vertices,
-			Sprites:  d.Sprites,
-		}
-		layer := softraster.RenderOps(width, height, &seg, softraster.Options{Images: images})
+		layer := softraster.RenderOps(width, height, d.WithOps(batchOps), softraster.Options{Images: images})
 		compositeRGBAClipped(dst, layer, batchClip, batchComposite)
 		batchOps = batchOps[:0]
 		batchHasDraw = false
@@ -2942,7 +2937,7 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 		cur.emitSetup(&batchOps)
 		batchHasDraw = false
 	}
-	startBatch(full, cur.composite)
+	startBatch(full, cur.composite.Composite())
 
 	for i := range d.Ops {
 		op := d.Ops[i]
@@ -2953,14 +2948,14 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			batchSaveDepth++
 		case core.DrawRestore:
 			prevClip := cur.clip
-			prevComp := cur.composite
+			prevComp := cur.composite.Composite()
 			if n := len(stack); n > 0 {
 				cur = stack[n-1]
 				stack = stack[:n-1]
 			}
-			if cur.clip != prevClip || cur.composite != prevComp {
+			if cur.clip != prevClip || cur.composite.Composite() != prevComp {
 				flushBatch()
-				startBatch(cur.clip, cur.composite)
+				startBatch(cur.clip, cur.composite.Composite())
 			} else if batchSaveDepth > 0 {
 				batchSaveDepth--
 				batchOps = append(batchOps, op)
@@ -2975,7 +2970,7 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			cur.m = cur.m.mul(clipAffine2D{a: float64(op.X), d: float64(op.Y)})
 			batchOps = append(batchOps, op)
 		case core.DrawRotate:
-			sn, cs := math.Sincos(float64(op.A))
+			sn, cs := math.Sincos(float64(op.A()))
 			cur.m = cur.m.mul(clipAffine2D{a: cs, b: sn, c: -sn, d: cs})
 			batchOps = append(batchOps, op)
 		case core.DrawTransform:
@@ -2993,7 +2988,7 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			}
 			batchOps = append(batchOps, op)
 		case core.DrawAlpha:
-			cur.alpha = op.A
+			cur.alpha = op.A()
 			batchOps = append(batchOps, op)
 		case core.DrawFillColor:
 			cur.fillColor = op.Color
@@ -3007,19 +3002,19 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			}
 			batchOps = append(batchOps, op)
 		case core.DrawLineDash:
-			cur.dash = op.Dash
+			cur.dash = op
 			batchOps = append(batchOps, op)
 		case core.DrawComposite:
-			if op.Composite != cur.composite {
+			if op.Composite() != cur.composite.Composite() {
 				flushBatch()
-				cur.composite = op.Composite
-				startBatch(cur.clip, cur.composite)
+				cur.composite = op
+				startBatch(cur.clip, cur.composite.Composite())
 			}
 		case core.DrawShadow:
 			cur.shadowColor = op.Color
 			cur.shadowX = op.X
 			cur.shadowY = op.Y
-			cur.shadowR = op.R
+			cur.shadowR = op.R()
 			batchOps = append(batchOps, op)
 		case core.DrawBeginPath:
 			pathPts = pathPts[:0]
@@ -3049,10 +3044,10 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 			pathPts = append(pathPts, [2]float64{px, py})
 			batchOps = append(batchOps, op)
 		case core.DrawArc:
-			pathPts = appendArcClipBounds(pathPts, cur.m, float64(op.X), float64(op.Y), float64(op.R), float64(op.R), float64(op.A0), float64(op.A1), op.CCW)
+			pathPts = appendArcClipBounds(pathPts, cur.m, float64(op.X), float64(op.Y), float64(op.R()), float64(op.R()), float64(op.A0()), float64(op.A1()), op.CCW())
 			batchOps = append(batchOps, op)
 		case core.DrawEllipse:
-			rx, ry := float64(op.R), float64(op.RY)
+			rx, ry := float64(op.R()), float64(op.RY())
 			if ry == 0 {
 				ry = rx
 			}
@@ -3086,11 +3081,11 @@ func rasterizeWorldUIDrawing(width, height int, d *core.Drawing, bg color.RGBA, 
 				cur.clip = cur.clip.Intersect(r)
 			}
 			pathPts = pathPts[:0]
-			startBatch(cur.clip, cur.composite)
+			startBatch(cur.clip, cur.composite.Composite())
 		case core.DrawClear:
 			flushBatch()
 			clearClippedRect(dst, cur.clip, cur.m, float64(op.X), float64(op.Y), float64(op.W), float64(op.H))
-			startBatch(cur.clip, cur.composite)
+			startBatch(cur.clip, cur.composite.Composite())
 		case core.DrawFill, core.DrawStroke, core.DrawFillText, core.DrawStrokeText, core.DrawImage, core.DrawAtlas, core.DrawVertices:
 			batchHasDraw = true
 			batchOps = append(batchOps, op)

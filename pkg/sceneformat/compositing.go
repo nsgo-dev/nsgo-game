@@ -869,7 +869,7 @@ func builtDrawingTransformScale(d *core.Drawing) float32 {
 		case core.DrawScale:
 			cur = cur.Mul(math2d.Scale(op.X, op.Y))
 		case core.DrawRotate:
-			cur = cur.Mul(math2d.Rotate(op.A))
+			cur = cur.Mul(math2d.Rotate(op.A()))
 		case core.DrawTransform:
 			cur = cur.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
 		case core.DrawSetTransform:
@@ -1065,7 +1065,7 @@ func (bo *BuiltObject) drawClipChildren(
 		maskDraw.Translate(-x0, -y0)
 	}
 	if builtCanReplayDrawing(maskProbe) {
-		builtReplayDrawing(maskDraw, maskProbe)
+		maskDraw.AppendDrawing(maskProbe)
 	} else {
 		restore := bo.pushMaskSilhouetteAppearance()
 		drawBuiltItems(maskDraw, bo.clipSelfItems, sceneScope, cullMask, lightFilter, 0, 1, false)
@@ -1381,7 +1381,7 @@ func (bo *BuiltObject) drawCanvasGroup(
 	}
 	recordSubtree := func(offDraw *core.Drawing) {
 		if probe != nil && builtCanReplayDrawing(probe) {
-			builtReplayDrawing(offDraw, probe)
+			offDraw.AppendDrawing(probe)
 			return
 		}
 		bo.drawSubtreeDrawables(offDraw, bo.cgDrawables, bo.cgDrawItems, false, sceneScope, cullMask, lightFilter, 0, 1, false)
@@ -1504,7 +1504,7 @@ func builtDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 		case core.DrawScale:
 			cur.xform = cur.xform.Mul(math2d.Scale(op.X, op.Y))
 		case core.DrawRotate:
-			cur.xform = cur.xform.Mul(math2d.Rotate(op.A))
+			cur.xform = cur.xform.Mul(math2d.Rotate(op.A()))
 		case core.DrawTransform:
 			cur.xform = cur.xform.Mul(math2d.Affine{A: op.X1, B: op.Y1, C: op.X2, D: op.Y2, Tx: op.X, Ty: op.Y})
 		case core.DrawSetTransform:
@@ -1582,13 +1582,13 @@ func builtDrawingOpBounds(d *core.Drawing) (math2d.Rect, bool) {
 				}
 			}
 		case core.DrawArc:
-			r := float32(math.Abs(float64(op.R)))
+			r := float32(math.Abs(float64(op.R())))
 			if r > 0 {
 				add(math2d.Rect{X: op.X - r, Y: op.Y - r, W: 2 * r, H: 2 * r})
 			}
 		case core.DrawEllipse:
-			rx := float32(math.Abs(float64(op.R)))
-			ry := float32(math.Abs(float64(op.RY)))
+			rx := float32(math.Abs(float64(op.R())))
+			ry := float32(math.Abs(float64(op.RY())))
 			if rx > 0 && ry > 0 {
 				add(math2d.Rect{X: op.X - rx, Y: op.Y - ry, W: 2 * rx, H: 2 * ry})
 			}
@@ -1617,41 +1617,6 @@ func builtCanReplayDrawing(src *core.Drawing) bool {
 		}
 	}
 	return true
-}
-
-func builtReplayDrawing(dst, src *core.Drawing) {
-	if dst == nil || src == nil || len(src.Ops) == 0 {
-		return
-	}
-	imgBase := int32(len(dst.Images))
-	if len(src.Images) > 0 {
-		dst.Images = append(dst.Images, src.Images...)
-	}
-	spriteBase := int32(len(dst.Sprites))
-	if len(src.Sprites) > 0 {
-		dst.Sprites = append(dst.Sprites, src.Sprites...)
-	}
-	vertBase := int32(len(dst.Vertices))
-	if len(src.Vertices) > 0 {
-		dst.Vertices = append(dst.Vertices, src.Vertices...)
-	}
-	for i := range src.Ops {
-		op := src.Ops[i]
-		if op.Kind == core.DrawShader {
-			dst.DrawShader(op.Shader, op.X, op.Y, op.W, op.H)
-			continue
-		}
-		if op.ImageIndex > 0 {
-			op.ImageIndex += imgBase
-		}
-		if op.SpriteLen > 0 {
-			op.SpriteStart += spriteBase
-		}
-		if op.VertexLen > 0 {
-			op.VertexStart += vertBase
-		}
-		dst.Ops = append(dst.Ops, op)
-	}
 }
 
 func (l *BuiltLayer) ensureIsolateSlot(idx int) uint64 {
@@ -1687,7 +1652,7 @@ func (l *BuiltLayer) buildIsolatedSource(
 		offDraw.Translate(-x0, -y0)
 	}
 	if builtCanReplayDrawing(probe) {
-		builtReplayDrawing(offDraw, probe)
+		offDraw.AppendDrawing(probe)
 	} else {
 		l.drawUnmodulatedContent(offDraw, view, sceneScope, cullMask, lightFilter)
 	}
@@ -1785,7 +1750,7 @@ func (l *BuiltLayer) drawCachedOrIsolated(
 		}
 		src := l.texCache.acquire(scope, x0, y0, w, h, 0, effScale, dpr, cullMask, lightFilter, func(offDraw *core.Drawing) {
 			if probe != nil && builtCanReplayDrawing(probe) {
-				builtReplayDrawing(offDraw, probe)
+				offDraw.AppendDrawing(probe)
 				return
 			}
 			l.drawUnmodulatedContent(offDraw, nil, sceneScope, cullMask, lightFilter)
@@ -1917,7 +1882,7 @@ func (bo *BuiltObject) finalizeBackBufferSegment(
 		} else if builtCanReplayDrawing(curBuf) {
 			capDraw = core.NewDrawing(nil)
 			capDraw.Translate(-x0, -y0)
-			builtReplayDrawing(capDraw, curBuf)
+			capDraw.AppendDrawing(curBuf)
 		} else {
 			capDraw = core.NewDrawing(nil)
 			capDraw.Translate(-x0, -y0)
@@ -1992,7 +1957,7 @@ func (bo *BuiltObject) finalizeBackBufferSegment(
 		if x0 != 0 || y0 != 0 {
 			rectDraw.Translate(-x0, -y0)
 		}
-		builtReplayDrawing(rectDraw, curBuf)
+		rectDraw.AppendDrawing(curBuf)
 		rectOff := &core.OffscreenCanvas{ID: capID, Version: ver, Size: capSize, Scale: effScale, Drawing: rectDraw}
 		src := core.ImageSource{Offscreen: rectOff, Size: capSize, Version: ver}
 		bo.backBufferImage = src
@@ -2004,7 +1969,7 @@ func (bo *BuiltObject) finalizeBackBufferSegment(
 			return curBuf
 		}
 		finalTarget.Save()
-		builtReplayDrawing(finalTarget, curBuf)
+		finalTarget.AppendDrawing(curBuf)
 		finalTarget.Restore()
 		return finalTarget
 	}
@@ -2076,7 +2041,7 @@ func builtReplayOrBlitFallback(dst, src *core.Drawing, vw, vh float32, passID ui
 	}
 	if builtCanReplayDrawing(src) {
 		dst.Save()
-		builtReplayDrawing(dst, src)
+		dst.AppendDrawing(src)
 		dst.Restore()
 		return
 	}

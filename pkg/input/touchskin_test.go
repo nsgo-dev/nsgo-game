@@ -86,7 +86,7 @@ func drawnRegions(t *testing.T, d *core.Drawing) []drawnRegion {
 	for _, op := range d.Ops {
 		switch op.Kind {
 		case core.DrawImage:
-			img := d.Images[op.ImageIndex-1]
+			img := d.Image(&op)
 			name := ""
 			for n, r := range touchkitRegions {
 				if img.URI == touchkitImage.URI && r.X == op.X1 && r.Y == op.Y1 && r.W == op.X2 && r.H == op.Y2 {
@@ -362,7 +362,7 @@ controls:
 	var texts []string
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawFillText {
-			texts = append(texts, op.Text)
+			texts = append(texts, d.OpText(&op))
 		}
 	}
 	if fmt.Sprint(texts) != "[ATK Block]" {

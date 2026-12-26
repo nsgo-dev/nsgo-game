@@ -1177,7 +1177,7 @@ func (e *Editor) RenderSketchViewportPNG(scale float32) ([]byte, int, int, error
 		return nil, 0, 0, err
 	}
 	pngBytes := res.PNG
-	if rendered, ok := renderSketchOverlayTextPNG(pngBytes, d.Ops); ok {
+	if rendered, ok := renderSketchOverlayTextPNG(pngBytes, &d); ok {
 		pngBytes = rendered
 	}
 	return pngBytes, res.Width, res.Height, nil

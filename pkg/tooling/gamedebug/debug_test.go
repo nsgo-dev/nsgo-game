@@ -468,7 +468,8 @@ func TestFrameGraphDrawsStackedBarsAndReferenceLine(t *testing.T) {
 		t.Fatalf("frame readout = %q, want 60.0 fps with upd 4.00 and drw 3.00", readout)
 	}
 
-	ops := app.Find("debug-frame-graph").Ops
+	d := app.Find("debug-frame-graph").Drawing
+	ops := d.Ops
 	var fillRects, strokeLines, refTexts int
 	var sawRefLineAtMid bool
 	for i, op := range ops {
@@ -484,7 +485,7 @@ func TestFrameGraphDrawsStackedBarsAndReferenceLine(t *testing.T) {
 				sawRefLineAtMid = true
 			}
 		case core.DrawFillText:
-			if strings.Contains(op.Text, "16.7ms") {
+			if strings.Contains(d.OpText(&op), "16.7ms") {
 				refTexts++
 			}
 		}
@@ -727,7 +728,7 @@ func TestShapesAlignAcrossCameraZoomsAndRotations(t *testing.T) {
 			if len(arcs) != 1 {
 				t.Fatalf("got %d arc ops, want 1", len(arcs))
 			}
-			if !near32(arcs[0].X, 40) || !near32(arcs[0].Y, 60) || !near32(arcs[0].R, 15) {
+			if !near32(arcs[0].X, 40) || !near32(arcs[0].Y, 60) || !near32(arcs[0].R(), 15) {
 				t.Fatalf("arc = %+v, want (40, 60, r=15)", arcs[0])
 			}
 

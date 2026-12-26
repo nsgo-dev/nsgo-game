@@ -31,7 +31,7 @@ func fillTexts(d *core.Drawing) []drawnText {
 	var out []drawnText
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawFillText {
-			out = append(out, drawnText{op.Text, op.X, op.Y})
+			out = append(out, drawnText{d.OpText(&op), op.X, op.Y})
 		}
 	}
 	return out
@@ -434,7 +434,7 @@ func TestAlignStartAndEndFollowParagraphDirection(t *testing.T) {
 		for _, op := range dPlat.Ops {
 			switch op.Kind {
 			case core.DrawFillText:
-				draws = append(draws, alignDraw{op.TextAlign, op.Text, op.X})
+				draws = append(draws, alignDraw{op.TextAlign(), dPlat.OpText(&op), op.X})
 			case core.DrawRect:
 				rectXs = append(rectXs, op.X)
 			}

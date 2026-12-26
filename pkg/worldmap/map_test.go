@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo-game/pkg/worldmap"
@@ -331,7 +332,7 @@ func TestVisitedRoomsPersistThroughASave(t *testing.T) {
 			dst := core.Bounds{Size: core.Size{Width: 200, Height: 100}}
 			m.DrawWorldMap(&before, dst, "", nil, nil)
 			fresh.DrawWorldMap(&after, dst, "", nil, nil)
-			if !reflect.DeepEqual(before.Ops, after.Ops) {
+			if !optest.Equal(&before, &after) {
 				t.Fatal("restored map draws differently from the saved one")
 			}
 		})

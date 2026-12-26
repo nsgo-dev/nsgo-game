@@ -120,7 +120,7 @@ func TestCalibrationScreenShowsAnUnsteadyResult(t *testing.T) {
 	screen.Draw(d, screenBounds)
 	found := false
 	for _, op := range d.Ops {
-		if op.Kind == core.DrawFillText && op.Text == "spread 100" {
+		if op.Kind == core.DrawFillText && d.OpText(&op) == "spread 100" {
 			found = true
 		}
 	}

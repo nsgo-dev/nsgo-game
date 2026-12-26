@@ -590,7 +590,7 @@ func TestDrawObjectLayerTopDownAndIndexDrawOrder(t *testing.T) {
 	wantTop.DrawImageFrom(imgSrc, 32, 0, 16, 16, 16, 8, 16, 16)
 	wantTop.DrawImageFrom(imgSrc, 0, 0, 16, 16, 8, 16, 16, 16)
 	mTMJ.DrawObjectLayer(&dTop, td, nil)
-	sameOps(t, dTop.Ops, wantTop.Ops)
+	sameOps(t, &dTop, &wantTop)
 	// Caller's Objects slice must not be mutated.
 	afterIDs := []int{td.Objects[0].ID, td.Objects[1].ID, td.Objects[2].ID}
 	if !reflect.DeepEqual(afterIDs, origIDs) {
@@ -612,14 +612,14 @@ func TestDrawObjectLayerTopDownAndIndexDrawOrder(t *testing.T) {
 	tdEmpty.DrawOrder = ""
 	var dEmpty core.Drawing
 	mTMJ.DrawObjectLayer(&dEmpty, &tdEmpty, nil)
-	sameOps(t, dEmpty.Ops, wantTop.Ops)
+	sameOps(t, &dEmpty, &wantTop)
 
 	// Index draworder preserves slice order: red (index 0) before blue (index 1), so BLUE wins at (12, 20).
 	var dIdx, wantIdx core.Drawing
 	wantIdx.DrawImageFrom(imgSrc, 0, 0, 16, 16, 8, 16, 16, 16)
 	wantIdx.DrawImageFrom(imgSrc, 16, 0, 16, 16, 8, 8, 16, 16)
 	mTMJ.DrawObjectLayer(&dIdx, idx, nil)
-	sameOps(t, dIdx.Ops, wantIdx.Ops)
+	sameOps(t, &dIdx, &wantIdx)
 	imgIdx := gametest.RenderOps(48, 48, &dIdx, gametest.RenderOptions{Images: images})
 	if px := imgIdx.RGBAAt(12, 20); px != blue {
 		t.Fatalf("index overlap pixel (12,20) = %+v, want blue %+v", px, blue)

@@ -63,7 +63,7 @@ func applyTransformOp(m affine2D, op core.DrawOp) affine2D {
 	case core.DrawScale:
 		return m.mul(affine2D{a: float64(op.X), d: float64(op.Y)})
 	case core.DrawRotate:
-		sin, cos := math.Sincos(float64(op.A))
+		sin, cos := math.Sincos(float64(op.A()))
 		return m.mul(affine2D{a: cos, b: sin, c: -sin, d: cos})
 	case core.DrawTransform:
 		return m.mul(affine2D{
@@ -121,7 +121,7 @@ type rasterImage struct {
 	ppx, ppy float64
 }
 
-// Rasterize plays a recorded core.Drawing into a width by height RGBA image over bg with the rasterizer behind NSGo Game's MCP screenshots, and reports what it skipped. It draws rectangles, paths of lines, arcs and Bezier curves (filled and stroked), Clear, Clip, images, atlas sprites, and textured vertex meshes (DrawVertices) with their transforms and global alpha, all blended source-over. It skips round rectangles, ellipses, text and gradients, and draws without composite modes other than source-over, line dashes and shadows, counting each such op in Skipped.Ops. Images resolve from in-memory sources (Pixels or Data) and against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require; URI, asset: and offscreen sources count in Skipped.Images. A zero or transparent bg leaves the image transparent. A size that is not positive gives an empty image; it does not check the size against MaxSide and MaxPixels, which RenderRGBA does.
+// Rasterize plays a recorded core.Drawing into a width by height RGBA image over bg with the rasterizer behind NSGo Game's MCP screenshots, and reports what it skipped. It draws rectangles, paths of lines, arcs and Bezier curves (filled and stroked), Clear, Clip, images, atlas sprites, and textured vertex meshes (DrawVertices) with their transforms and global alpha, all blended source-over. It skips round rectangles, ellipses, text and gradients, and draws without composite modes other than source-over, line dashes and shadows, counting each such op in Skipped.Ops. Images resolve from in-memory sources (Pixels or Data) and against the drawing's own buffers, which the operations index; URI, asset: and offscreen sources count in Skipped.Images. A zero or transparent bg leaves the image transparent. A size that is not positive gives an empty image; it does not check the size against MaxSide and MaxPixels, which RenderRGBA does.
 func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, Skipped) {
 	var skipped Skipped
 	if width <= 0 || height <= 0 {
@@ -211,7 +211,7 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 		case core.DrawTranslate, core.DrawScale, core.DrawRotate, core.DrawTransform, core.DrawSetTransform:
 			cur.m = applyTransformOp(cur.m, op)
 		case core.DrawAlpha:
-			cur.alpha = clamp01Float(float64(op.A))
+			cur.alpha = clamp01Float(float64(op.A()))
 		case core.DrawFillColor:
 			cur.fillColor = op.Color
 		case core.DrawStrokeColor:
@@ -276,11 +276,11 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 		case core.DrawRoundRect, core.DrawEllipse, core.DrawFillText, core.DrawStrokeText, core.DrawFillGradient, core.DrawStrokeGradient:
 			skipped.op(op.Kind)
 		case core.DrawComposite:
-			if op.Composite != core.CompositeSourceOver {
+			if op.Composite() != core.CompositeSourceOver {
 				skipped.op(op.Kind)
 			}
 		case core.DrawLineDash:
-			if op.Dash != nil && len(*op.Dash) > 0 {
+			if dash := d.OpDash(&op); dash != nil && len(*dash) > 0 {
 				skipped.op(op.Kind)
 			}
 		case core.DrawShadow:
@@ -293,13 +293,13 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 				penX, penY = subX, subY
 			}
 		case core.DrawArc:
-			r := float64(op.R)
+			r := float64(op.R())
 			if r <= 0 {
 				continue
 			}
-			a0, a1 := float64(op.A0), float64(op.A1)
+			a0, a1 := float64(op.A0()), float64(op.A1())
 			sweep := a1 - a0
-			if op.CCW {
+			if op.CCW() {
 				if sweep > 0 {
 					sweep -= 2 * math.Pi * math.Ceil(sweep/(2*math.Pi))
 				}
@@ -309,7 +309,7 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 				}
 			}
 			if math.Abs(sweep) > 2*math.Pi {
-				if op.CCW {
+				if op.CCW() {
 					sweep = -2 * math.Pi
 				} else {
 					sweep = 2 * math.Pi
@@ -389,7 +389,7 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 			if dw == 0 && dh == 0 {
 				dw, dh = sw, sh
 			}
-			drawTransformedImage2D(dst, cur.clip, cur.m, ri.img, sx*ri.ppx, sy*ri.ppy, sw*ri.ppx, sh*ri.ppy, dx, dy, dw, dh, cur.alpha, op.Tinted, op.Color)
+			drawTransformedImage2D(dst, cur.clip, cur.m, ri.img, sx*ri.ppx, sy*ri.ppy, sw*ri.ppx, sh*ri.ppy, dx, dy, dw, dh, cur.alpha, op.Tinted(), op.Color)
 		case core.DrawAtlas:
 			if cur.alpha <= 0 || cur.clip.Empty() {
 				continue
@@ -431,7 +431,7 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 			ptsW := float64(b.Dx()) / ri.ppx
 			ptsH := float64(b.Dy()) / ri.ppy
 			m := affine{a: cur.m.a, b: cur.m.b, c: cur.m.c, d: cur.m.d, e: cur.m.e, f: cur.m.f}
-			drawVerticesMesh(dst, cur.clip, nil, m, ri.img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, core.CompositeSourceOver)
+			drawVerticesMesh(dst, cur.clip, nil, m, ri.img, ptsW, ptsH, vertices, cur.alpha, op.Sampling() == core.ImageSamplingNearest, core.CompositeSourceOver)
 		}
 	}
 

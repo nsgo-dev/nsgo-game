@@ -314,21 +314,21 @@ func TestNineSliceFrameAndBitmapTextDrawer(t *testing.T) {
 	}
 }
 
-// canonicalOpsDigest returns a deterministic SHA-256 hex digest of a recorded DrawOp stream.
-func canonicalOpsDigest(ops []core.DrawOp) string {
+// canonicalOpsDigest returns a deterministic SHA-256 hex digest of the DrawOp stream d recorded.
+func canonicalOpsDigest(d *core.Drawing) string {
 	var b strings.Builder
-	for _, op := range ops {
+	for _, op := range d.Ops {
 		fmt.Fprintf(&b, "%d|%.3f,%.3f,%.3f,%.3f,%.3f,%.3f|%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f|%v|%08x|%d|%d|%q|%.2f|%v|%d|%d\n",
 			op.Kind,
 			op.X, op.Y, op.X1, op.Y1, op.X2, op.Y2,
-			op.W, op.H, op.R, op.A, op.A0, op.A1, op.RY,
-			op.CCW,
+			op.W, op.H, op.R(), op.A(), op.A0(), op.A1(), op.RY(),
+			op.CCW(),
 			uint32(op.Color),
-			op.Cap, op.Join,
-			op.Text,
-			op.Font.Size,
-			op.EvenOdd,
-			op.TextAlign, op.TextBaseline,
+			op.Cap(), op.Join(),
+			d.OpText(&op),
+			d.OpFont(&op).Size,
+			op.EvenOdd(),
+			op.TextAlign(), op.TextBaseline(),
 		)
 	}
 	sum := sha256.Sum256([]byte(b.String()))
@@ -440,7 +440,7 @@ func rasterizeOps(w, h int, ops []core.DrawOp) *image.RGBA {
 		case core.DrawRect, core.DrawRoundRect:
 			curPath = append(curPath, rectShape{x: op.X, y: op.Y, w: op.W, h: op.H})
 		case core.DrawArc:
-			curPath = append(curPath, rectShape{isArc: true, cx: op.X, cy: op.Y, r: op.R})
+			curPath = append(curPath, rectShape{isArc: true, cx: op.X, cy: op.Y, r: op.R()})
 		case core.DrawFill:
 			col := toRGBA(st.fill)
 			for _, s := range curPath {
@@ -532,8 +532,9 @@ func TestWidgetStatesGoldenDeterministicCanvas(t *testing.T) {
 				},
 			}
 		})
-		ops = app.Find("golden").Ops
-		opHash = canonicalOpsDigest(ops)
+		golden := app.Find("golden").Drawing
+		ops = golden.Ops
+		opHash = canonicalOpsDigest(golden)
 		pixHash = pixelDigest(rasterizeOps(canvasW, canvasH, ops))
 		return ops, opHash, pixHash
 	}
@@ -833,16 +834,16 @@ func TestSpatialFocusNavigation2DGridActionsAndFocusRing(t *testing.T) {
 			},
 		}
 	})
-	ops := app.Find("focus-ring-canvas").Ops
+	d := app.Find("focus-ring-canvas").Drawing
 	var foundRingColor, foundRingWidth, foundDash bool
-	for _, op := range ops {
+	for _, op := range d.Ops {
 		if op.Kind == core.DrawStrokeColor && op.Color == ringColor {
 			foundRingColor = true
 		}
 		if op.Kind == core.DrawLineWidth && math.Abs(float64(op.W-3.5)) < 1e-3 {
 			foundRingWidth = true
 		}
-		if op.Kind == core.DrawLineDash && op.Dash != nil && len(*op.Dash) == 2 {
+		if op.Kind == core.DrawLineDash && d.OpDash(&op) != nil && len(*d.OpDash(&op)) == 2 {
 			foundDash = true
 		}
 	}

@@ -131,10 +131,10 @@ func (m textAffine) apply(x, y float64) (float64, float64) {
 	return m.a*x + m.c*y + m.e, m.b*x + m.d*y + m.f
 }
 
-// renderOverlayTextPNG replays DrawFillText operations from ops onto pngBytes using
+// renderOverlayTextPNG replays DrawFillText operations from d onto pngBytes using
 // bitmapGlyph5x7 so viewport_image renders connection labels ("pulled → open"),
 // camera bounds captions, and object labels legibly in the PNG returned to agents.
-func renderOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, bool) {
+func renderOverlayTextPNG(pngBytes []byte, d *core.Drawing) ([]byte, bool) {
 	src, err := png.Decode(bytes.NewReader(pngBytes))
 	if err != nil {
 		return pngBytes, false
@@ -156,7 +156,7 @@ func renderOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, bool) {
 	var stack []state
 	drewAny := false
 
-	for _, op := range ops {
+	for _, op := range d.Ops {
 		switch op.Kind {
 		case core.DrawSave:
 			stack = append(stack, cur)
@@ -170,7 +170,7 @@ func renderOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, bool) {
 		case core.DrawScale:
 			cur.m = cur.m.mul(textAffine{a: float64(op.X), d: float64(op.Y)})
 		case core.DrawRotate:
-			sn, cs := math.Sincos(float64(op.A))
+			sn, cs := math.Sincos(float64(op.A()))
 			cur.m = cur.m.mul(textAffine{a: cs, b: sn, c: -sn, d: cs})
 		case core.DrawTransform:
 			cur.m = cur.m.mul(textAffine{
@@ -187,9 +187,9 @@ func renderOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, bool) {
 		case core.DrawFillColor:
 			cur.color = op.Color
 		case core.DrawAlpha:
-			cur.alpha = min(max(float64(op.A), 0), 1)
+			cur.alpha = min(max(float64(op.A()), 0), 1)
 		case core.DrawFillText:
-			if op.Text == "" {
+			if d.OpText(&op) == "" {
 				continue
 			}
 			px, py := cur.m.apply(float64(op.X), float64(op.Y))
@@ -209,7 +209,7 @@ func renderOverlayTextPNG(pngBytes []byte, ops []core.DrawOp) ([]byte, bool) {
 			// FillText uses (x, y) as baseline; lift by glyph height (~7*pixScale) so text sits cleanly inside pills.
 			ox := int(math.Round(px))
 			oy := int(math.Round(py)) - 7*pixScale
-			drawBitmapString(dst, ox, oy, op.Text, cur.color, cur.alpha, pixScale)
+			drawBitmapString(dst, ox, oy, d.OpText(&op), cur.color, cur.alpha, pixScale)
 			drewAny = true
 		}
 	}

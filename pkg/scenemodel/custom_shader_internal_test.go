@@ -160,12 +160,9 @@ params:
 		}
 	}
 
-	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
-	t.Cleanup(sr.Close)
-	cache := gpu.NewMemoryPipelineCache()
-	sr.Device().SetPipelineCache(cache)
+	dev, counts := CachingDevice(t, 32, 32, gpu.NewMemoryPipelineCache())
 
-	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{Label: "sharing"})
+	r, err := NewRenderer(nil, dev, built, RendererOptions{Label: "sharing"})
 	if err != nil {
 		t.Fatalf("NewRenderer: %v", err)
 	}
@@ -208,10 +205,10 @@ params:
 	}
 	// Verify custom pipelines compiled through the renderer's pipeline cache.
 	stats := r.PipelineCacheStats()
-	if stats.Compilations == 0 {
+	if counts && stats.Compilations == 0 {
 		t.Fatalf("PipelineCacheStats.Compilations = 0, expected cached compilations (stats: %+v)", stats)
 	}
-	if stats.Hits == 0 {
+	if counts && stats.Hits == 0 {
 		t.Fatalf("PipelineCacheStats.Hits = 0, expected cache hits for identical shader pipelines (stats: %+v)", stats)
 	}
 	_ = pAltFile

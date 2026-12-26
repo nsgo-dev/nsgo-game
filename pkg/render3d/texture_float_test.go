@@ -193,7 +193,8 @@ func TestSixteenBitGradientReachesShaderWithMoreThan256Levels(t *testing.T) {
 				if x > 0 && !(px[0] > got[x-1][0]) {
 					t.Fatalf("level %d = %v does not increase from %v", x, px[0], got[x-1][0])
 				}
-				if want := float32(x) / (w - 1); !(math.Abs(float64(px[0]-want)) <= 1.0/2048) {
+				// The image rounds down to 16 bits, and a GPU may round down again to the target's half float, whose steps are 1/2048 near one.
+				if want := float32(x) / (w - 1); !(math.Abs(float64(px[0]-want)) <= 1.0/2048+1.0/0xffff) {
 					t.Fatalf("texel %d red = %v, want %v", x, px[0], want)
 				}
 			}

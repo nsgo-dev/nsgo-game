@@ -178,7 +178,7 @@ func TestImageCollectionTilesetTMJAndTMXEquivalence(t *testing.T) {
 	wantTint := core.RGB(0x80ff80)
 	src0, src1 := d.Image(&d.Ops[0]), d.Image(&d.Ops[1])
 	// Tile 0 at col=0, row=0: 24x32, dstX=0+2=2, dstY=16-32-4=-20
-	if !d.Ops[0].Tinted || d.Ops[0].Color != wantTint || src0 == nil || src0.URI != "asset:tilesets/img/tree.png" ||
+	if !d.Ops[0].Tinted() || d.Ops[0].Color != wantTint || src0 == nil || src0.URI != "asset:tilesets/img/tree.png" ||
 		d.Ops[0].X != 2 || d.Ops[0].Y != -20 || d.Ops[0].W != 24 || d.Ops[0].H != 32 {
 		t.Fatalf("op[0] = %+v", d.Ops[0])
 	}
@@ -201,7 +201,7 @@ func TestImageCollectionTilesetTMJAndTMXEquivalence(t *testing.T) {
 	mTMJ.Layers[0].YSort = true
 	d.Ops = d.Ops[:0]
 	mTMJ.Draw(&d, nil)
-	if src0 := d.Image(&d.Ops[0]); len(d.Ops) != 3 || src0 == nil || src0.URI != "asset:tilesets/img/tree.png" || !d.Ops[0].Tinted || d.Ops[0].Color != wantTint {
+	if src0 := d.Image(&d.Ops[0]); len(d.Ops) != 3 || src0 == nil || src0.URI != "asset:tilesets/img/tree.png" || !d.Ops[0].Tinted() || d.Ops[0].Color != wantTint {
 		t.Fatalf("ysort collection ops = %+v", d.Ops)
 	}
 }
@@ -599,10 +599,10 @@ func TestTileObjectsLayerOrderTintParallaxAlignmentAndCulling(t *testing.T) {
 	// props obj #1: offset=(4,2), parallaxX=0.5 with cam.X=20 -> +10 -> offX=14, offY=2; obj=(10,10) topleft -> (24,12).
 	// combined tint: #ff8080 * #80ff80 -> R=(255*128+127)/255=128 (0x80), G=128 (0x80), B=(128*128+127)/255=64 (0x40), A=255.
 	wantCombinedTint := core.Color(0x808040ff)
-	if !imgs[1].Tinted || imgs[1].Color != wantCombinedTint || imgs[1].X != 24 || imgs[1].Y != 12 {
+	if !imgs[1].Tinted() || imgs[1].Color != wantCombinedTint || imgs[1].X != 24 || imgs[1].Y != 12 {
 		t.Fatalf("props op = %+v, want tint %#08x at (24,12)", imgs[1], uint32(wantCombinedTint))
 	}
-	if fog := d.Image(&imgs[2]); fog == nil || fog.URI != "fog.png" || !imgs[2].Tinted || imgs[2].Color != core.RGB(0x4080ff) {
+	if fog := d.Image(&imgs[2]); fog == nil || fog.URI != "fog.png" || !imgs[2].Tinted() || imgs[2].Color != core.RGB(0x4080ff) {
 		t.Fatalf("fog op = %+v", imgs[2])
 	}
 	if imgs[3].X != 16 || imgs[3].Y != 0 {
@@ -905,7 +905,7 @@ func TestCollectionTileObjectsAndTemplatesGolden(t *testing.T) {
 	var dTMJ, dTMX core.Drawing
 	mTMJ.Draw(&dTMJ, nil)
 	mTMX.Draw(&dTMX, nil)
-	sameOps(t, dTMX.Ops, dTMJ.Ops)
+	sameOps(t, &dTMX, &dTMJ)
 
 	img := gametest.RenderOps(128, 96, &dTMJ, gametest.RenderOptions{
 		Background: color.RGBA{R: 20, G: 24, B: 32, A: 255},
@@ -1297,7 +1297,7 @@ func TestDrawObjectLayerGuardsNonFiniteRotationAndCoords(t *testing.T) {
 			if op.Kind == core.DrawImage {
 				imgCount++
 			}
-			for _, v := range []float32{op.X, op.Y, op.W, op.H, op.X1, op.Y1, op.X2, op.Y2, op.R} {
+			for _, v := range []float32{op.X, op.Y, op.W, op.H, op.X1, op.Y1, op.X2, op.Y2, op.R()} {
 				if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
 					t.Fatalf("%s: op[%d] has non-finite field: %+v", label, i, op)
 				}

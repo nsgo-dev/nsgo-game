@@ -2154,7 +2154,7 @@ func TestDynamicResolutionTAAUReviewRegressions(t *testing.T) {
 			Height:    16,
 			MipLevels: 1,
 			Format:    gpu.FormatStencil8,
-			Usage:     gpu.TextureSampled | gpu.TextureRenderAttachment,
+			Usage:     gpu.TextureRenderAttachment,
 		})
 		if err != nil {
 			t.Fatalf("CreateTexture stencil: %v", err)

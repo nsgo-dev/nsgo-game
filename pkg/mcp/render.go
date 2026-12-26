@@ -12,7 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// RenderPNG plays a recorded core.Drawing into a width by height pixel image over background and encodes it as PNG, with the software rasterizer game_screenshot uses when it draws a frame itself, so tools outside a running game, such as the editor's viewport_image, get the same picture on every platform and headless. Images and atlas sprites resolve against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require. Zero background leaves the image transparent. It refuses a size that is not positive, exceeds 8192 pixels on a side or 4096 × 4096 pixels in all.
+// RenderPNG plays a recorded core.Drawing into a width by height pixel image over background and encodes it as PNG, with the software rasterizer game_screenshot uses when it draws a frame itself, so tools outside a running game, such as the editor's viewport_image, get the same picture on every platform and headless. Images and atlas sprites resolve against the drawing's own buffers, which the operations index. Zero background leaves the image transparent. It refuses a size that is not positive, exceeds 8192 pixels on a side or 4096 × 4096 pixels in all.
 func RenderPNG(d *core.Drawing, width, height int, background core.Color) (RenderedPNG, error) {
 	if err := checkScreenshotDims(width, height); err != nil {
 		return RenderedPNG{}, err

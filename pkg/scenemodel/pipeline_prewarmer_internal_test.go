@@ -48,11 +48,8 @@ layers:
 	}
 
 	const width, height = 32, 32
-	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
-	defer sr.Close()
-	dev := sr.Device()
 	cache := gpu.NewMemoryPipelineCache()
-	dev.SetPipelineCache(cache)
+	dev, _ := CachingDevice(t, width, height, cache)
 
 	baseBuilt, err := Build(baseDoc, scene3d.NewNode("root"), assets)
 	if err != nil {

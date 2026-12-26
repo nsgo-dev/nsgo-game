@@ -145,11 +145,11 @@ func TestLiveProblemsIgnoreAndReappearOnNextEdit(t *testing.T) {
 	}
 	var withProb core.Drawing
 	ed.DrawViewport(&withProb, core.Size{Width: 640, Height: 360})
-	if !hasFillTextContaining(withProb.Ops, "door_3") {
+	if !hasFillTextContaining(&withProb, "door_3") {
 		var texts []string
 		for _, op := range withProb.Ops {
 			if op.Kind == core.DrawFillText {
-				texts = append(texts, op.Text)
+				texts = append(texts, withProb.OpText(&op))
 			}
 		}
 		t.Fatalf("expected viewport Problem overlay pill naming door_3 on live lever object (activeScene=%v, buildErr=%v, objProbs=%+v, ops=%d, texts=%q)",
@@ -169,7 +169,7 @@ func TestLiveProblemsIgnoreAndReappearOnNextEdit(t *testing.T) {
 	}
 	var afterIgnore core.Drawing
 	ed.DrawViewport(&afterIgnore, core.Size{Width: 640, Height: 360})
-	if hasFillTextContaining(afterIgnore.Ops, "door_3") {
+	if hasFillTextContaining(&afterIgnore, "door_3") {
 		t.Fatal("viewport Problem overlay still drew after IgnoreProblem")
 	}
 
@@ -334,9 +334,9 @@ func TestProblemAgentPanelShowMeApplyFixUndoAndAskUI(t *testing.T) {
 	}
 }
 
-func hasFillTextContaining(ops []core.DrawOp, substr string) bool {
-	for _, op := range ops {
-		if op.Kind == core.DrawFillText && strings.Contains(op.Text, substr) {
+func hasFillTextContaining(d *core.Drawing, substr string) bool {
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawFillText && strings.Contains(d.OpText(&op), substr) {
 			return true
 		}
 	}

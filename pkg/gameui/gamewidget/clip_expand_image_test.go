@@ -439,8 +439,8 @@ func TestImageAspectModesAndTinting(t *testing.T) {
 		if op.X != 10 || op.Y != 20 || op.W != 100 || op.H != 50 {
 			t.Fatalf("KeepAspect rect = (%v,%v,%v,%v), want (10,20,100,50)", op.X, op.Y, op.W, op.H)
 		}
-		if !op.Tinted || op.Color != tint {
-			t.Fatalf("KeepAspect tint = (%v, %#x), want (true, %#x)", op.Tinted, op.Color, tint)
+		if !op.Tinted() || op.Color != tint {
+			t.Fatalf("KeepAspect tint = (%v, %#x), want (true, %#x)", op.Tinted(), op.Color, tint)
 		}
 	})
 
@@ -459,8 +459,8 @@ func TestImageAspectModesAndTinting(t *testing.T) {
 		if op.X != 10 || op.Y != 45 || op.W != 100 || op.H != 50 {
 			t.Fatalf("KeepAspectCentered rect = (%v,%v,%v,%v), want (10,45,100,50)", op.X, op.Y, op.W, op.H)
 		}
-		if !op.Tinted || op.Color != tint {
-			t.Fatalf("KeepAspectCentered tint = (%v, %#x), want (true, %#x)", op.Tinted, op.Color, tint)
+		if !op.Tinted() || op.Color != tint {
+			t.Fatalf("KeepAspectCentered tint = (%v, %#x), want (true, %#x)", op.Tinted(), op.Color, tint)
 		}
 	})
 
@@ -482,8 +482,8 @@ func TestImageAspectModesAndTinting(t *testing.T) {
 		if op.X != -40 || op.Y != 20 || op.W != 200 || op.H != 100 {
 			t.Fatalf("KeepAspectCovered rect = (%v,%v,%v,%v), want (-40,20,200,100)", op.X, op.Y, op.W, op.H)
 		}
-		if !op.Tinted || op.Color != tint {
-			t.Fatalf("KeepAspectCovered tint = (%v, %#x), want (true, %#x)", op.Tinted, op.Color, tint)
+		if !op.Tinted() || op.Color != tint {
+			t.Fatalf("KeepAspectCovered tint = (%v, %#x), want (true, %#x)", op.Tinted(), op.Color, tint)
 		}
 	})
 
@@ -514,8 +514,8 @@ func TestImageAspectModesAndTinting(t *testing.T) {
 				t.Fatalf("mode %q emitted no image draw ops", mode)
 			}
 			for _, op := range imgs {
-				if !op.Tinted || op.Color != tint {
-					t.Fatalf("mode %q expected tinted op with %#x, got Tinted=%v Color=%#x", mode, tint, op.Tinted, op.Color)
+				if !op.Tinted() || op.Color != tint {
+					t.Fatalf("mode %q expected tinted op with %#x, got Tinted=%v Color=%#x", mode, tint, op.Tinted(), op.Color)
 				}
 			}
 
@@ -524,7 +524,7 @@ func TestImageAspectModesAndTinting(t *testing.T) {
 			d0 := &core.Drawing{}
 			im.draw(d0, &th, WidgetState{})
 			for _, op := range imageDrawOps(d0.Ops) {
-				if op.Tinted {
+				if op.Tinted() {
 					t.Fatalf("mode %q with Color=0 unexpectedly emitted Tinted=true", mode)
 				}
 			}

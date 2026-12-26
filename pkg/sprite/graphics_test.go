@@ -208,19 +208,19 @@ func TestGraphicsGradientsAndStrokes(t *testing.T) {
 	for _, op := range d.Ops {
 		switch op.Kind {
 		case core.DrawFillGradient:
-			hasFillGrad = op.Gradient != nil && !op.Gradient.Radial && len(op.Gradient.Stops) == 2
+			hasFillGrad = d.OpGradient(&op) != nil && !d.OpGradient(&op).Radial && len(d.OpGradient(&op).Stops) == 2
 		case core.DrawStrokeGradient:
-			hasStrokeGrad = op.Gradient != nil && op.Gradient.Radial && len(op.Gradient.Stops) == 2
+			hasStrokeGrad = d.OpGradient(&op) != nil && d.OpGradient(&op).Radial && len(d.OpGradient(&op).Stops) == 2
 		case core.DrawLineWidth:
 			hasLineWidth = op.W == 6
 		case core.DrawLineCap:
-			hasCap = op.Cap == core.CapRound
+			hasCap = op.Cap() == core.CapRound
 		case core.DrawLineJoin:
-			hasJoin = op.Join == core.JoinMiter
+			hasJoin = op.Join() == core.JoinMiter
 		case core.DrawMiterLimit:
 			hasMiter = op.W == 4
 		case core.DrawLineDash:
-			hasDash = op.Dash != nil && len(*op.Dash) == 2
+			hasDash = d.OpDash(&op) != nil && len(*d.OpDash(&op)) == 2
 		case core.DrawLineDashOffset:
 			hasDashOff = op.W == 2
 		}
@@ -608,7 +608,7 @@ func TestGraphicsDrawClearsCallerDashState(t *testing.T) {
 
 	clearedBeforeStroke := false
 	for _, op := range d.Ops[beforeOps:] {
-		if op.Kind == core.DrawLineDash && (op.Dash == nil || len(*op.Dash) == 0) {
+		if op.Kind == core.DrawLineDash && (d.OpDash(&op) == nil || len(*d.OpDash(&op)) == 0) {
 			clearedBeforeStroke = true
 		}
 		if op.Kind == core.DrawStroke {

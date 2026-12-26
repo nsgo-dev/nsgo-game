@@ -678,10 +678,7 @@ func TestDefaultScenePipelineCacheAndClusteredLocalLights(t *testing.T) {
 	}
 	cache := gpu.NewMemoryPipelineCache()
 	_, built := buildLevel(t)
-	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
-	t.Cleanup(sr.Close)
-	dev := sr.Device()
-	dev.SetPipelineCache(cache)
+	dev, counts := scenemodel.CachingDevice(t, 32, 32, cache)
 	r1, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "cache1"})
 	if err != nil {
 		t.Fatal(err)
@@ -702,7 +699,7 @@ func TestDefaultScenePipelineCacheAndClusteredLocalLights(t *testing.T) {
 		t.Fatal(err)
 	}
 	stats2 := cache.CacheStats()
-	if stats2.Compilations != stats1.Compilations || stats2.Misses != stats1.Misses || stats2.Hits <= stats1.Hits {
+	if stats2.Compilations != stats1.Compilations || stats2.Misses != stats1.Misses || counts && stats2.Hits <= stats1.Hits {
 		t.Fatalf("plain scene pipeline cache stats changed unexpectedly: first=%+v second=%+v", stats1, stats2)
 	}
 

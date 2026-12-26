@@ -1,11 +1,10 @@
 package tilemap_test
 
 import (
-	"math"
-	"reflect"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
@@ -16,28 +15,14 @@ import (
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 // sameOps fails t unless got and want are the same drawing operations within float32 rounding.
-func sameOps(t *testing.T, got, want []core.DrawOp) {
+func sameOps(t *testing.T, got, want *core.Drawing) {
 	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got), len(want), got, want)
+	if len(got.Ops) != len(want.Ops) {
+		t.Fatalf("%d ops, want %d:\n%+v\nwant:\n%+v", len(got.Ops), len(want.Ops), got.Ops, want.Ops)
 	}
-	for i := range want {
-		g, w := got[i], want[i]
-		near := func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-4 }
-		gf := []float32{g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY}
-		wf := []float32{w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY}
-		for j := range gf {
-			if !near(gf[j], wf[j]) {
-				t.Fatalf("op %d is %+v, want %+v", i, g, w)
-			}
-		}
-		if g.Kind != w.Kind || g.ImageIndex != w.ImageIndex {
+	for i, w := range want.Ops {
+		if g := got.Ops[i]; !optest.Near(got, g, want, w, 1e-4) {
 			t.Fatalf("op %d is %+v, want %+v", i, g, w)
-		}
-		g.X, g.Y, g.X1, g.Y1, g.X2, g.Y2, g.W, g.H, g.R, g.A, g.A0, g.A1, g.RY = w.X, w.Y, w.X1, w.Y1, w.X2, w.Y2, w.W, w.H, w.R, w.A, w.A0, w.A1, w.RY
-		g.ImageIndex = w.ImageIndex
-		if !reflect.DeepEqual(g, w) {
-			t.Fatalf("op %d is %+v, want %+v", i, got[i], want[i])
 		}
 	}
 }
@@ -93,21 +78,21 @@ func TestLargeTilemapDrawsOnlyVisibleTiles(t *testing.T) {
 		}}
 	})
 
-	hugeAligned := app.Find("huge-aligned").Ops
-	smallAligned := app.Find("small-aligned").Ops
-	if len(hugeAligned) != len(smallAligned) {
-		t.Fatalf("1000x1000 drew %d ops, 20x20 drew %d ops; want identical", len(hugeAligned), len(smallAligned))
+	hugeAligned := app.Find("huge-aligned").Drawing
+	smallAligned := app.Find("small-aligned").Drawing
+	if len(hugeAligned.Ops) != len(smallAligned.Ops) {
+		t.Fatalf("1000x1000 drew %d ops, 20x20 drew %d ops; want identical", len(hugeAligned.Ops), len(smallAligned.Ops))
 	}
 	sameOps(t, hugeAligned, smallAligned)
 	// 2 Translate ops from camAligned.Apply + 48 visible tile DrawImageFrom ops = 50 ops.
-	if len(hugeAligned) != 2+48 {
-		t.Fatalf("got %d ops for 8x6 visible tiles + camera, want 50", len(hugeAligned))
+	if len(hugeAligned.Ops) != 2+48 {
+		t.Fatalf("got %d ops for 8x6 visible tiles + camera, want 50", len(hugeAligned.Ops))
 	}
 
-	hugeRot := app.Find("huge-rotated").Ops
-	smallRot := app.Find("small-rotated").Ops
-	if len(hugeRot) != len(smallRot) {
-		t.Fatalf("rotated 1000x1000 drew %d ops, 20x20 drew %d ops; want identical", len(hugeRot), len(smallRot))
+	hugeRot := app.Find("huge-rotated").Drawing
+	smallRot := app.Find("small-rotated").Drawing
+	if len(hugeRot.Ops) != len(smallRot.Ops) {
+		t.Fatalf("rotated 1000x1000 drew %d ops, 20x20 drew %d ops; want identical", len(hugeRot.Ops), len(smallRot.Ops))
 	}
 	sameOps(t, hugeRot, smallRot)
 
@@ -161,7 +146,7 @@ func TestAtlasTilesetLayersAndFlips(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("got").Ops, app.Find("want").Ops)
+	sameOps(t, app.Find("got").Drawing, app.Find("want").Drawing)
 }
 
 func TestAnimatedTilesAdvanceOnGameLoopAndDrawActiveFrame(t *testing.T) {
@@ -213,7 +198,7 @@ func TestAnimatedTilesAdvanceOnGameLoopAndDrawActiveFrame(t *testing.T) {
 		}
 		app.Post(func() { wantFrame.Set(int(wantTile)) })
 		app.Settle()
-		sameOps(t, app.Find("map").Ops, app.Find("expected").Ops)
+		sameOps(t, app.Find("map").Drawing, app.Find("expected").Drawing)
 	}
 
 	// t = 0ms -> frame 0 (tile 0)

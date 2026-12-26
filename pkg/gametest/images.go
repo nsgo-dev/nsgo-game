@@ -41,7 +41,7 @@ type ClipStep struct {
 
 // ImageDraws replays the state that d's operations set (Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetComposite and clipping paths) and returns every image rectangle they draw, in order. It reads only images: fills, strokes, texts and meshes are left out.
 //
-// It lets a test check where sprites land and what they show however they were recorded: one DrawImageFrom per sprite, or many sprites in one DrawAtlas, as sprite.Batch draws them. Images and atlas sprites resolve against the drawing's own buffers, as the DrawOp.ImageIndex and DrawOp.SpriteStart indexes require.
+// It lets a test check where sprites land and what they show however they were recorded: one DrawImageFrom per sprite, or many sprites in one DrawAtlas, as sprite.Batch draws them. Images and atlas sprites resolve against the drawing's own buffers, which the operations index.
 func ImageDraws(d *core.Drawing) []ImageDraw {
 	if d == nil {
 		d = &core.Drawing{}
@@ -69,7 +69,7 @@ func ImageDraws(d *core.Drawing) []ImageDraw {
 			Composite: cur.composite,
 			Tinted:    tinted,
 			Tint:      tintColor,
-			Sampling:  op.Sampling,
+			Sampling:  op.Sampling(),
 			Clip:      cur.clip,
 		})
 	}
@@ -91,16 +91,16 @@ func ImageDraws(d *core.Drawing) []ImageDraw {
 		case core.DrawScale:
 			cur.m = cur.m.mul(affine{a: float64(op.X), d: float64(op.Y)})
 		case core.DrawRotate:
-			sin, cos := math.Sincos(float64(op.A))
+			sin, cos := math.Sincos(float64(op.A()))
 			cur.m = cur.m.mul(affine{a: cos, b: sin, c: -sin, d: cos})
 		case core.DrawTransform:
 			cur.m = cur.m.mul(affine{a: float64(op.X1), b: float64(op.Y1), c: float64(op.X2), d: float64(op.Y2), e: float64(op.X), f: float64(op.Y)})
 		case core.DrawSetTransform:
 			cur.m = affine{a: float64(op.X1), b: float64(op.Y1), c: float64(op.X2), d: float64(op.Y2), e: float64(op.X), f: float64(op.Y)}
 		case core.DrawAlpha:
-			cur.alpha = clamp01(float64(op.A))
+			cur.alpha = clamp01(float64(op.A()))
 		case core.DrawComposite:
-			cur.composite = op.Composite
+			cur.composite = op.Composite()
 		case core.DrawBeginPath:
 			path = path[:0]
 		case core.DrawMoveTo, core.DrawLineTo, core.DrawQuadTo, core.DrawCubicTo, core.DrawArc, core.DrawRect, core.DrawRoundRect, core.DrawEllipse, core.DrawClosePath:
@@ -123,7 +123,7 @@ func ImageDraws(d *core.Drawing) []ImageDraw {
 			}
 			// The destination rectangle, in the drawing's coordinates, is the drawn rectangle's local space.
 			add(op, *src, cur.m.mul(affine{a: 1, d: 1, e: float64(op.X), f: float64(op.Y)}),
-				float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2), w, h, cur.alpha, op.Tinted, tint(op))
+				float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2), w, h, cur.alpha, op.Tinted(), tint(op))
 		case core.DrawAtlas:
 			src := d.Image(&op)
 			if src == nil {
@@ -152,7 +152,7 @@ func ImageDraws(d *core.Drawing) []ImageDraw {
 
 // tint returns the color a DrawImage op multiplies its image by, or the zero color when it is untinted.
 func tint(op core.DrawOp) core.Color {
-	if !op.Tinted {
+	if !op.Tinted() {
 		return 0
 	}
 	return op.Color
@@ -210,8 +210,8 @@ func sameImageDraw(a, b ImageDraw) bool {
 
 func sameClipStep(a, b ClipStep) bool {
 	x, y := a.Op, b.Op
-	same := x.Kind == y.Kind && x.CCW == y.CCW && x.EvenOdd == y.EvenOdd
-	for _, p := range [][2]float32{{x.X, y.X}, {x.Y, y.Y}, {x.X1, y.X1}, {x.Y1, y.Y1}, {x.X2, y.X2}, {x.Y2, y.Y2}, {x.W, y.W}, {x.H, y.H}, {x.R, y.R}, {x.A0, y.A0}, {x.A1, y.A1}, {x.RY, y.RY}} {
+	same := x.Kind == y.Kind && x.CCW() == y.CCW() && x.EvenOdd() == y.EvenOdd()
+	for _, p := range [][2]float32{{x.X, y.X}, {x.Y, y.Y}, {x.X1, y.X1}, {x.Y1, y.Y1}, {x.X2, y.X2}, {x.Y2, y.Y2}, {x.W, y.W}, {x.H, y.H}} {
 		same = same && near(p[0], p[1])
 	}
 	for j := range a.Transform {

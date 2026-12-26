@@ -75,7 +75,7 @@ func TestDebugDrawConvexShapes(t *testing.T) {
 		// Every corner arc turns a quarter circle clockwise of radius 2.
 		for i := 0; i < 4; i++ {
 			arc := ops[5+2*i]
-			if arc.R != 2 || arc.CCW || !near(arc.A1-arc.A0, math.Pi/2, 1e-5) {
+			if arc.R() != 2 || arc.CCW() || !near(arc.A1()-arc.A0(), math.Pi/2, 1e-5) {
 				t.Fatalf("arc %d = %+v", i, arc)
 			}
 		}
@@ -94,7 +94,7 @@ func TestDebugDrawConvexShapes(t *testing.T) {
 			t.Fatalf("stroke color = %#x", ops[1].Color)
 		}
 		for _, i := range []int{5, 7} {
-			if arc := ops[i]; arc.R != 5 || !near(arc.A1-arc.A0, math.Pi, 1e-5) {
+			if arc := ops[i]; arc.R() != 5 || !near(arc.A1()-arc.A0(), math.Pi, 1e-5) {
 				t.Fatalf("end cap %+v", arc)
 			}
 		}

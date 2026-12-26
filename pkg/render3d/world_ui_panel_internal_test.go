@@ -50,7 +50,7 @@ func TestRasterizeWorldUIDrawingClipBoundsIncludeArc(t *testing.T) {
 		{Kind: core.DrawBeginPath},
 		{Kind: core.DrawMoveTo, X: 32, Y: 32},
 		{Kind: core.DrawLineTo, X: 32, Y: 0},
-		{Kind: core.DrawArc, X: 32, Y: 32, R: 32, A0: -math.Pi / 2, A1: math.Pi / 2},
+		{Kind: core.DrawArc, X: 32, Y: 32, X1: 32, Y1: -math.Pi / 2, X2: math.Pi / 2},
 		{Kind: core.DrawClosePath},
 		{Kind: core.DrawClip},
 	}

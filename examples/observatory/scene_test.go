@@ -70,9 +70,10 @@ func pressChoice(t *testing.T, app *nsgotest.App, s *sample, i int) {
 
 func canvasTexts(app *nsgotest.App) map[string]bool {
 	texts := map[string]bool{}
-	for _, op := range app.Find("canvas").Ops {
+	d := app.Find("canvas").Drawing
+	for _, op := range d.Ops {
 		if op.Kind == core.DrawFillText {
-			texts[op.Text] = true
+			texts[d.OpText(&op)] = true
 		}
 	}
 	return texts

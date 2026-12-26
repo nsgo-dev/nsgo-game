@@ -25,8 +25,8 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 
 		var drawnSize core.Points
 		for _, op := range d.Ops {
-			if op.Kind == core.DrawFillText && op.Text == lbl.Text {
-				drawnSize = op.Font.Size
+			if op.Kind == core.DrawFillText && d.OpText(&op) == lbl.Text {
+				drawnSize = d.OpFont(&op).Size
 				break
 			}
 		}
@@ -57,11 +57,11 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 		for _, op := range d.Ops {
 			if op.Kind == core.DrawFillText {
 				found = true
-				if !(math.Abs(float64(op.Font.Size-10)) <= 0.2) {
-					t.Fatalf("expected button font size at MinScale 0.5 -> 10pt, got %v", op.Font.Size)
+				if !(math.Abs(float64(d.OpFont(&op).Size-10)) <= 0.2) {
+					t.Fatalf("expected button font size at MinScale 0.5 -> 10pt, got %v", d.OpFont(&op).Size)
 				}
-				if len(op.Text) == 0 || op.Text[len(op.Text)-len("…"):] != "…" {
-					t.Fatalf("expected OverrunEllipsis fallback at MinScale, got %q", op.Text)
+				if len(d.OpText(&op)) == 0 || d.OpText(&op)[len(d.OpText(&op))-len("…"):] != "…" {
+					t.Fatalf("expected OverrunEllipsis fallback at MinScale, got %q", d.OpText(&op))
 				}
 			}
 		}
@@ -88,8 +88,8 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 		}
 		var maxFont core.Points
 		for _, op := range d.Ops {
-			if op.Kind == core.DrawFillText && (math.IsNaN(float64(op.Font.Size)) || op.Font.Size > maxFont) {
-				maxFont = op.Font.Size
+			if op.Kind == core.DrawFillText && (math.IsNaN(float64(d.OpFont(&op).Size)) || d.OpFont(&op).Size > maxFont) {
+				maxFont = d.OpFont(&op).Size
 			}
 		}
 		if !(maxFont > 0) || !(maxFont < 16) {
@@ -114,7 +114,7 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 		var drawnSize core.Points
 		for _, op := range d.Ops {
 			if op.Kind == core.DrawFillText {
-				drawnSize = op.Font.Size
+				drawnSize = d.OpFont(&op).Size
 				break
 			}
 		}

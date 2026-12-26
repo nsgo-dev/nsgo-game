@@ -229,7 +229,7 @@ func TestYSortAnimatedTilesFlipsAndOpacity(t *testing.T) {
 	var d0, want0 core.Drawing
 	tiles[0].Draw(&d0)
 	want0.Save().SetAlpha(0.5).Transform(-1, 0, 0, 1, 16, 0).DrawImageFrom(ts.Image, 0, 0, 16, 16, 0, 0, 16, 16).Restore()
-	sameOps(t, d0.Ops, want0.Ops)
+	sameOps(t, &d0, &want0)
 
 	// Advance animation to frame 1 (TileID 2 -> sx = 32), SortY stays 12.
 	m.Update(120 * time.Millisecond)
@@ -240,7 +240,7 @@ func TestYSortAnimatedTilesFlipsAndOpacity(t *testing.T) {
 	var d1, want1 core.Drawing
 	tiles[0].Draw(&d1)
 	want1.Save().SetAlpha(0.5).Transform(-1, 0, 0, 1, 16, 0).DrawImageFrom(ts.Image, 32, 0, 16, 16, 0, 0, 16, 16).Restore()
-	sameOps(t, d1.Ops, want1.Ops)
+	sameOps(t, &d1, &want1)
 }
 
 func TestYSortTiledProperties(t *testing.T) {

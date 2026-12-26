@@ -7,29 +7,26 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// newCachedRenderer builds the test level on a fresh software device with cache attached.
-func newCachedRenderer(t *testing.T, cache *gpu.PipelineCache, opts scenemodel.RendererOptions) (*scenemodel.Renderer, *gpu.Device) {
+// newCachedRenderer builds the test level on a fresh device with cache attached, and reports whether pipelines go through the cache there.
+func newCachedRenderer(t *testing.T, cache *gpu.PipelineCache, opts scenemodel.RendererOptions) (*scenemodel.Renderer, *gpu.Device, bool) {
 	t.Helper()
-	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
-	t.Cleanup(sr.Close)
-	dev := sr.Device()
-	dev.SetPipelineCache(cache)
+	dev, counts := scenemodel.CachingDevice(t, 8, 8, cache)
 	_, built := buildLevel(t)
 	r, err := scenemodel.NewRenderer(nil, dev, built, opts)
 	if err != nil {
 		t.Fatalf("NewRenderer: %v", err)
 	}
 	t.Cleanup(func() { _ = r.Close() })
-	return r, dev
+	return r, dev, counts
 }
 
 func TestNewRendererKeepsTheAttachedPipelineCache(t *testing.T) {
 	cache := gpu.NewMemoryPipelineCache()
-	r, dev := newCachedRenderer(t, cache, scenemodel.RendererOptions{})
+	r, dev, counts := newCachedRenderer(t, cache, scenemodel.RendererOptions{})
 	if dev.PipelineCache() != cache {
 		t.Fatal("NewRenderer replaced the pipeline cache attached to the device")
 	}
-	if got := r.PipelineCacheStats(); got != cache.CacheStats() || got.Misses == 0 {
+	if got := r.PipelineCacheStats(); got != cache.CacheStats() || counts && got.Misses == 0 {
 		t.Fatalf("PipelineCacheStats = %+v, want the attached cache's stats %+v with the lit pipelines recorded", got, cache.CacheStats())
 	}
 }
@@ -59,7 +56,9 @@ func TestSecondRendererOnTheSameCacheDirectoryCompilesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newCachedRenderer(t, first, scenemodel.RendererOptions{})
+	if _, _, counts := newCachedRenderer(t, first, scenemodel.RendererOptions{}); !counts {
+		t.Skip("the software GPU compiles nothing for a cache to keep")
+	}
 	if first.CacheStats().Compilations == 0 {
 		t.Fatal("the first renderer compiled no pipeline")
 	}
@@ -75,7 +74,7 @@ func TestSecondRendererOnTheSameCacheDirectoryCompilesNothing(t *testing.T) {
 
 func TestPrecompileUnlitLeavesNothingToCreateOnSetShading(t *testing.T) {
 	cache := gpu.NewMemoryPipelineCache()
-	r, _ := newCachedRenderer(t, cache, scenemodel.RendererOptions{PrecompileUnlit: true})
+	r, _, _ := newCachedRenderer(t, cache, scenemodel.RendererOptions{PrecompileUnlit: true})
 	before := cache.CacheStats()
 	if err := r.SetShading(scenemodel.ShadingUnlit); err != nil {
 		t.Fatalf("SetShading(ShadingUnlit): %v", err)

@@ -229,7 +229,7 @@ func TestMultiLineLabelAndButtonLayoutAndDraw(t *testing.T) {
 	var texts []string
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawFillText {
-			texts = append(texts, op.Text)
+			texts = append(texts, d.OpText(&op))
 		}
 	}
 	joined := strings.Join(texts, "|")

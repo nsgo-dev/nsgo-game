@@ -269,7 +269,7 @@ func TestLoadLDtkTilesAutoLayerIntGridAndEntities(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("ldtk").Ops, app.Find("want").Ops)
+	sameOps(t, app.Find("ldtk").Drawing, app.Find("want").Drawing)
 
 	// LoadLDtkAll loads every level keyed by identifier.
 	all, err := tilemap.LoadLDtkAll([]byte(sampleLDtkJSON), resolve)
@@ -992,7 +992,7 @@ func TestLoadLDtkStackedTiles(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("ldtk").Ops, app.Find("want").Ops)
+	sameOps(t, app.Find("ldtk").Drawing, app.Find("want").Drawing)
 
 	// Stacked tiles count toward the per-load 64 Mi cell budget before allocating dense buffers.
 	t.Run("stacked tile depth respects total tile allocation budget", func(t *testing.T) {
@@ -1551,7 +1551,7 @@ func TestLoadLDtkBackgroundAndLayerParallax(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("ldtk").Ops, app.Find("want").Ops)
+	sameOps(t, app.Find("ldtk").Drawing, app.Find("want").Drawing)
 }
 
 // A parallax layer in a level far from world (0, 0) sits unshifted when the camera centers on that level, as in LDtk, rather than being displaced by the level's distance from the world origin.
@@ -1602,8 +1602,8 @@ func TestLoadLDtkParallaxIsMeasuredFromLevelCenter(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("centered").Ops, app.Find("wantCentered").Ops)
-	sameOps(t, app.Find("right").Ops, app.Find("wantRight").Ops)
+	sameOps(t, app.Find("centered").Drawing, app.Find("wantCentered").Drawing)
+	sameOps(t, app.Find("right").Drawing, app.Find("wantRight").Drawing)
 }
 
 // LoadLDtk and LoadLDtkAll keep linear-layout levels at Origin (0, 0), as before LoadLDtkWorld learned to place them contiguously.
@@ -1874,7 +1874,7 @@ func TestLoadLDtkTileAlpha(t *testing.T) {
 			}},
 		}}
 	})
-	sameOps(t, app.Find("ldtk").Ops, app.Find("want").Ops)
+	sameOps(t, app.Find("ldtk").Drawing, app.Find("want").Drawing)
 
 	// Verify CacheStaticLayer bakes per-tile alpha into RGBA pixels.
 	rgba, _, err := m.CacheStaticLayer(0, nil)
@@ -1898,7 +1898,7 @@ func TestLoadLDtkTileAlpha(t *testing.T) {
 	m.DrawLayer(&dBatched, &m.Layers[0], nil)
 	hasAlphaQuarter := false
 	for _, op := range dBatched.Ops {
-		if op.Kind == core.DrawAlpha && op.A == 0.25 {
+		if op.Kind == core.DrawAlpha && op.A() == 0.25 {
 			hasAlphaQuarter = true
 			break
 		}
@@ -1913,7 +1913,7 @@ func TestLoadLDtkTileAlpha(t *testing.T) {
 	m.DrawLayer(&dYSort, &m.Layers[0], nil)
 	hasAlphaQuarter = false
 	for _, op := range dYSort.Ops {
-		if op.Kind == core.DrawAlpha && op.A == 0.25 {
+		if op.Kind == core.DrawAlpha && op.A() == 0.25 {
 			hasAlphaQuarter = true
 			break
 		}
@@ -2076,7 +2076,7 @@ func TestTileAlphasProjectedAndZAlternativeLayers(t *testing.T) {
 		gotAlpha, draws := float32(0), 0
 		for _, op := range d.Ops {
 			if op.Kind == core.DrawAlpha {
-				gotAlpha = op.A
+				gotAlpha = op.A()
 			}
 			if op.Kind == core.DrawImage {
 				draws++
@@ -2102,7 +2102,7 @@ func TestTileAlphasProjectedAndZAlternativeLayers(t *testing.T) {
 		gotAlpha, draws := float32(0), 0
 		for _, op := range d.Ops {
 			if op.Kind == core.DrawAlpha {
-				gotAlpha = op.A
+				gotAlpha = op.A()
 			}
 			if op.Kind == core.DrawImage {
 				draws++

@@ -64,7 +64,7 @@ func TestClipContentsZeroSizeClipsDrawingHitWheelAndFocusRing(t *testing.T) {
 			th := DefaultTheme()
 			root.drawWidget(d, c, &th, 1)
 			for _, op := range d.Ops {
-				if op.Text == "Leak" {
+				if d.OpText(&op) == "Leak" {
 					t.Fatalf("%s zero-size ClipContents leaked child text draw op", tc.name)
 				}
 			}

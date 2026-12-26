@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/random/randomtest"
@@ -410,7 +411,7 @@ func TestDraw(t *testing.T) {
 		{Rect: rect, Transform: core.AtlasTransform{A: 1, D: 1, TX: 36, TY: 46}},
 		{Rect: rect, Transform: core.AtlasTransform{A: 1, D: 1, TX: 16, TY: 26}},
 	})
-	if !reflect.DeepEqual(d.Ops, want.Ops) {
+	if !optest.Equal(&d, &want) {
 		t.Fatalf("ops = %#v\nwant %#v", d.Ops, want.Ops)
 	}
 

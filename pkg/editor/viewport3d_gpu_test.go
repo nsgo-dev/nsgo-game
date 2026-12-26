@@ -1,13 +1,13 @@
 package editor_test
 
 import (
-	"fmt"
 	"image"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/optest"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -142,7 +142,7 @@ func TestViewport3DDrawsTheSceneOnTheGPUView(t *testing.T) {
 	if canvasBackgroundFilled(overlay, cw, ch, bg) {
 		t.Fatal("the canvas over the GPU view paints a background over the scene")
 	}
-	if got := fmt.Sprint(app.Find("id:editor-viewport").Ops); got != fmt.Sprint(overlay.Ops) {
+	if !optest.Equal(app.Find("id:editor-viewport").Drawing, overlay) {
 		t.Fatal("the mounted canvas does not draw the overlay DrawViewport draws")
 	}
 
@@ -207,7 +207,7 @@ func TestViewport3DWithoutAGPUDrawsTheWireframeView(t *testing.T) {
 	if !canvasBackgroundFilled(d, cw, ch, theme.PaletteFor(ed.Dark()).Viewport) {
 		t.Fatal("the wireframe view does not fill the scene's background")
 	}
-	if got := fmt.Sprint(app.Find("id:editor-viewport").Ops); got != fmt.Sprint(d.Ops) {
+	if !optest.Equal(app.Find("id:editor-viewport").Drawing, d) {
 		t.Fatal("the mounted canvas does not draw the wireframe view")
 	}
 	// The crate's box is its model's bounds, a 1 m crate with its lid, not a sprite-sized marker.

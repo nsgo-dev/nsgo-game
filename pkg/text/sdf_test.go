@@ -306,7 +306,7 @@ func TestSDFDrawColorsOutlinesAndFades(t *testing.T) {
 	f := loadTestSDF(t)
 	d := &core.Drawing{}
 	f.Draw(d, "I", 10, 20, text.SDFOptions{Size: 32, Color: core.RGB(0x00ff00), Outline: 0.1, OutlineColor: core.RGB(0xff0000), Alpha: 0.5})
-	if len(d.Ops) != 4 || d.Ops[0].Kind != core.DrawSave || d.Ops[1].Kind != core.DrawAlpha || d.Ops[1].A != 0.5 || d.Ops[3].Kind != core.DrawRestore {
+	if len(d.Ops) != 4 || d.Ops[0].Kind != core.DrawSave || d.Ops[1].Kind != core.DrawAlpha || d.Ops[1].A() != 0.5 || d.Ops[3].Kind != core.DrawRestore {
 		t.Fatalf("ops = %+v, want Save, SetAlpha(0.5), DrawImage, Restore", d.Ops)
 	}
 	op := d.Ops[2]
