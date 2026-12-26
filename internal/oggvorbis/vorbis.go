@@ -139,7 +139,8 @@ func (d *decoder) readSetup(p []byte) error {
 	for i := range d.modes {
 		m := &d.modes[i]
 		m.long = r.flag()
-		if r.read(16) != 0 || r.read(16) != 0 {
+		windowType, transformType := r.read(16), r.read(16)
+		if windowType != 0 || transformType != 0 {
 			return errSetup
 		}
 		m.mapping = int(r.read(8))

@@ -652,7 +652,7 @@ func toRGBA(img image.Image) *image.RGBA {
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
-			out.SetRGBA(x, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A})
+			out.SetRGBA(x, y, color.RGBA(c))
 		}
 	}
 	return out

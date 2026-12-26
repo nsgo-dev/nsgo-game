@@ -370,7 +370,7 @@ layers:
 		case *image.NRGBA:
 			img.SetNRGBA(0, 0, wantPx)
 		case *image.RGBA:
-			img.SetRGBA(0, 0, color.RGBA{R: wantPx.R, G: wantPx.G, B: wantPx.B, A: wantPx.A})
+			img.SetRGBA(0, 0, color.RGBA(wantPx))
 		default:
 			t.Fatalf("decoded PNG type = %T, want *image.NRGBA or *image.RGBA", tex.Image)
 		}
