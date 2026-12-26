@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/postfx"
 	"github.com/nsgo-dev/nsgo-game/pkg/quality"
@@ -101,6 +102,8 @@ type Camera struct {
 	FocusNode *scene3d.Node
 	// Extras, when not empty, is the JSON text ExportGLB with ExportOptions.Cameras and ExportOptions.ResourceExtras writes as the glTF camera's extras, which gltf.Load reads into gltf.Camera.Extras. It is a string so Camera stays comparable; Build leaves it empty.
 	Extras string
+	// source is the glTF camera a model camera was made from, whose values ExportGLB writes while Doc still describes it; nil for a scene-file camera.
+	source *gltf.Camera
 }
 
 // EffectiveLayerMask returns c.LayerMask when non-zero, otherwise c.Doc.EffectiveLayerMask() (which defaults zero to scene3d.LayerAll).

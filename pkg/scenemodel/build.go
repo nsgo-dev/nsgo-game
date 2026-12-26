@@ -2954,16 +2954,8 @@ func (g *gltfObject) modelCameraID(ni int) string {
 	return fmt.Sprintf("%s/#%d", g.object, ni)
 }
 
-func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
-	gn := &g.doc.Nodes[ni]
-	if gn.Camera < 0 || gn.Camera >= len(g.doc.Cameras) {
-		return nil
-	}
-	id := g.modelCameraID(ni)
-	if _, exists := g.built.Nodes3D.Objects[id]; exists {
-		return fmt.Errorf("model camera object ID %q conflicts with a scene object", id)
-	}
-	gc := &g.doc.Cameras[gn.Camera]
+// modelCameraDoc returns the scene camera definition Build gives a camera of a glTF model, or false when gc has an unsupported type.
+func modelCameraDoc(gc *gltf.Camera) (sceneformat.Camera3DDoc, bool) {
 	doc := sceneformat.Camera3DDoc{}
 	switch gc.Type {
 	case gltf.CameraOrthographic:
@@ -2974,7 +2966,7 @@ func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
 		fov := math3d.RadToDeg(gc.YFOV)
 		doc.FOV = &fov
 	default:
-		return fmt.Errorf("model camera %d has unsupported type %q", gn.Camera, gc.Type)
+		return doc, false
 	}
 	near := gc.ZNear
 	doc.Near = &near
@@ -2986,10 +2978,27 @@ func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
 		far := near * 1000
 		doc.Far = &far
 	}
+	return doc, true
+}
+
+func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
+	gn := &g.doc.Nodes[ni]
+	if gn.Camera < 0 || gn.Camera >= len(g.doc.Cameras) {
+		return nil
+	}
+	id := g.modelCameraID(ni)
+	if _, exists := g.built.Nodes3D.Objects[id]; exists {
+		return fmt.Errorf("model camera object ID %q conflicts with a scene object", id)
+	}
+	gc := &g.doc.Cameras[gn.Camera]
+	doc, ok := modelCameraDoc(gc)
+	if !ok {
+		return fmt.Errorf("model camera %d has unsupported type %q", gn.Camera, gc.Type)
+	}
 	if err := sceneformat.CheckObjectCamera3D(&sceneformat.ObjectDoc{ID: id, Camera: &doc}); err != nil {
 		return fmt.Errorf("model %q node %d (%q) camera %d: %w", g.modelPath, ni, gn.Name, gn.Camera, err)
 	}
-	cam := &Camera{Node: at, Object: id, ModelNode: gn.Name, ModelCamera: true, Doc: doc}
+	cam := &Camera{Node: at, Object: id, ModelNode: gn.Name, ModelCamera: true, Doc: doc, source: gc}
 	g.built.Cameras = append(g.built.Cameras, cam)
 	if g.cameras == nil {
 		g.cameras = make(map[int][]*Camera)

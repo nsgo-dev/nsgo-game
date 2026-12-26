@@ -30,6 +30,53 @@ type exportGLTFCamera struct {
 	Extras       json.RawMessage         `json:"extras,omitempty"`
 }
 
+// cameraToGLTF converts cam into a glTF camera: a model's camera with the name and values its glTF file gave it, and a scene's camera, or a model's whose Doc no longer has the projection Build gave it, with sceneCameraToGLTF.
+func cameraToGLTF(cam *Camera, fallbackName string) (exportGLTFCamera, error) {
+	gc, err := sceneCameraToGLTF(cam, fallbackName)
+	if err != nil || cam.source == nil {
+		return gc, err
+	}
+	src := cam.source
+	loaded, ok := modelCameraDoc(src)
+	// A far plane set to the default is an edit too: it bounds a projection that was infinite.
+	if !ok || (loaded.Far == nil) != (cam.Doc.Far == nil) {
+		return gc, nil
+	}
+	was, err := sceneCameraToGLTF(&Camera{Object: cam.Object, Doc: loaded}, fallbackName)
+	if err != nil || !gc.sameProjection(&was) {
+		return gc, nil
+	}
+	gc.Name = src.Name
+	if o := gc.Orthographic; o != nil {
+		if err := encodeFiniteFloat32("camera xmag", src.XMag); err != nil {
+			return exportGLTFCamera{}, err
+		}
+		// glTF forbids a zero xmag, which only a Document made in memory has.
+		if src.XMag != 0 {
+			o.XMag = src.XMag
+		}
+		return gc, nil
+	}
+	if err := encodeFiniteFloat32("camera aspectRatio", src.AspectRatio); err != nil {
+		return exportGLTFCamera{}, err
+	}
+	p := gc.Perspective
+	p.YFOV = src.YFOV
+	p.AspectRatio = max(src.AspectRatio, 0)
+	if src.ZFar <= 0 {
+		p.ZFar = 0
+	}
+	return gc, nil
+}
+
+// sameProjection reports whether c and d have the same type and projection values.
+func (c *exportGLTFCamera) sameProjection(d *exportGLTFCamera) bool {
+	if c.Perspective != nil && d.Perspective != nil {
+		return *c.Perspective == *d.Perspective
+	}
+	return c.Orthographic != nil && d.Orthographic != nil && *c.Orthographic == *d.Orthographic
+}
+
 // sceneCameraToGLTF converts a scene camera object into a glTF camera named after its object, or fallbackName when it has none: an orthographic camera with half its orthoHeight as xmag and ymag, or a perspective camera with its field of view, defaulting a non-positive size or field of view and a far plane not past the near plane.
 func sceneCameraToGLTF(cam *Camera, fallbackName string) (exportGLTFCamera, error) {
 	name := cam.Object

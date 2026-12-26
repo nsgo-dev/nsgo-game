@@ -51,7 +51,7 @@ type ExportOptions struct {
 	Report *ExportReport
 	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with translation, rotation, scale and morph weights channels on the exported nodes, each keyed at its own Times or the clip's and interpolated as its Interpolation says (LINEAR by default), so a clip that moves skin joints plays on the exported skin. A weights channel animates the mesh of its node (for a split skinned node, the root node carrying the mesh); one whose node has no exported morph targets is left out and recorded as "animation_channel". Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. A clip's Pointers are written as KHR_animation_pointer channels, which gltf.Load reads back into gltf.Animation.Pointers; one whose node, material, camera or (with Lights) KHR_lights_punctual light index the GLB does not hold, whose GLBPointerTarget names an object it does not write, or that targets anything else, is left out and recorded as "animation_channel". Animations cannot be combined with Flatten, because their channels hold local transforms.
 	Animations []GLBAnimation
-	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
+	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped. A camera of a loaded model keeps its glTF name, aspect ratio, xmag and infinite far plane until its Doc's projection, field of view, size or clip planes change, from when it is written as a scene camera is, from its Doc and named after its Object.
 	Cameras bool
 	// Lights writes each visible, enabled directional, point and spot scene light (Built.Lights) as a KHR_lights_punctual light on its node, exporting the node and its ancestors, instead of recording it as skipped. Area lights, which the extension cannot describe, stay skipped.
 	Lights bool
@@ -2568,12 +2568,12 @@ func (e *glbExporter) attachCamera(gn *exportGLTFNode, n *scene3d.Node) error {
 	if cam == nil {
 		return nil
 	}
-	gc, err := sceneCameraToGLTF(cam, n.Name)
+	gc, err := cameraToGLTF(cam, n.Name)
 	if err != nil {
 		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
 	}
 	if e.opts.ResourceExtras && writesExtras([]byte(cam.Extras)) {
-		if gc.Extras, err = exportExtras(fmt.Sprintf("camera %q", gc.Name), json.RawMessage(cam.Extras), nil); err != nil {
+		if gc.Extras, err = exportExtras(fmt.Sprintf("camera %q", cmp.Or(gc.Name, cam.Object)), json.RawMessage(cam.Extras), nil); err != nil {
 			return err
 		}
 	}

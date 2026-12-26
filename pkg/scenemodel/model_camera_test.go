@@ -2,6 +2,7 @@ package scenemodel_test
 
 import (
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,97 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
+
+const modelCamerasGLTF = `{
+  "asset": {"version": "2.0"},
+  "scene": 0,
+  "scenes": [{"nodes": [0, 1, 2, 3, 4]}],
+  "nodes": [
+    {"name": "ShotNode", "camera": 0},
+    {"name": "WideNode", "camera": 1},
+    {"name": "PlanNode", "camera": 2},
+    {"name": "DistantNode", "camera": 3},
+    {"name": "UnnamedNode", "camera": 4}
+  ],
+  "cameras": [
+    {"name": "Shot", "type": "perspective", "perspective": {"aspectRatio": 1.7777778, "yfov": 0.7853982, "znear": 0.1}},
+    {"name": "Wide", "type": "perspective", "perspective": {"yfov": 1.1234567, "znear": 0.25, "zfar": 80}},
+    {"name": "Plan", "type": "orthographic", "orthographic": {"xmag": 4.3, "ymag": 2.7, "znear": 0, "zfar": 55.5}},
+    {"name": "Distant", "type": "perspective", "perspective": {"aspectRatio": 0.5, "yfov": 0.3, "znear": 2000}},
+    {"type": "perspective", "perspective": {"aspectRatio": 1.5, "yfov": 0.9, "znear": 0.1, "zfar": 1000}}
+  ]
+}`
+
+// loadModelCameras builds modelCamerasGLTF as the model of object and returns its document and the scene.
+func loadModelCameras(t *testing.T, object sceneformat.ObjectDoc) (*gltf.Document, *scenemodel.Built) {
+	t.Helper()
+	doc, err := gltf.Load([]byte(modelCamerasGLTF), nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	object.Model = "room.glb"
+	built, err := buildModelScene(t, doc, object)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return doc, built
+}
+
+// exportedCameras exports built with opts and its cameras and returns the cameras of the file.
+func exportedCameras(t *testing.T, built *scenemodel.Built, opts scenemodel.ExportOptions) []gltf.Camera {
+	t.Helper()
+	opts.Cameras = true
+	out, err := gltf.Load(exportBytes(t, built, opts), nil)
+	if err != nil {
+		t.Fatalf("Load the export: %v", err)
+	}
+	return out.Cameras
+}
+
+// TestExportGLBKeepsModelCameras checks that a model's cameras come out of load and export as the file had them: name, aspect ratio, field of view, magnifications and clip planes, an infinite far plane included (#5210).
+func TestExportGLBKeepsModelCameras(t *testing.T) {
+	for name, opts := range map[string]scenemodel.ExportOptions{"tree": {}, "flatten": {Flatten: true}} {
+		t.Run(name, func(t *testing.T) {
+			doc, built := loadModelCameras(t, sceneformat.ObjectDoc{ID: "room"})
+			if got := exportedCameras(t, built, opts); !reflect.DeepEqual(got, doc.Cameras) {
+				t.Fatalf("exported cameras\n%+v\nwant\n%+v", got, doc.Cameras)
+			}
+		})
+	}
+}
+
+// TestExportGLBKeepsModelCameraOnObjectNode checks a camera whose glTF node is built on the scene object's own node, which Model.Nodes does not list.
+func TestExportGLBKeepsModelCameraOnObjectNode(t *testing.T) {
+	doc, built := loadModelCameras(t, sceneformat.ObjectDoc{ID: "eye", ModelNode: "PlanNode"})
+	if got := exportedCameras(t, built, scenemodel.ExportOptions{}); !reflect.DeepEqual(got, doc.Cameras[2:3]) {
+		t.Fatalf("exported cameras %+v, want %+v", got, doc.Cameras[2:3])
+	}
+}
+
+// TestExportGLBWritesEditedModelCameras checks that a model camera whose projection changed after loading is written from its Doc like a scene's camera, while a change glTF has no field for and an untouched camera keep the file's values.
+func TestExportGLBWritesEditedModelCameras(t *testing.T) {
+	doc, built := loadModelCameras(t, sceneformat.ObjectDoc{ID: "room"})
+	built.Cameras[0].Doc.Far = sceneformat.Float32(1000)
+	built.Cameras[1].Doc.FOV = sceneformat.Float32(90)
+	built.Cameras[2].Doc.OrthoHeight = sceneformat.Float32(8)
+	built.Cameras[3].Doc.LayerMask = 2
+	got := exportedCameras(t, built, scenemodel.ExportOptions{})
+	if len(got) != len(doc.Cameras) {
+		t.Fatalf("exported %d cameras, want %d", len(got), len(doc.Cameras))
+	}
+	if c := got[0]; c.Name != "room/ShotNode" || c.ZFar != 1000 || c.AspectRatio != 0 {
+		t.Errorf("camera with a far plane set = %+v, want room/ShotNode with zfar 1000 and no aspect ratio", c)
+	}
+	if c := got[1]; c.Name != "room/WideNode" || c.YFOV != math3d.DegToRad(90) || c.ZNear != 0.25 || c.ZFar != 80 {
+		t.Errorf("camera with a field of view set = %+v, want room/WideNode with yfov 90 degrees, znear 0.25 and zfar 80", c)
+	}
+	if c := got[2]; c.Name != "room/PlanNode" || c.XMag != 4 || c.YMag != 4 || c.ZFar != 55.5 {
+		t.Errorf("camera with a height set = %+v, want room/PlanNode with xmag and ymag 4 and zfar 55.5", c)
+	}
+	if !reflect.DeepEqual(got[3:], doc.Cameras[3:]) {
+		t.Errorf("cameras with an unchanged projection = %+v, want %+v", got[3:], doc.Cameras[3:])
+	}
+}
 
 func TestModelCamerasBecomeBuiltCameras(t *testing.T) {
 	far := float32(200)
