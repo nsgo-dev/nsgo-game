@@ -162,7 +162,7 @@ func TestSkinnedDrawableDrawsRigidLOD(t *testing.T) {
 			}
 			moveNode(hips, math3d.Vec3{X: 10})
 			moveNode(d.Node, math3d.Vec3{X: 12})
-			if level, x := heroFrame(t, sr, r, heroFarZ); level != 2 || x < x0+5 {
+			if level, x := heroFrame(t, sr, r, heroFarZ); level != 2 || !(x >= x0+5) {
 				t.Fatalf("after moving the node: level %d, mean x %v from %v, want the card moved right", level, x, x0)
 			}
 		})
@@ -263,7 +263,7 @@ func TestExportGLBRoundTripsRigidLODOfSkinned(t *testing.T) {
 					t.Errorf("level %d loads back with %d triangles, %d vertices and ratio %v, want %d, %d and %v", k, g.Triangles, g.Vertices, g.MinScreenRatio, w.Triangles, w.Vertices, w.MinScreenRatio)
 				}
 			}
-			if p := got.Node.WorldMatrix().TransformPoint(math3d.Vec3{}); p.Sub(at).Len() > 1e-5 {
+			if p := got.Node.WorldMatrix().TransformPoint(math3d.Vec3{}); !(p.Sub(at).Len() <= 1e-5) {
 				t.Errorf("the card loads back at %v, want %v", p, at)
 			}
 		})
