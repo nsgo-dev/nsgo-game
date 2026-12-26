@@ -24,6 +24,7 @@ type Loop struct {
 	Paused             bool                   // stops Update from advancing with display time
 	PauseOnLeave       LeaveMode              // LeaveNone, LeaveBackground, or LeaveInactive
 	PausedAwake        time.Duration          // how long to keep the display awake while paused or OnDemand-idle
+	AllowDisplaySleep  bool                   // never keep the display awake, for a scene nobody has to watch
 	TimeScale          float64                // simulated time multiplier, 1 when <= 0 or non-finite
 	DrawRate           int                    // caps Draw calls per second, uncapped when <= 0
 	MatchDisplayToRate bool                   // asks the display to use Rate when DrawRate is uncapped
@@ -274,6 +275,7 @@ While the loop runs in the foreground and is active (not `Paused`, and not idle 
 
 - **Background, `stop`, or scope disposal**: the display hold is released immediately.
 - **Paused or idle `OnDemand` loops**: once the loop is `Paused` or `OnDemand`-idle (`Idle()` returns `true`, with no pending `Step` updates or `MarkDirty` wake/draw), the hold is released after `PausedAwake`. The default `0` (or any non-positive value) releases the hold immediately so the OS auto-lock timer runs normally on pause, title, waiting-dialogue, and game-over screens.
+- **Scenes nobody has to watch (`AllowDisplaySleep`)**: an animated backdrop or a living scene behind an app sets `AllowDisplaySleep: true`, and the loop never takes the hold. Otherwise an open window keeps the display on for as long as the app runs, and the scene draws all that time. Once the display sleeps, the window goes to the background and the loop stops.
 - **Grace period (`PausedAwake`)**: set `PausedAwake` (for example `30 * time.Second`) to keep the display awake briefly after pausing, going idle, or after the last `Step` / `MarkDirty` before releasing the hold.
 - **Resuming and stepping**: calling `SetPaused(false)` takes the hold again immediately (changing `Paused = false` directly or having `Idle()` return `false` takes it on the next frame). Queuing `Step` updates while paused or calling `MarkDirty` on a paused or idle `OnDemand` loop keeps the hold while those updates or draws run and resets the `PausedAwake` timer.
 - **Cutscenes**: [`cutscene.Player`](cutscene.md) takes its own display hold while a cutscene plays, so pausing the game loop underneath a cutscene does not let the screen sleep.

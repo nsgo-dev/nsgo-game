@@ -24,6 +24,7 @@ type Loop struct {
 	Paused             bool                   // 停止 Update 随显示时间推进
 	PauseOnLeave       LeaveMode              // LeaveNone、LeaveBackground 或 LeaveInactive
 	PausedAwake        time.Duration          // 暂停或 OnDemand 空闲后保持屏幕常亮的宽限期
+	AllowDisplaySleep  bool                   // 从不保持屏幕常亮，用于无需一直观看的场景
 	TimeScale          float64                // 模拟时间倍率，<= 0 或非有限数时取 1
 	DrawRate           int                    // 限制每秒最多调用 Draw 的次数，<= 0 表示不限制
 	MatchDisplayToRate bool                   // DrawRate 未设置时请求显示器使用 Rate
@@ -274,6 +275,7 @@ stop = loop.Run(cx)
 
 - **进入后台、`stop` 或作用域销毁**：立即释放常亮锁。
 - **暂停或空闲的 `OnDemand` 循环**：当循环处于 `Paused` 或 `OnDemand` 空闲状态（`Idle()` 返回 `true`，且没有待执行的 `Step` 更新或 `MarkDirty` 唤醒/重绘请求）时，在经过 `PausedAwake` 后释放常亮锁。默认值 `0`（或任意非正值）会立即释放，使暂停菜单、标题界面、等待点击的对话界面和结算界面下系统自动锁屏正常工作。
+- **无需一直观看的场景（`AllowDisplaySleep`）**：动态背景或应用后方自行活动的场景应设置 `AllowDisplaySleep: true`，循环便不会持有常亮锁。否则只要窗口开着，屏幕就会一直亮着，场景也会一直绘制。屏幕休眠后窗口进入后台，循环随之停止。
 - **宽限期（`PausedAwake`）**：可设置 `PausedAwake`（例如 `30 * time.Second`），在暂停、进入空闲或最后一次 `Step` / `MarkDirty` 之后短暂保持亮屏，超时后再释放。
 - **恢复与单步推进**：调用 `SetPaused(false)` 会立即重新获取常亮锁（直接将 `Paused` 设为 `false` 或让 `Idle()` 返回 `false` 则在下一帧生效）。暂停期间调用 `Step` 推进更新，或在暂停/空闲的 `OnDemand` 循环上调用 `MarkDirty`，都会在对应更新或绘制期间保持亮屏并重置 `PausedAwake` 计时器。
 - **过场动画**：[`cutscene.Player`](cutscene.md) 在播放期间持有自己的显示常亮锁，因此播放过场时暂停底层游戏循环不会导致熄屏。
