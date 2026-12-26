@@ -350,3 +350,16 @@ func foldChannels(dst, src []float32, srcCh, dstCh int) {
 		}
 	}
 }
+
+func clampSample32(v float32) float32 {
+	switch {
+	case v != v:
+		return 0
+	case v > 1:
+		return 1
+	case v < -1:
+		return -1
+	default:
+		return v
+	}
+}

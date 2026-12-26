@@ -361,6 +361,7 @@ resume()
 - **有界内存 `StreamTrack` 与抗混叠重采样**：`NewStreamTrack` 为任意 `AudioStream` 提供可配置的 16–64 KiB 前瞻环形缓冲、在降采样时抑制奈奎斯特混叠的 Blackman-Harris 加窗 sinc 重采样器，以及采样级精确的 `LoopStart`/`LoopEnd` 循环衔接。
 - **采样锁定多轨流式播放**：`NewMultiStemStream` 在同一采样时钟上同步推进多条 `AudioStream`，支持无锁单轨 `SetStemVolume` 平滑调音与原子 `SeekFrame`。配合 `EnableSoftwareOutput` 使用 `Music.PlayStream` / `PlayStreamLooped` / `PlayStems` 或 `InteractiveOptions.OpenStream`，即可在有界内存中流式播放长多层自适应音乐，无需回退到 `audio.Player`。
 - **回退路径**：未启用软件输出时，`audio.Source.Data` 中的内存 Ogg Vorbis、Ogg Opus 与 FLAC 数据会先转码为 16-bit WAV 再交给平台播放器并经过分组总线效果链。播放时多于两个声道会混缩为立体声。`go tool game audio` 与 `game assets` 同样接受 `.ogg` 输入。
+- **去掉解码器**：凡是使用 `Mixer` 的应用都会链接 FLAC 与 Ogg Opus 解码器，在 Brotli 压缩后的 Web 构建中约占 450 KB。不使用这两种格式的应用可以用构建标签 `nsgo_noflac` 和 `nsgo_noopus` 去掉它们，例如在 `nsgo.yaml` 的 `build` 下写 `release_tags: [release, nsgo_noflac, nsgo_noopus]`。此后被去掉的格式的音源会原样交给平台解码器，平台支持时仍能播放；`OpenStream`、`NewFLACStream`、`NewOpusStream` 和各 `Decode` 函数则返回包装了 `ErrUnsupportedFormat` 与 `audio.NotSupported` 的错误。
 
 ## 使用 nsgotest 测试
 

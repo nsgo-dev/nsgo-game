@@ -1,3 +1,5 @@
+//go:build !nsgo_noflac
+
 package sound
 
 import (
@@ -8,6 +10,9 @@ import (
 
 	"github.com/mewkiz/flac"
 )
+
+// flacLinked reports whether this build has the FLAC decoder, which the nsgo_noflac tag leaves out.
+const flacLinked = true
 
 // FLACStream is a pure-Go streaming FLAC decoder implementing AudioStream.
 // It decodes one FLAC audio frame at a time in bounded memory and supports
@@ -239,17 +244,4 @@ func (s *FLACStream) Close() error {
 		return s.closer.Close()
 	}
 	return nil
-}
-
-func clampSample32(v float32) float32 {
-	switch {
-	case v != v:
-		return 0
-	case v > 1:
-		return 1
-	case v < -1:
-		return -1
-	default:
-		return v
-	}
 }

@@ -107,6 +107,9 @@ func makeExtendedWAV(t *testing.T, samples []float64, sampleRate, channels, bits
 
 func makeFLACFixture(t *testing.T, sampleRate, channels, bps, frames int, freqHz float64) ([]byte, []float32) {
 	t.Helper()
+	if _, err := sound.NewFLACStream(bytes.NewReader(nil)); errors.Is(err, audio.NotSupported) {
+		t.Skip("built with nsgo_noflac")
+	}
 	var buf bytes.Buffer
 	const blockSize = 1024
 	info := &meta.StreamInfo{
@@ -176,6 +179,9 @@ func makeFLACFixture(t *testing.T, sampleRate, channels, bps, frames int, freqHz
 
 func makeOggOpusFixture(t *testing.T, channels, frames int, freqHz float64) []byte {
 	t.Helper()
+	if _, err := sound.NewOpusStream(bytes.NewReader(nil)); errors.Is(err, audio.NotSupported) {
+		t.Skip("built with nsgo_noopus")
+	}
 	const sampleRate = 48000
 	const frameSize = 960 // 20 ms
 	enc, err := gopus.NewEncoder(gopus.EncoderConfig{
