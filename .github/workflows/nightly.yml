@@ -156,7 +156,6 @@ jobs:
             pkg/render3d/lightbake 630
             pkg/cutscene 530
             pkg/render3d 480
-            apps/launcher 440
             cmd/game 440
             pkg/editor/editormcp 410
             pkg/pixelfx/moves 400
@@ -174,7 +173,6 @@ jobs:
             pkg/pixelfx/lightning 150
             pkg/pixelfx/water 150
             pkg/tooling/assetcheck 130
-            pkg/launcher 120
             pkg/pixelfx/status 110
             pkg/pixelfx/transitions 110
             pkg/physics 100
@@ -683,7 +681,7 @@ jobs:
           go run ./tools/startupcheck -budget tools/benchmarks/tap2d-startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
   # One Mac for the whole suite and the tools module on macOS, the iOS IPA size budget and Cave Run's Steam depots; ci.yml's Test (macOS) vets iOS and tests the examples on every change.
-  # The root suite has a Mac of its own: on one 3-core runner beside the tools module's tests, the IPA and the Steam depots, it was still testing when the job's 75 minutes ran out, every night. Most of that was compiling: the test binaries, and the editor, launcher and generated projects the tests build with go build, all from a build cache that held only the iOS vet's packages (internal/gamecli passed its 25-minute -timeout and apps/editor's go build took 23 minutes). cache.yml's macOS job now builds these test binaries too.
+  # The root suite has a Mac of its own: on one 3-core runner beside the tools module's tests, the IPA and the Steam depots, it was still testing when the job's 75 minutes ran out, every night. Most of that was compiling: the test binaries, and the editor and generated projects the tests build with go build, all from a build cache that held only the iOS vet's packages (internal/gamecli passed its 25-minute -timeout and apps/editor's go build took 23 minutes). cache.yml's macOS job now builds these test binaries too.
   macos:
     name: macOS suite
     runs-on: macos-15
@@ -698,9 +696,9 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: macos
-      # The editor, launcher and game commands' tests each run go build . on the 3-core runner, three at once beside every other test binary, so they are built here first, one after another; with the cache cache.yml has just built from main this costs about nothing, and without it their tests stay inside their 25-minute -timeout.
+      # The editor and game commands' tests each run go build . on the 3-core runner, three at once beside every other test binary, so they are built here first, one after another; with the cache cache.yml has just built from main this costs about nothing, and without it their tests stay inside their 25-minute -timeout.
       - name: Build the main packages the tests build
-        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./apps/launcher ./cmd/game ./cmd/nsgo-game
+        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./cmd/game ./cmd/nsgo-game
       # Never pass -short: TestGeneratedProjectCIWorkflowRuns runs the generated project's CI on each OS. Skip TestBackendVisualParity here because the next step runs it strictly with NSGO_REQUIRE_HARDWARE_GPU=1 and NSGO_PARITY_DIFF_DIR.
       - name: Test the root module
         env:

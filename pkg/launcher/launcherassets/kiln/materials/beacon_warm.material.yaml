@@ -1,7 +1,0 @@
-type: material
-version: 1
-name: Warm Beacon Core
-baseColor: '#fff0c2'
-metallic: 0.05
-roughness: 0.18
-emissive: '#ffd366'

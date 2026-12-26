@@ -42,7 +42,7 @@
 - **Saf Go, altı hedef**: `cgo` olmadan tek kod tabanını macOS, iOS, Windows, Linux, Android ve Web için derleyin ([Platformlar](../../docs/public/en/platforms.md)).
 - **Ortak 2D & 3D temel**: Aynı sabit adımlı döngü, giriş, ses mikseri, varlıklar ve sahneler üzerinde 2D ile 3D'yi birleştirin.
 - **Oyun ötesi 3D**: glTF, PBR ve CSG sahnelerini zaman çizelgelerinde oynatın; GPU veya headless olarak işleyin ([scenemodel](../../docs/public/en/scenemodel.md), [render3d](../../docs/public/en/render3d.md), [cutscene](../../docs/public/en/cutscene.md)).
-- **Görsel editör & başlatıcı**: Canlı 2D/3D düzenleme için `go tool game editor` veya masaüstü uygulamasını kullanın ([Editor](../../docs/public/en/editor.md), [Launcher](../../docs/public/en/launcher.md)).
+- **Görsel editör**: Canlı 2D/3D düzenleme için `go tool game editor` veya masaüstü uygulamasını kullanın ([Editor](../../docs/public/en/editor.md)).
 - **Her şey düz metin YAML**: Sahneler, prefablar, materyaller, animasyonlar, tablolar ve ayarlar şema doğrulamalı YAML ([Biçimler](../../docs/public/en/formats.md)).
 - **Yapay zeka ajanları için hazır**: `llms.txt`, JSON Schema, [`mcp`](../../docs/public/en/mcp.md) ile canlı inceleme, [`statedump`](../../docs/public/en/statedump.md) farkları ve [Agent Skill](../../docs/public/en/agent-skill.md).
 
@@ -90,7 +90,7 @@ Yalnızca gereken paketleri `github.com/nsgo-dev/nsgo-game/pkg/<name>` altından
 | **Oynanış** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI & L10n** | `gameui`, `l10n`, `a11y` |
 | **Çevrimiçi** | `online/netplay`, `online/voice`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/httpfetch`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **Editör & Araçlar** | `editor`, `launcher` ([Launcher](../../docs/public/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **Editör & Araçlar** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## Şablonlar ve örnekler
 
