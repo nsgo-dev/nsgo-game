@@ -206,7 +206,7 @@ func (f DDSFormat) LevelByteSize(w, h int) uint64 {
 	return blocksW * blocksH * uint64(bpb)
 }
 
-// GPUFormat returns the native NSGo [gpu.TextureFormat] matching f, or ([gpu.FormatUndefined], false) when f requires CPU decoding before GPU upload (such as BC2, BC4, BC5, and BC6H, which NSGo has no GPU format for).
+// GPUFormat returns the native NSGo [gpu.TextureFormat] matching f, or ([gpu.FormatUndefined], false) when f requires CPU decoding before GPU upload (such as BC2, BC4, BC5, and BC6H).
 func (f DDSFormat) GPUFormat() (gpu.TextureFormat, bool) {
 	switch f {
 	case DDSFormatRGBA8:
@@ -1147,7 +1147,7 @@ func planDDSUpload(dev *gpu.Device, srcFormat DDSFormat, premultiplied bool, wid
 		}
 		return ddsUploadPlan{gpuFmt: gpu.FormatRGBA8Unorm, mode: ddsUploadDecodeRGBA8, effective: eff}, nil
 	case DDSFormatBC6HUF16, DDSFormatBC6HSF16:
-		// NSGo has no BC6H GPU format (https://github.com/nsgo-dev/nsgo/issues/5636), so BC6H always decodes on the CPU, keeping its half floats where the device has RGBA16Float.
+		// BC6H always decodes on the CPU, although NSGo has a GPU format for it since https://github.com/nsgo-dev/nsgo/issues/5636, keeping its half floats where the device has RGBA16Float.
 		if dev.SupportsFormat(gpu.FormatRGBA16Float) {
 			return ddsUploadPlan{gpuFmt: gpu.FormatRGBA16Float, mode: ddsUploadDecodeRGBA16F, effective: eff}, nil
 		}
