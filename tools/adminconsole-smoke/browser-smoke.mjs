@@ -76,6 +76,8 @@ let browser = null
 let browserPid = null
 let primaryError = null
 const cleanupErrors = []
+// What the page logged and threw, printed when the test fails: an app that exits before it draws leaves the page blank and says why only here.
+const pageLog = []
 
 try {
   helper = spawn("go", ["run", "./tools/adminconsole-smoke"], {
@@ -148,9 +150,13 @@ try {
     window.addEventListener("securitypolicyviolation", record, true)
   })
 
-  page.on("pageerror", (error) => pageErrors.push(error.message))
+  page.on("pageerror", (error) => {
+    pageErrors.push(error.message)
+    pageLog.push(`page error: ${error.message}`)
+  })
   page.on("console", (msg) => {
     const text = msg.text()
+    pageLog.push(`console ${msg.type()}: ${text}`)
     if (msg.type() === "error" && /content security policy|refused to/i.test(text)) {
       consoleCspErrors.push(text)
     }
@@ -327,6 +333,9 @@ try {
 }
 
 if (primaryError) {
+  for (const line of pageLog) {
+    console.error(line)
+  }
   for (const err of cleanupErrors) {
     console.error(err.message)
   }
