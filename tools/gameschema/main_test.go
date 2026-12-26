@@ -97,6 +97,25 @@ func TestPublishedSchemasMatchGoTypes(t *testing.T) {
 	}
 }
 
+// TestKeptSchemasStayPublished checks that every schema gameschema no longer generates is still published under the address its $id names, since files already refer to it.
+func TestKeptSchemasStayPublished(t *testing.T) {
+	for _, name := range keptSchemas {
+		data, err := os.ReadFile(filepath.Join(published, name))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		var doc struct {
+			ID string `json:"$id"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if want := "https://nsgo.games/schemas/" + name; doc.ID != want {
+			t.Errorf("%s: $id is %q, want %q", name, doc.ID, want)
+		}
+	}
+}
+
 func TestWriteAndCheck(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "schemas")
 	docs := filepath.Join(t.TempDir(), "docs.json")
