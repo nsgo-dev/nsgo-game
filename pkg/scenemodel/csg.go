@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"maps"
 	"math"
 	"slices"
@@ -28,16 +29,29 @@ const maxCSGCacheEntries = 128
 
 // csgError is an error found while evaluating a CSG subtree, at the field rel leads to from the subtree's root object, such as ["children", "0", "csg"]. Build and BakeCSG turn it into a *sceneformat.FieldError at the field's document path with locateCSGError.
 type csgError struct {
-	rel []string
-	err error
+	rel        []string
+	skipLevels int
+	err        error
 }
 
 func (e *csgError) Error() string { return e.err.Error() }
 func (e *csgError) Unwrap() error { return e.err }
 
-// csgAt returns rel followed by steps, in a slice of its own.
-func csgAt(rel []string, steps ...string) []string {
-	return append(slices.Clone(rel), steps...)
+// prependCSGErrorChild prepends ["children", strconv.Itoa(childIdx)] to a *csgError while unwinding a CSG subtree, skipping levels above an inherited field's declaration.
+func prependCSGErrorChild(err error, childIdx int) error {
+	var ce *csgError
+	if !errors.As(err, &ce) {
+		return err
+	}
+	if ce.skipLevels > 0 {
+		ce.skipLevels--
+		return err
+	}
+	rel := make([]string, 0, len(ce.rel)+2)
+	rel = append(rel, "children", strconv.Itoa(childIdx))
+	rel = append(rel, ce.rel...)
+	ce.rel = rel
+	return err
 }
 
 // locateCSGError returns err with a *csgError in it replaced by a *sceneformat.FieldError at the CSG root object's document path root followed by the error's relative path, so a tool can point at the field. A nil root (the object is not in the document) drops the path and keeps the message.
@@ -49,21 +63,80 @@ func locateCSGError(err error, root []string) error {
 	if root == nil {
 		return ce.err
 	}
-	return &sceneformat.FieldError{Path: append(slices.Clone(root), ce.rel...), Err: ce.err}
+	path := make([]string, 0, len(root)+len(ce.rel))
+	path = append(path, root...)
+	path = append(path, ce.rel...)
+	return &sceneformat.FieldError{Path: path, Err: ce.err}
 }
 
 // objectDocPath returns the document path of target among objs, the sequence at base (such as ["layers", "0", "objects"]), or nil when target is not one of objs or their descendants.
 func objectDocPath(base []string, objs []sceneformat.ObjectDoc, target *sceneformat.ObjectDoc) []string {
+	var stackBuf [16]int
+	indices, ok := findObjectIndices(objs, target, stackBuf[:0])
+	if !ok {
+		return nil
+	}
+	return appendObjectIndices(base, indices)
+}
+
+func findObjectIndices(objs []sceneformat.ObjectDoc, target *sceneformat.ObjectDoc, stack []int) ([]int, bool) {
 	for i := range objs {
-		p := csgAt(base, strconv.Itoa(i))
+		next := append(stack, i)
 		if &objs[i] == target {
-			return p
+			return next, true
 		}
-		if found := objectDocPath(csgAt(p, "children"), objs[i].Children, target); found != nil {
-			return found
+		if len(objs[i].Children) > 0 {
+			if found, ok := findObjectIndices(objs[i].Children, target, next); ok {
+				return found, true
+			}
 		}
 	}
-	return nil
+	return nil, false
+}
+
+func appendObjectIndices(base []string, indices []int) []string {
+	if len(indices) == 0 {
+		return slices.Clone(base)
+	}
+	out := make([]string, 0, len(base)+2*len(indices)-1)
+	out = append(out, base...)
+	for i, idx := range indices {
+		if i > 0 {
+			out = append(out, "children")
+		}
+		out = append(out, strconv.Itoa(idx))
+	}
+	return out
+}
+
+func layerObjectDocPath(layerIdx int, indices []int) []string {
+	extra := 0
+	if len(indices) > 0 {
+		extra = 2*len(indices) - 1
+	}
+	out := make([]string, 0, 3+extra)
+	out = append(out, "layers", strconv.Itoa(layerIdx), "objects")
+	for i, idx := range indices {
+		if i > 0 {
+			out = append(out, "children")
+		}
+		out = append(out, strconv.Itoa(idx))
+	}
+	return out
+}
+
+func walkObjectIndices(objs []sceneformat.ObjectDoc, parent *sceneformat.ObjectDoc, indices []int, fn func(o, parent *sceneformat.ObjectDoc, indices []int) bool) bool {
+	for i := range objs {
+		o := &objs[i]
+		next := append(indices, i)
+		if !fn(o, parent, next) {
+			return false
+		}
+		if len(o.Children) > 0 && !walkObjectIndices(o.Children, o, next, fn) {
+			return false
+		}
+	}
+	return true
 }
 
 type csgCacheEntry struct {
@@ -276,26 +349,35 @@ func (b *builder) csgObject(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 // csgMaterialPath finds the document-relative field whose material value
 // supplies path to a CSG shape. Material values inherit from ancestors.
 func csgMaterialPath(root *sceneformat.ObjectDoc, path string) []string {
-	var walk func(*sceneformat.ObjectDoc, string, []string) []string
-	walk = func(o *sceneformat.ObjectDoc, inherited string, rel []string) []string {
-		current := o.Material
-		if current == "" {
-			current = inherited
-		}
-		if current == path && o.Material != "" {
-			return append(slices.Clone(rel), "material")
-		}
-		for i := range o.Children {
-			if o.Children[i].CSG == nil {
-				continue
-			}
-			if found := walk(&o.Children[i], current, csgAt(rel, "children", strconv.Itoa(i))); found != nil {
-				return found
-			}
-		}
+	var stackBuf [16]int
+	indices, ok := findCSGMaterialIndices(root, "", path, stackBuf[:0])
+	if !ok {
 		return nil
 	}
-	return walk(root, "", nil)
+	out := make([]string, 0, 2*len(indices)+1)
+	for _, idx := range indices {
+		out = append(out, "children", strconv.Itoa(idx))
+	}
+	return append(out, "material")
+}
+
+func findCSGMaterialIndices(o *sceneformat.ObjectDoc, inherited, target string, stack []int) ([]int, bool) {
+	current := o.Material
+	if current == "" {
+		current = inherited
+	}
+	if current == target && o.Material != "" {
+		return stack, true
+	}
+	for i := range o.Children {
+		if o.Children[i].CSG == nil {
+			continue
+		}
+		if found, ok := findCSGMaterialIndices(&o.Children[i], current, target, append(stack, i)); ok {
+			return found, true
+		}
+	}
+	return nil, false
 }
 
 // csgEvalPrep holds pre-resolved external dependencies (curves, meshes and fonts) and
@@ -316,34 +398,128 @@ type csgMesh struct {
 }
 
 func (p *csgEvalPrep) materialID(path string) int {
-	if id, ok := p.matIDs[path]; ok {
+	if p.matIDs != nil {
+		if id, ok := p.matIDs[path]; ok {
+			return id
+		}
+		id := len(p.materials)
+		p.matIDs[path] = id
+		p.materials = append(p.materials, path)
+		return id
+	}
+	if id := slices.Index(p.materials, path); id >= 0 {
 		return id
 	}
 	id := len(p.materials)
-	p.matIDs[path] = id
 	p.materials = append(p.materials, path)
+	if len(p.materials) >= 8 {
+		p.matIDs = make(map[string]int, len(p.materials))
+		for i, m := range p.materials {
+			p.matIDs[m] = i
+		}
+	}
 	return id
 }
 
-func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]byte, csgCacheEntry, error) {
-	prep := &csgEvalPrep{
-		matIDs: make(map[string]int),
-		curves: make(map[*sceneformat.ObjectDoc]csgPath),
-		meshes: make(map[*sceneformat.ObjectDoc]csgMesh),
-		fonts:  make(map[*sceneformat.ObjectDoc]*sfnt.Font),
+// csgHasher buffers writes to a SHA-256 hash so hashing primitives and strings
+// does not allocate per field.
+type csgHasher struct {
+	h   hash.Hash
+	buf [256]byte
+	n   int
+}
+
+func (c *csgHasher) reset() {
+	if c.h == nil {
+		c.h = sha256.New()
+	} else {
+		c.h.Reset()
 	}
-	h := sha256.New()
-	if err := b.hashCSGSubtree(h, o, nil, n, "", nil, prep); err != nil {
+	c.n = 0
+}
+
+func (c *csgHasher) flush() {
+	if c.n > 0 {
+		_, _ = c.h.Write(c.buf[:c.n])
+		c.n = 0
+	}
+}
+
+func (c *csgHasher) writeUint32(v uint32) {
+	if c.n+4 > len(c.buf) {
+		c.flush()
+	}
+	binary.LittleEndian.PutUint32(c.buf[c.n:], v)
+	c.n += 4
+}
+
+func (c *csgHasher) writeFloat32(f float32) {
+	if f == 0 {
+		f = 0 // normalize -0
+	}
+	c.writeUint32(math.Float32bits(f))
+}
+
+func (c *csgHasher) writeBool(v bool) {
+	if c.n >= len(c.buf) {
+		c.flush()
+	}
+	if v {
+		c.buf[c.n] = 1
+	} else {
+		c.buf[c.n] = 0
+	}
+	c.n++
+}
+
+func (c *csgHasher) writeString(s string) {
+	c.writeUint32(uint32(len(s)))
+	for len(s) > 0 {
+		if c.n == len(c.buf) {
+			c.flush()
+		}
+		copied := copy(c.buf[c.n:], s)
+		c.n += copied
+		s = s[copied:]
+	}
+}
+
+func (c *csgHasher) writeBytes(p []byte) {
+	if len(p) >= len(c.buf) {
+		c.flush()
+		_, _ = c.h.Write(p)
+		return
+	}
+	if c.n+len(p) > len(c.buf) {
+		c.flush()
+	}
+	c.n += copy(c.buf[c.n:], p)
+}
+
+func (c *csgHasher) sum() [32]byte {
+	c.flush()
+	var key [32]byte
+	c.h.Sum(key[:0])
+	return key
+}
+
+func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]byte, csgCacheEntry, error) {
+	var matBuf [4]string
+	prep := csgEvalPrep{
+		materials: matBuf[:0],
+	}
+	b.csgHash.reset()
+	h := &b.csgHash
+	if err := b.hashCSGSubtree(h, o, true, n, "", 0, &prep); err != nil {
 		return [32]byte{}, csgCacheEntry{}, err
 	}
 	levels := subdivideLevels(o)
 	if levels > 0 {
 		// Appended after the whole subtree, so a scene without subdivide keeps the key it had.
-		writeStringHash(h, "subdivide")
-		writeUint32Hash(h, uint32(levels))
+		h.writeString("subdivide")
+		h.writeUint32(uint32(levels))
 	}
-	var key [32]byte
-	copy(key[:], h.Sum(nil))
+	key := h.sum()
 
 	csgCache.mu.RLock()
 	cached, ok := csgCache.entries[key]
@@ -353,7 +529,7 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 		return key, cached, nil
 	}
 
-	solid, err := b.evalCSGNode(o, nil, "", prep)
+	solid, err := b.evalCSGNode(o, "", &prep)
 	if err != nil {
 		return [32]byte{}, csgCacheEntry{}, err
 	}
@@ -365,7 +541,7 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 	entry := csgCacheEntry{
 		result:    res,
 		collider:  res.Mesh,
-		materials: prep.materials,
+		materials: slices.Clone(prep.materials),
 	}
 	if levels > 0 && len(res.Mesh.Indices) > 0 {
 		sub, err := res.Mesh.Subdivide(levels)
@@ -394,118 +570,88 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 	return key, entry, nil
 }
 
-func writeStringHash(h interface{ Write([]byte) (int, error) }, s string) {
-	var lenBuf [4]byte
-	binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(s)))
-	_, _ = h.Write(lenBuf[:])
-	_, _ = h.Write([]byte(s))
-}
-
-func writeFloat32Hash(h interface{ Write([]byte) (int, error) }, f float32) {
-	if f == 0 {
-		f = 0 // normalize -0
-	}
-	var buf [4]byte
-	binary.LittleEndian.PutUint32(buf[:], math.Float32bits(f))
-	_, _ = h.Write(buf[:])
-}
-
-func writeUint32Hash(h interface{ Write([]byte) (int, error) }, v uint32) {
-	var buf [4]byte
-	binary.LittleEndian.PutUint32(buf[:], v)
-	_, _ = h.Write(buf[:])
-}
-
-func writeBoolHash(h interface{ Write([]byte) (int, error) }, v bool) {
-	if v {
-		_, _ = h.Write([]byte{1})
-	} else {
-		_, _ = h.Write([]byte{0})
-	}
-}
-
-// hashCSGSubtree hashes the CSG subtree at o, which rel leads to from the root CSG object, and resolves its Path3D curves and mesh files into prep.
-func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *sceneformat.ObjectDoc, rel []string, n *scene3d.Node, inheritedMat string, inheritedMatRel []string, prep *csgEvalPrep) error {
+// hashCSGSubtree hashes the CSG subtree at o and resolves its Path3D curves and mesh files into prep.
+func (b *builder) hashCSGSubtree(h *csgHasher, o *sceneformat.ObjectDoc, isRoot bool, n *scene3d.Node, inheritedMat string, inheritedMatUp int, prep *csgEvalPrep) error {
 	if o.CSG == nil {
 		return nil
 	}
 	c := o.CSG
 	matPath := o.Material
-	matRel := csgAt(rel, "material")
+	matUp := 0
 	if matPath == "" {
 		matPath = inheritedMat
-		matRel = inheritedMatRel
+		matUp = inheritedMatUp
 	}
 	if c.Shape != "" {
 		if matPath != "" {
 			if _, _, _, err := b.fileMaterial(matPath); err != nil {
-				return &csgError{rel: matRel, err: err}
+				return &csgError{rel: []string{"material"}, skipLevels: matUp, err: err}
 			}
 		}
 		prep.materialID(matPath)
 	}
-	writeStringHash(h, matPath)
-	writeStringHash(h, c.Op)
-	writeStringHash(h, c.Shape)
+	h.writeString(matPath)
+	h.writeString(c.Op)
+	h.writeString(c.Shape)
 	for _, v := range c.Size {
-		writeFloat32Hash(h, v)
+		h.writeFloat32(v)
 	}
-	writeFloat32Hash(h, c.Radius)
-	writeFloat32Hash(h, c.TubeRadius)
-	writeFloat32Hash(h, c.TopRadius)
-	writeFloat32Hash(h, c.Height)
-	writeUint32Hash(h, uint32(c.Segments))
-	writeUint32Hash(h, uint32(c.Rings))
-	writeUint32Hash(h, uint32(len(c.Points)))
+	h.writeFloat32(c.Radius)
+	h.writeFloat32(c.TubeRadius)
+	h.writeFloat32(c.TopRadius)
+	h.writeFloat32(c.Height)
+	h.writeUint32(uint32(c.Segments))
+	h.writeUint32(uint32(c.Rings))
+	h.writeUint32(uint32(len(c.Points)))
 	for _, pt := range c.Points {
-		writeFloat32Hash(h, pt[0])
-		writeFloat32Hash(h, pt[1])
+		h.writeFloat32(pt[0])
+		h.writeFloat32(pt[1])
 	}
-	writeStringHash(h, c.Mode)
-	writeFloat32Hash(h, c.Depth)
-	writeFloat32Hash(h, c.SpinDegrees)
-	writeUint32Hash(h, uint32(c.SpinSides))
-	writeStringHash(h, c.Path)
-	writeFloat32Hash(h, c.Interval)
-	writeStringHash(h, c.Rotation)
-	writeBoolHash(h, c.Joined)
-	writeStringHash(h, c.Mesh)
+	h.writeString(c.Mode)
+	h.writeFloat32(c.Depth)
+	h.writeFloat32(c.SpinDegrees)
+	h.writeUint32(uint32(c.SpinSides))
+	h.writeString(c.Path)
+	h.writeFloat32(c.Interval)
+	h.writeString(c.Rotation)
+	h.writeBool(c.Joined)
+	h.writeString(c.Mesh)
 	// Bevel and BevelSegments are hashed only when set so that the hash of every box without them stays the same.
 	if c.Bevel != 0 || c.BevelSegments != 0 {
-		writeStringHash(h, "bevel")
-		writeFloat32Hash(h, c.Bevel)
-		writeUint32Hash(h, uint32(c.BevelSegments))
+		h.writeString("bevel")
+		h.writeFloat32(c.Bevel)
+		h.writeUint32(uint32(c.BevelSegments))
 	}
 	// Holes are hashed only when set so that the hash of every polygon without them stays the same.
 	if len(c.Holes) > 0 {
-		writeStringHash(h, "holes")
-		writeUint32Hash(h, uint32(len(c.Holes)))
+		h.writeString("holes")
+		h.writeUint32(uint32(len(c.Holes)))
 		for _, hole := range c.Holes {
-			writeUint32Hash(h, uint32(len(hole)))
+			h.writeUint32(uint32(len(hole)))
 			for _, pt := range hole {
-				writeFloat32Hash(h, pt[0])
-				writeFloat32Hash(h, pt[1])
+				h.writeFloat32(pt[0])
+				h.writeFloat32(pt[1])
 			}
 		}
 	}
-	writeBoolHash(h, c.Shell != nil)
+	h.writeBool(c.Shell != nil)
 	if c.Shell != nil {
-		writeFloat32Hash(h, c.Shell.Thickness)
-		writeBoolHash(h, slices.Contains(c.Shell.Open, "top"))
-		writeBoolHash(h, slices.Contains(c.Shell.Open, "bottom"))
+		h.writeFloat32(c.Shell.Thickness)
+		h.writeBool(slices.Contains(c.Shell.Open, "top"))
+		h.writeBool(slices.Contains(c.Shell.Open, "bottom"))
 	}
-	writeStringHash(h, c.Text)
-	writeStringHash(h, c.Font)
-	writeFloat32Hash(h, c.FontSize)
-	writeStringHash(h, c.Align)
-	writeFloat32Hash(h, c.LineSpacing)
+	h.writeString(c.Text)
+	h.writeString(c.Font)
+	h.writeFloat32(c.FontSize)
+	h.writeString(c.Align)
+	h.writeFloat32(c.LineSpacing)
 	// Hash root shading settings only when non-auto so scenes that omit shading keep identical cache keys.
-	if len(rel) == 0 {
+	if isRoot {
 		if shading := c.EffectiveShading(); shading != "auto" {
-			writeStringHash(h, "shading")
-			writeStringHash(h, shading)
+			h.writeString("shading")
+			h.writeString(shading)
 			if shading == "smooth" {
-				writeFloat32Hash(h, c.EffectiveSmoothAngle())
+				h.writeFloat32(c.EffectiveSmoothAngle())
 			}
 		}
 	}
@@ -514,16 +660,19 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 	if (c.Shape == "polygon" && c.Mode == "path") || c.Shape == "tube" {
 		path, err := b.resolveCSGPath(o, n, c.Path)
 		if err != nil {
-			return &csgError{rel: csgAt(rel, "csg", "path"), err: err}
+			return &csgError{rel: []string{"csg", "path"}, err: err}
+		}
+		if prep.curves == nil {
+			prep.curves = make(map[*sceneformat.ObjectDoc]csgPath)
 		}
 		prep.curves[o] = path
-		writeBoolHash(h, path.curve.Closed())
-		writeUint32Hash(h, uint32(len(path.ctrlPts)))
+		h.writeBool(path.curve.Closed())
+		h.writeUint32(uint32(len(path.ctrlPts)))
 		for _, cp := range path.ctrlPts {
-			for _, v := range []math3d.Vec3{cp.p0, cp.p1, cp.p2, cp.p3} {
-				writeFloat32Hash(h, v.X)
-				writeFloat32Hash(h, v.Y)
-				writeFloat32Hash(h, v.Z)
+			for _, v := range [4]math3d.Vec3{cp.p0, cp.p1, cp.p2, cp.p3} {
+				h.writeFloat32(v.X)
+				h.writeFloat32(v.Y)
+				h.writeFloat32(v.Z)
 			}
 		}
 	}
@@ -532,60 +681,59 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 	if c.Shape == "mesh" {
 		cm, err := b.loadCSGMesh(c.Mesh)
 		if err != nil {
-			return &csgError{rel: csgAt(rel, "csg", "mesh"), err: err}
+			return &csgError{rel: []string{"csg", "mesh"}, err: err}
+		}
+		if prep.meshes == nil {
+			prep.meshes = make(map[*sceneformat.ObjectDoc]csgMesh)
 		}
 		prep.meshes[o] = cm
 		m := cm.mesh
-		writeUint32Hash(h, uint32(len(m.Positions)))
+		h.writeUint32(uint32(len(m.Positions)))
 		for _, p := range m.Positions {
-			writeFloat32Hash(h, p.X)
-			writeFloat32Hash(h, p.Y)
-			writeFloat32Hash(h, p.Z)
+			h.writeFloat32(p.X)
+			h.writeFloat32(p.Y)
+			h.writeFloat32(p.Z)
 		}
-		writeUint32Hash(h, uint32(len(m.Indices)))
+		h.writeUint32(uint32(len(m.Indices)))
 		for _, idx := range m.Indices {
-			writeUint32Hash(h, idx)
+			h.writeUint32(idx)
 		}
 		// COLOR_0 travels through the booleans, so repainting the file must rebuild; a mesh without colors writes nothing here and keeps the key it had before colors were hashed.
 		if len(m.LinearColors) > 0 {
-			writeStringHash(h, "colors")
-			writeUint32Hash(h, uint32(len(m.LinearColors)))
+			h.writeString("colors")
+			h.writeUint32(uint32(len(m.LinearColors)))
 			for _, c := range m.LinearColors {
-				writeFloat32Hash(h, c.X)
-				writeFloat32Hash(h, c.Y)
-				writeFloat32Hash(h, c.Z)
-				writeFloat32Hash(h, c.W)
+				h.writeFloat32(c.X)
+				h.writeFloat32(c.Y)
+				h.writeFloat32(c.Z)
+				h.writeFloat32(c.W)
 			}
 		}
 		// NORMAL and TEXCOORD_0 travel through the booleans too, so editing them must rebuild. loadCSGMesh fills a missing NORMAL with zeros, which csg.FromMesh replaces with the face normal as it would a missing one, so all-zero normals write nothing and a mesh without normals keeps the key it had before they were hashed.
 		if slices.ContainsFunc(m.Normals, func(n math3d.Vec3) bool { return n != math3d.Vec3{} }) {
-			writeStringHash(h, "normals")
-			writeUint32Hash(h, uint32(len(m.Normals)))
+			h.writeString("normals")
+			h.writeUint32(uint32(len(m.Normals)))
 			for _, n := range m.Normals {
-				writeFloat32Hash(h, n.X)
-				writeFloat32Hash(h, n.Y)
-				writeFloat32Hash(h, n.Z)
+				h.writeFloat32(n.X)
+				h.writeFloat32(n.Y)
+				h.writeFloat32(n.Z)
 			}
 		}
 		// loadCSGMesh keeps UVs only when the file has TEXCOORD_0 and otherwise leaves them empty for csg.FromMesh to box-project, so a mesh without UVs writes nothing and keeps its key, while all-zero UVs, which no longer give the same result, write theirs.
 		if len(m.UVs) > 0 {
-			writeStringHash(h, "uvs")
-			writeUint32Hash(h, uint32(len(m.UVs)))
+			h.writeString("uvs")
+			h.writeUint32(uint32(len(m.UVs)))
 			for _, uv := range m.UVs {
-				writeFloat32Hash(h, uv.X)
-				writeFloat32Hash(h, uv.Y)
+				h.writeFloat32(uv.X)
+				h.writeFloat32(uv.Y)
 			}
 		}
 		// A file with TEXCOORD_0 on only some primitives box-projects the vertices of the others, whose UVs are zero placeholders, so which vertices have UVs decides the result; a file with UVs on all primitives or none writes nothing here and keeps its key.
 		if cm.hasUV != nil {
-			writeStringHash(h, "uvmask")
-			writeUint32Hash(h, uint32(len(cm.hasUV)))
+			h.writeString("uvmask")
+			h.writeUint32(uint32(len(cm.hasUV)))
 			for _, has := range cm.hasUV {
-				if has {
-					_, _ = h.Write([]byte{1})
-				} else {
-					_, _ = h.Write([]byte{0})
-				}
+				h.writeBool(has)
 			}
 		}
 	}
@@ -594,11 +742,14 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 	if c.Shape == "text" {
 		f, data, err := b.loadCSGFont(c.Font)
 		if err != nil {
-			return &csgError{rel: csgAt(rel, "csg", "font"), err: err}
+			return &csgError{rel: []string{"csg", "font"}, err: err}
+		}
+		if prep.fonts == nil {
+			prep.fonts = make(map[*sceneformat.ObjectDoc]*sfnt.Font)
 		}
 		prep.fonts[o] = f
-		writeUint32Hash(h, uint32(len(data)))
-		_, _ = h.Write(data)
+		h.writeUint32(uint32(len(data)))
+		h.writeBytes(data)
 	}
 
 	// Hash CSG children together with their relative local transforms.
@@ -608,25 +759,25 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 			csgChildCount++
 		}
 	}
-	writeUint32Hash(h, uint32(csgChildCount))
+	h.writeUint32(uint32(csgChildCount))
 	for i := range o.Children {
 		ch := &o.Children[i]
 		if ch.CSG == nil {
 			continue
 		}
 		tr := sceneformat.ObjectLocalTransform3D(ch)
-		for _, v := range []float32{tr.Pos.X, tr.Pos.Y, tr.Pos.Z, tr.Rot.X, tr.Rot.Y, tr.Rot.Z, tr.Rot.W, tr.Scale.X, tr.Scale.Y, tr.Scale.Z} {
-			writeFloat32Hash(h, v)
+		for _, v := range [10]float32{tr.Pos.X, tr.Pos.Y, tr.Pos.Z, tr.Rot.X, tr.Rot.Y, tr.Rot.Z, tr.Rot.W, tr.Scale.X, tr.Scale.Y, tr.Scale.Z} {
+			h.writeFloat32(v)
 		}
-		if err := b.hashCSGSubtree(h, ch, csgAt(rel, "children", strconv.Itoa(i)), b.built.Objects[ch.ID], matPath, matRel, prep); err != nil {
-			return err
+		if err := b.hashCSGSubtree(h, ch, false, b.built.Objects[ch.ID], matPath, matUp+1, prep); err != nil {
+			return prependCSGErrorChild(err, i)
 		}
 	}
 	return nil
 }
 
-// evalCSGNode evaluates the CSG subtree at o, which rel leads to from the root CSG object.
-func (b *builder) evalCSGNode(o *sceneformat.ObjectDoc, rel []string, inheritedMat string, prep *csgEvalPrep) (*csg.Solid, error) {
+// evalCSGNode evaluates the CSG subtree at o.
+func (b *builder) evalCSGNode(o *sceneformat.ObjectDoc, inheritedMat string, prep *csgEvalPrep) (*csg.Solid, error) {
 	c := o.CSG
 	matPath := o.Material
 	if matPath == "" {
@@ -635,15 +786,15 @@ func (b *builder) evalCSGNode(o *sceneformat.ObjectDoc, rel []string, inheritedM
 	if c.Shape != "" {
 		solid, err := b.evalCSGShape(o, prep)
 		if err != nil {
-			return nil, &csgError{rel: csgAt(rel, "csg"), err: fmt.Errorf("csg shape %q: %w", o.ID, err)}
+			return nil, &csgError{rel: []string{"csg"}, err: fmt.Errorf("csg shape %q: %w", o.ID, err)}
 		}
 		solid = solid.WithMaterial(prep.materialID(matPath))
 		if sh := c.Shell; sh != nil {
 			solid, err = solid.ConvexShell(float64(sh.Thickness), slices.Contains(sh.Open, "top"), slices.Contains(sh.Open, "bottom"))
 			if err != nil {
-				field := csgAt(rel, "csg", "shell")
+				field := []string{"csg", "shell"}
 				if errors.Is(err, csg.ErrShellTooThick) {
-					field = csgAt(field, "thickness")
+					field = []string{"csg", "shell", "thickness"}
 				}
 				return nil, &csgError{rel: field, err: fmt.Errorf("csg shell %q: %w", o.ID, err)}
 			}
@@ -656,10 +807,9 @@ func (b *builder) evalCSGNode(o *sceneformat.ObjectDoc, rel []string, inheritedM
 		if ch.CSG == nil {
 			continue
 		}
-		chRel := csgAt(rel, "children", strconv.Itoa(i))
-		childSolid, err := b.evalCSGNode(ch, chRel, matPath, prep)
+		childSolid, err := b.evalCSGNode(ch, matPath, prep)
 		if err != nil {
-			return nil, err
+			return nil, prependCSGErrorChild(err, i)
 		}
 		childSolid = childSolid.Transform(sceneformat.ObjectLocalTransform3D(ch).ToMat4())
 		if acc == nil {
@@ -670,13 +820,13 @@ func (b *builder) evalCSGNode(o *sceneformat.ObjectDoc, rel []string, inheritedM
 		if ch.CSG.Op != "" {
 			parsed, err := csg.ParseOp(ch.CSG.Op)
 			if err != nil {
-				return nil, &csgError{rel: csgAt(chRel, "csg", "op"), err: err}
+				return nil, &csgError{rel: []string{"children", strconv.Itoa(i), "csg", "op"}, err: err}
 			}
 			op = parsed
 		}
 		next, err := csg.Apply(op, acc, childSolid)
 		if err != nil {
-			return nil, &csgError{rel: csgAt(chRel, "csg"), err: fmt.Errorf("csg combine %q (%s): %w", ch.ID, op, err)}
+			return nil, &csgError{rel: []string{"children", strconv.Itoa(i), "csg"}, err: fmt.Errorf("csg combine %q (%s): %w", ch.ID, op, err)}
 		}
 		acc = next
 	}

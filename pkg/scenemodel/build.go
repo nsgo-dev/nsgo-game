@@ -1473,18 +1473,24 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		b.worldGravity3D = *opts.WorldGravity3D
 	}
 	b.initCSGIndex(doc)
+	var idxBuf [16]int
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
-		basePath := []string{"layers", strconv.Itoa(li), "objects"}
 		var objErr error
-		sceneformat.WalkObjects(l.Objects, func(o, parentObj *sceneformat.ObjectDoc) bool {
+		walkObjectIndices(l.Objects, nil, idxBuf[:0], func(o, parentObj *sceneformat.ObjectDoc, indices []int) bool {
 			if nodes.Objects[o.ID] == nil {
 				// The data layers leave the object unloaded, or it is editor-only.
 				return true
 			}
 			b.built.objectOrder = append(b.built.objectOrder, o.ID)
-			path := objectDocPath(basePath, l.Objects, o)
+			var path []string
+			if (o.Particles3D != nil && o.Particles3D.Effect == "" && o.Particles3D.Attach != "") || o.Skin != nil {
+				path = layerObjectDocPath(li, indices)
+			}
 			if err := b.object(o, parentObj, nodes.Objects[o.ID], l.Name, path); err != nil {
+				if path == nil {
+					path = layerObjectDocPath(li, indices)
+				}
 				err = locateBuildError(err, path)
 				objErr = &ObjectError{Layer: l.Name, Object: o.ID, Err: err}
 				return false
@@ -1629,10 +1635,17 @@ func buildObjectWithOptions(o *sceneformat.ObjectDoc, parent *scene3d.Node, mode
 	b.materialVariants = opts.MaterialVariants
 	b.initCSGIndex(wrapper)
 	var objErr error
-	sceneformat.WalkObjects(wrapper.Layers[0].Objects, func(obj, po *sceneformat.ObjectDoc) bool {
+	var idxBuf [16]int
+	walkObjectIndices(wrapper.Layers[0].Objects, nil, idxBuf[:0], func(obj, po *sceneformat.ObjectDoc, indices []int) bool {
 		b.built.objectOrder = append(b.built.objectOrder, obj.ID)
-		path := objectDocPath([]string{"layers", "0", "objects"}, wrapper.Layers[0].Objects, obj)
+		var path []string
+		if (obj.Particles3D != nil && obj.Particles3D.Effect == "" && obj.Particles3D.Attach != "") || obj.Skin != nil {
+			path = layerObjectDocPath(0, indices)
+		}
 		if err := b.object(obj, po, nodes.Objects[obj.ID], "", path); err != nil {
+			if path == nil {
+				path = layerObjectDocPath(0, indices)
+			}
 			err = locateBuildError(err, path)
 			objErr = fmt.Errorf("scenemodel: object %q: %w", obj.ID, err)
 			return false
@@ -1971,6 +1984,8 @@ type builder struct {
 	shapes map[shapeKey]render3d.Mesh
 	// path3Ds maps object ID -> ObjectDoc for Path3D objects in the scene.
 	path3Ds map[string]*sceneformat.ObjectDoc
+	// csgHash reuses a buffered SHA-256 writer across CSG evaluations in one build.
+	csgHash csgHasher
 	// pendingCSGColliders collects CSG meshes needing world-space TriMeshColliders once parented.
 	pendingCSGColliders []pendingCSGCollider
 	// physicsLayers optionally resolves named physics layers for cloth3d and static colliders.
