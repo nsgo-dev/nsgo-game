@@ -149,17 +149,18 @@ func (dl *dataLayers) skipped(o *sceneformat.ObjectDoc) bool {
 
 // prune records the blueprints of doc's objects and removes from nodes, which BuildNodes3D built for the whole document, every object the data layers leave unloaded and every editor-only one, children included, so Build gives them no geometry.
 func (dl *dataLayers) prune(nodes *sceneformat.Nodes3D) {
+	var idxBuf [16]int
 	for li := range dl.doc.Layers {
 		l := &dl.doc.Layers[li]
-		dl.pruneObjects(nodes, l.Name, []string{"layers", strconv.Itoa(li), "objects"}, l.Objects, nil, nil, true)
+		dl.pruneObjects(nodes, l.Name, li, idxBuf[:0], l.Objects, nil, nil, true)
 	}
 }
 
-// pruneObjects walks objs, found at base in the document under parent, whose ancestors list the data layers inherited. When built is false, the objects are under an unloaded ancestor, so pruneObjects only records the blueprints of those that list layers of their own.
-func (dl *dataLayers) pruneObjects(nodes *sceneformat.Nodes3D, layer string, base []string, objs []sceneformat.ObjectDoc, parent *sceneformat.ObjectDoc, inherited []string, built bool) {
+// pruneObjects walks objs in layer layerIdx under parent, whose ancestors list the data layers inherited. When built is false, the objects are under an unloaded ancestor, so pruneObjects only records the blueprints of those that list layers of their own.
+func (dl *dataLayers) pruneObjects(nodes *sceneformat.Nodes3D, layer string, layerIdx int, indices []int, objs []sceneformat.ObjectDoc, parent *sceneformat.ObjectDoc, inherited []string, built bool) {
 	for i := range objs {
 		o := &objs[i]
-		p := csgAt(base, strconv.Itoa(i))
+		next := append(indices, i)
 		if dl.skipped(o) {
 			if built {
 				dropObjectNodes(nodes, o)
@@ -169,13 +170,15 @@ func (dl *dataLayers) pruneObjects(nodes *sceneformat.Nodes3D, layer string, bas
 		layers := inherited
 		if len(o.DataLayers) > 0 {
 			layers = slices.Concat(inherited, o.DataLayers)
-			dl.blueprints = append(dl.blueprints, dataLayerBlueprint{layer: layer, parent: parent, obj: o, layers: layers, path: p})
+			dl.blueprints = append(dl.blueprints, dataLayerBlueprint{layer: layer, parent: parent, obj: o, layers: layers, path: layerObjectDocPath(layerIdx, next)})
 		}
 		keep := built && dl.objectState(layers) != sceneformat.DataLayerUnloaded
 		if built && !keep {
 			dropObjectNodes(nodes, o)
 		}
-		dl.pruneObjects(nodes, layer, csgAt(p, "children"), o.Children, o, layers, keep)
+		if len(o.Children) > 0 {
+			dl.pruneObjects(nodes, layer, layerIdx, next, o.Children, o, layers, keep)
+		}
 	}
 }
 
@@ -428,9 +431,19 @@ func (b *Built) newDataLayerNodes(o *sceneformat.ObjectDoc, inherited []string, 
 
 // buildDataLayerObject gives o, at path in the document, and its descendants that newDataLayerNodes made nodes for their geometry, lights and the rest, as Build does.
 func (b *Built) buildDataLayerObject(o, parent *sceneformat.ObjectDoc, layer string, path []string) error {
+	var pathBuf [16]string
+	scratch := append(pathBuf[:0], path...)
+	return b.buildDataLayerObjectWalk(o, parent, layer, scratch)
+}
+
+func (b *Built) buildDataLayerObjectWalk(o, parent *sceneformat.ObjectDoc, layer string, path []string) error {
 	n := b.builtNode(o)
 	b.objectOrder = append(b.objectOrder, o.ID)
-	if err := b.dataLayers.builder.object(o, parent, n, layer, path); err != nil {
+	docPath := path
+	if o.Skin != nil {
+		docPath = slices.Clone(path)
+	}
+	if err := b.dataLayers.builder.object(o, parent, n, layer, docPath); err != nil {
 		return &ObjectError{Layer: layer, Object: o.ID, Err: locateBuildError(err, path)}
 	}
 	for i := range o.Children {
@@ -438,7 +451,7 @@ func (b *Built) buildDataLayerObject(o, parent *sceneformat.ObjectDoc, layer str
 		if b.builtNode(c) == nil {
 			continue
 		}
-		if err := b.buildDataLayerObject(c, o, layer, csgAt(path, "children", strconv.Itoa(i))); err != nil {
+		if err := b.buildDataLayerObjectWalk(c, o, layer, append(path, "children", strconv.Itoa(i))); err != nil {
 			return err
 		}
 	}
