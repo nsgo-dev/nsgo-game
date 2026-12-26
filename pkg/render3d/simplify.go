@@ -22,9 +22,9 @@ type SimplifyOptions struct {
 	Ratio float32
 	// TargetTriangles optionally sets an explicit target triangle count (> 0). When positive, it takes precedence over Ratio.
 	TargetTriangles int
-	// MaxError bounds the object-space geometric error allowed for each collapse; 0 means no error limit. When positive, simplification stops before executing any collapse whose quadric plane error or vertex distance to the source surface would exceed MaxError.
+	// MaxError bounds the object-space geometric error allowed for each collapse; 0 means no error limit. When positive, simplification stops before executing any collapse whose quadric plane error or vertex distance to the source surface would exceed MaxError, or that would give up a corner or border farther than MaxError from the surface it leaves.
 	MaxError float32
-	// LockBorder locks every vertex touching an open-border edge (an undirected edge shared by only one triangle) in place instead of allowing collapses along the border. Interior vertices and attribute seam handling stay unchanged. When many vertices are locked, the reached triangle count may stay above the target, as it already can for locked corners.
+	// LockBorder locks every vertex touching an open-border edge (an undirected edge shared by only one triangle) in place instead of allowing collapses along the border. Interior vertices and attribute seam handling stay unchanged. When many vertices are locked, the reached triangle count may stay above the target.
 	LockBorder bool
 }
 
@@ -50,7 +50,9 @@ func (opts SimplifyOptions) Validate() error {
 
 // SimplifyMesh simplifies m using deterministic Garland-Heckbert quadric error metric edge collapse.
 //
-// Attribute seams (UV, UV2, normal, color, linear color, tangent, and [Mesh.Custom] attribute splits) and open mesh borders are preserved: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull (or stay locked in place when [SimplifyOptions.LockBorder] is true). UVs, UV2s, vertex colors, linear vertex colors, and every custom attribute whatever its [VertexAttributeFormat] (the last two interpolated directly in floating-point space without 8-bit quantization) are interpolated along collapsed edges, values that agree at both ends of a collapse being kept exactly, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
+// Attribute seams (UV, UV2, normal, color, linear color, tangent, and [Mesh.Custom] attribute splits) stay split: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull (or stay locked in place when [SimplifyOptions.LockBorder] is true). UVs, UV2s, vertex colors, linear vertex colors, and every custom attribute whatever its [VertexAttributeFormat] (the last two interpolated directly in floating-point space without 8-bit quantization) are interpolated along collapsed edges, values that agree at both ends of a collapse being kept exactly, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
+//
+// Corners where several seams meet, as on a hard-edged box or between UV charts, collapse as well once that costs less surface error than what is left around them. A side of the removed corner that the remaining vertex has no match for moves there with its own attributes, so a hard edge stays hard and no chart samples another. A strip between an open border and a hard edge, such as the side of a band lying on a surface, dissolves into that edge in the same way. The triangle count can still stay above the target: a separate closed part keeps at least 4 triangles, and an open border the vertices it turns sharply at.
 //
 // Collapses that would invert triangle winding or create degenerate zero-area triangles are rejected. Dense meshes are partitioned into deterministic spatial clusters and decimated in parallel across available CPU cores before a deterministic seam pass finishes to the target count; output is identical for the same input regardless of GOMAXPROCS.
 func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
@@ -104,7 +106,7 @@ func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
 	return out, nil
 }
 
-// SimplifySkinnedMesh simplifies m using deterministic Garland-Heckbert quadric error metric edge collapse while keeping the surviving vertex's joint indices and weights on each collapse.
+// SimplifySkinnedMesh simplifies m using deterministic Garland-Heckbert quadric error metric edge collapse while keeping the surviving vertex's joint indices and weights on each collapse, for the sides a removed corner brings along too.
 //
 // Like [SimplifyMesh], optional UVs, UV2s, vertex colors, linear vertex colors (in linear floating-point space without 8-bit quantization), and normals are interpolated along collapsed edges per seam side, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs (or interpolated and renormalized while preserving handedness W when UVs are absent).
 func SimplifySkinnedMesh(m SkinnedMesh, opts SimplifyOptions) (SkinnedMesh, error) {
@@ -318,6 +320,10 @@ const (
 	vtxInterior vtxKind = iota
 	vtxSeam
 	vtxBorder
+	// vtxCorner is a vertex off every open border where attribute sides meet along other than two seam edges, such as the corner of a hard-edged box.
+	vtxCorner
+	// vtxBorderCorner is a vertex where one open border turns sharply. It stays put unless the strip it lies in dissolves (see evalScratch.dissolve).
+	vtxBorderCorner
 	vtxLocked
 )
 
@@ -1000,6 +1006,8 @@ type simplifyMeshState struct {
 	maxError   float32
 	maxErrSq   float64
 	lockBorder bool
+	// featureCap returns the highest cost at which decimate takes a feature collapse (see evalScratch.carry), and nil means any. A cluster of Pass 1 stops at the first one above it, leaving it to the pass that sees the whole mesh.
+	featureCap func() float64
 }
 
 type nbInfo struct {
@@ -1016,6 +1024,12 @@ type evalScratch struct {
 	sharedTri []int32
 	mapPairs  []wedgePair
 	liveWU    []int32
+	// side holds the wedge creaseCost met first at a marked neighbor.
+	side []int32
+	// carry and dissolve describe the collapse evaluateDirection accepted last. Either makes it a feature collapse, one that takes a hard edge, a seam or an open border apart instead of sliding along it.
+	//
+	// carry: a wedge of u has no counterpart at v and moves there with its own attributes. dissolve: u leaves the open border for the hard edge that bounds the strip it lies in, such as the side of a band, and that edge becomes the border.
+	carry, dissolve bool
 }
 
 func (es *evalScratch) nextMarks(stride uint32) uint32 {
@@ -1095,11 +1109,14 @@ const (
 	simplifyBorderPlaneWeight = 100.0
 	simplifySeamPlaneWeight   = 16.0
 	simplifyCornerCosLimit    = -0.85 // lock open-border or seam corners sharper than ~32 degrees
+	simplifyStripCosLimit     = 0.85  // the triangles around a vertex that lie within ~32 degrees of one another form a strip
+	simplifyHardEdgeCosLimit  = 0.97  // attribute sides whose normals differ by more than ~14 degrees meet at a hard edge
 )
 
 // classifyVertex classifies spatial vertex p and, when addBorderQuadrics is true, returns
-// the sum of border/seam constraint plane quadrics incident to p.
-func (s *simplifyMeshState) classifyVertex(p int32, addBorderQuadrics bool, nbBuf []nbInfo) (vtxKind, symQuadric, []nbInfo) {
+// the sum of border/seam constraint plane quadrics incident to p. When dissolved is true, open borders are
+// hard edges that a dissolve bared, and also keep the weight they had as seams against leaving their face.
+func (s *simplifyMeshState) classifyVertex(p int32, addBorderQuadrics, dissolved bool, nbBuf []nbInfo) (vtxKind, symQuadric, []nbInfo) {
 	nbBuf = nbBuf[:0]
 	var seenWedgesBuf [8]int32
 	seenWedges := seenWedgesBuf[:0]
@@ -1186,13 +1203,17 @@ func (s *simplifyMeshState) classifyVertex(p int32, addBorderQuadrics bool, nbBu
 						bd := -bn.dot(s.positions[lo])
 						bqSum = bqSum.add(planeQuadric(bn.x, bn.y, bn.z, bd, weight*edgeLenSq))
 					}
+					if dissolved && info.count == 1 {
+						n := fn.scale(1.0 / fnLen)
+						bqSum = bqSum.add(planeQuadric(n.x, n.y, n.z, -n.dot(s.positions[lo]), simplifySeamPlaneWeight*edgeLenSq))
+					}
 				}
 			}
 		}
 	}
 	liveWedgeCount := len(seenWedges)
 	if borderCount > 0 {
-		if s.lockBorder || borderCount != 2 || liveWedgeCount > 1 {
+		if s.lockBorder || borderCount != 2 {
 			return vtxLocked, bqSum, nbBuf
 		}
 		d1 := s.positions[borderNbs[0]].sub(s.positions[p])
@@ -1202,6 +1223,12 @@ func (s *simplifyMeshState) classifyVertex(p int32, addBorderQuadrics bool, nbBu
 			return vtxLocked, bqSum, nbBuf
 		}
 		if d1.dot(d2)/(l1*l2) > simplifyCornerCosLimit {
+			if s.singleFan(p, nbBuf) {
+				return vtxBorderCorner, bqSum, nbBuf
+			}
+			return vtxLocked, bqSum, nbBuf
+		}
+		if liveWedgeCount > 1 && !s.singleFan(p, nbBuf) {
 			return vtxLocked, bqSum, nbBuf
 		}
 		return vtxBorder, bqSum, nbBuf
@@ -1212,7 +1239,44 @@ func (s *simplifyMeshState) classifyVertex(p int32, addBorderQuadrics bool, nbBu
 	if liveWedgeCount == 2 && seamCount == 2 {
 		return vtxSeam, bqSum, nbBuf
 	}
+	if s.singleFan(p, nbBuf) {
+		return vtxCorner, bqSum, nbBuf
+	}
 	return vtxLocked, bqSum, nbBuf
+}
+
+// singleFan reports whether the live triangles around p are joined edge to edge into one fan, given the neighbors classifyVertex collected. Parts that only touch at p form a fan each, and moving p would drag one along with the other.
+func (s *simplifyMeshState) singleFan(p int32, nbs []nbInfo) bool {
+	index := func(q int32) int {
+		return slices.IndexFunc(nbs, func(n nbInfo) bool { return n.nb == q })
+	}
+	// count is no longer needed: zero marks the neighbors reached from the first one.
+	nbs[0].count = 0
+	reached := 1
+	for grown := true; grown && reached < len(nbs); {
+		grown = false
+		for _, ti := range s.posTris[p] {
+			t := &s.tris[ti]
+			if t.dead {
+				continue
+			}
+			var a, b int
+			switch p {
+			case t.p[0]:
+				a, b = index(t.p[1]), index(t.p[2])
+			case t.p[1]:
+				a, b = index(t.p[0]), index(t.p[2])
+			default:
+				a, b = index(t.p[0]), index(t.p[1])
+			}
+			if (nbs[a].count == 0) != (nbs[b].count == 0) {
+				nbs[a].count, nbs[b].count = 0, 0
+				reached++
+				grown = true
+			}
+		}
+	}
+	return reached == len(nbs)
 }
 
 // evaluateDirection checks collapsing u -> v and returns (ok, cost, newPos).
@@ -1222,10 +1286,7 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 	if ku == vtxLocked {
 		return false, 0, vec3d{}
 	}
-	if ku == vtxBorder && kv != vtxBorder && kv != vtxLocked {
-		return false, 0, vec3d{}
-	}
-	if ku == vtxSeam && kv == vtxInterior {
+	if ku != vtxInterior && kv == vtxInterior {
 		return false, 0, vec3d{}
 	}
 
@@ -1287,11 +1348,16 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 	}
 	es.sharedTri = sharedTri
 	es.liveWU = liveWU
+	dissolve := ku == vtxBorderCorner || ku == vtxBorder && (kv == vtxSeam || kv == vtxCorner)
 	if len(sharedTri) == 0 {
 		return false, 0, vec3d{}
 	}
-	// Border collapse must collapse along an open-border edge (exactly 1 shared triangle).
-	if ku == vtxBorder && len(sharedTri) != 1 {
+	// A border vertex must collapse along an open-border edge (exactly 1 shared triangle) unless it dissolves the strip between the border and a hard edge or seam.
+	if ku == vtxBorder && !dissolve && len(sharedTri) != 1 {
+		return false, 0, vec3d{}
+	}
+	// What bounds a strip at a cluster border is only known once the clusters are merged.
+	if dissolve && (s.clusterBorder != nil && s.clusterBorder[v] || !s.boundsStrip(u, v, sharedTri)) {
 		return false, 0, vec3d{}
 	}
 	// Never delete all remaining triangles of the mesh.
@@ -1446,9 +1512,8 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 		}
 	}
 	es.mapPairs = mapPairs
-	if len(mapPairs) != len(liveWU) {
-		return false, 0, vec3d{}
-	}
+	carry := len(mapPairs) != len(liveWU)
+	es.carry, es.dissolve = carry, dissolve
 
 	// Choose candidate placement newPos.
 	pu, pv := s.positions[u], s.positions[v]
@@ -1526,6 +1591,10 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 			if !s.bvh.withinDistanceSq(vec3ToD(newPos32), s.maxErrSq) {
 				return false, 0
 			}
+			// v stays on the surface in a feature collapse, so what the bound has to hold is the point given up.
+			if (carry || dissolve) && !s.staysWithin(u, v, s.maxErrSq) {
+				return false, 0
+			}
 		}
 		if !checkRing(u, newPos, newPos32) {
 			return false, 0
@@ -1541,7 +1610,22 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 	// Evaluate candidates in ascending quadric-error order and short-circuit
 	// whenever a candidate's quadric error cannot beat the best valid one.
 	switch {
-	case kv == vtxLocked || (ku == vtxInterior && kv != vtxInterior) || ku == vtxBorder:
+	case carry || dissolve:
+		// The seam planes in borderQ hold a vertex to its seam against sliding, so they say little about leaving it. A feature collapse costs the surface error, plus the squared distance each seam edge at u moves times the edge's squared length, plus the squared distance of the surface a dissolved border gives up from the new border, over its area.
+		q := qFace.eval(pv)
+		if ku == vtxBorder && !dissolve {
+			q = qOrder.eval(pv)
+		} else if carry {
+			q += s.creaseCost(u, v, es)
+		}
+		if dissolve {
+			q += s.borderQ[v].eval(pv) + s.dissolveCost(u, v, es)
+		}
+		if ok, cost := checkGeometry(pv, q); ok {
+			return true, cost, pv
+		}
+		return false, 0, vec3d{}
+	case ku != kv || (ku != vtxInterior && ku != vtxSeam):
 		if ok, cost := checkGeometry(pv, qOrder.eval(pv)); ok {
 			return true, cost, pv
 		}
@@ -1602,6 +1686,128 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 	}
 }
 
+// creaseCost sums, over the seam edges at u that end at v once u collapses there, the squared distance of v from the edge's line times the edge's squared length: zero along a straight edge.
+func (s *simplifyMeshState) creaseCost(u, v int32, es *evalScratch) float64 {
+	if es.side == nil {
+		es.side = make([]int32, len(s.positions))
+	}
+	g := es.nextMarks(1)
+	pu := s.positions[u]
+	d := s.positions[v].sub(pu)
+	cost := 0.0
+	for _, ti := range s.posTris[u] {
+		t := &s.tris[ti]
+		if t.dead {
+			continue
+		}
+		wu := t.w[slices.Index(t.p[:], u)]
+		for _, q := range t.p {
+			if q == u || q == v {
+				continue
+			}
+			if es.mark[q] != g {
+				es.mark[q], es.side[q] = g, wu
+			} else if es.side[q] != wu {
+				cost += s.positions[q].sub(pu).cross(d).lenSq()
+			}
+		}
+	}
+	return cost
+}
+
+// boundsStrip reports whether the triangles around the border vertex u form one strip and v lies on the hard edge that bounds it, so that u can dissolve there. shared holds the triangles u and v share. A border corner may also dissolve along the border, once its neighbor there has reached the hard edge; other edges must cross the strip, since joining two borders would pinch the surface.
+func (s *simplifyMeshState) boundsStrip(u, v int32, shared []int32) bool {
+	if s.kinds[u] == vtxBorderCorner && (s.kinds[v] == vtxSeam || s.kinds[v] == vtxCorner) != (len(shared) == 2) {
+		return false
+	}
+	normal := func(ti int32) vec3d {
+		tp := s.tris[ti].p
+		a, b, c := s.positions[tp[0]], s.positions[tp[1]], s.positions[tp[2]]
+		n := b.sub(a).cross(c.sub(a))
+		return n.scale(1 / math.Sqrt(max(n.lenSq(), 1e-40)))
+	}
+	strip := normal(shared[0])
+	for _, ti := range s.posTris[u] {
+		if !s.tris[ti].dead && normal(ti).dot(strip) < simplifyStripCosLimit {
+			return false
+		}
+	}
+	// Authored normals tell a hard edge from a UV seam in a curved sheet, whose open border is its outline; without them the triangles have to.
+	side := func(ti int32) vec3d {
+		if !s.flags.hasNormals {
+			return normal(ti)
+		}
+		t := &s.tris[ti]
+		return s.wedges[t.w[slices.Index(t.p[:], v)]].normal
+	}
+	strip = side(shared[0])
+	for _, ti := range s.posTris[v] {
+		if !s.tris[ti].dead && side(ti).dot(strip) < simplifyHardEdgeCosLimit {
+			return true
+		}
+	}
+	return false
+}
+
+// dissolveCost integrates, over the triangles between the open border at u and the one that replaces it when u collapses to v, the squared distance from the new border.
+func (s *simplifyMeshState) dissolveCost(u, v int32, es *evalScratch) float64 {
+	pu, pv := s.positions[u], s.positions[v]
+	cost := 0.0
+	// An open-border edge at u belongs to one triangle, so it is a neighbor met once.
+	once, twice := es.nextMarks(2), es.markGen
+	for pass := range 2 {
+		for _, ti := range s.posTris[u] {
+			t := &s.tris[ti]
+			if t.dead {
+				continue
+			}
+			for _, q := range t.p {
+				switch {
+				case q == u || q == v:
+				case pass == 0 && es.mark[q] != once:
+					es.mark[q] = once
+				case pass == 0:
+					es.mark[q] = twice
+				case es.mark[q] == once:
+					pq := s.positions[q]
+					// A triangle of area A whose apex is h above its base integrates h*h over it to A*h*h/6.
+					area := 0.5 * math.Sqrt(pu.sub(pq).cross(pv.sub(pq)).lenSq())
+					if baseSq := pv.sub(pq).lenSq(); baseSq > 0 {
+						cost += area * (4 * area * area / baseSq) / 6
+					}
+				}
+			}
+		}
+	}
+	return cost
+}
+
+// staysWithin reports whether the position of u lies within sqrt(maxDistSq) of the triangles that are left around it when u collapses to v.
+func (s *simplifyMeshState) staysWithin(u, v int32, maxDistSq float64) bool {
+	pu, pv := s.positions[u], s.positions[v]
+	if pv.sub(pu).lenSq() <= maxDistSq {
+		return true
+	}
+	for _, center := range [2]int32{u, v} {
+		for _, ti := range s.posTris[center] {
+			t := &s.tris[ti]
+			if t.dead || slices.Contains(t.p[:], u) && slices.Contains(t.p[:], v) {
+				continue
+			}
+			var c [3]vec3d
+			for k, q := range t.p {
+				if c[k] = s.positions[q]; q == u {
+					c[k] = pv
+				}
+			}
+			if pointTriangleDistSq(pu, c[0], c[1], c[2]) <= maxDistSq {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *simplifyMeshState) evaluateEdge(a, b int32, es *evalScratch, compact bool) (collapseCandidate, bool) {
 	if a > b {
 		a, b = b, a
@@ -1624,8 +1830,25 @@ func (s *simplifyMeshState) evaluateEdge(a, b int32, es *evalScratch, compact bo
 	return collapseCandidate{cost: costBA, u: b, v: a, verU: s.ver[b], verV: s.ver[a]}, true
 }
 
+// appendNeighbors appends the live spatial neighbors of p to dst in ascending order.
+func (s *simplifyMeshState) appendNeighbors(dst []int32, p int32) []int32 {
+	for _, ti := range s.posTris[p] {
+		tr := &s.tris[ti]
+		if tr.dead {
+			continue
+		}
+		for _, q := range tr.p {
+			if q != p && !s.deadPos[q] {
+				dst = append(dst, q)
+			}
+		}
+	}
+	slices.SortFunc(dst, cmp.Compare)
+	return slices.Compact(dst)
+}
+
 // decimate executes lowest-cost edge collapses from h until s.liveTris <= targetTris
-// or no valid collapse remains (including up to 2 recovery passes).
+// or no valid collapse remains (including up to 2 recovery passes), or until the cheapest one is a feature collapse above s.featureCap.
 func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 	numPos := len(s.positions)
 	es := evalScratch{mark: make([]uint32, numPos)}
@@ -1634,6 +1857,7 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 		neighborIDs []int32
 		execMap     []wedgePair
 		initNbs     []int32
+		changed     []int32
 	)
 	f := s.flags
 
@@ -1658,6 +1882,7 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 
 		// Copy exact wedge mapping wu -> wv already computed by evaluateDirection(u, v).
 		execMap = append(execMap[:0], es.mapPairs...)
+		dissolve, feature := es.dissolve, es.carry || es.dissolve
 
 		// Interpolate attributes per seam side onto surviving wedges of v (skin data stays with surviving wedge wv).
 		if t < 1.0 {
@@ -1749,11 +1974,19 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 			for k := range 3 {
 				if tr.p[k] == u {
 					tr.p[k] = v
+					mapped := false
 					for _, mp := range execMap {
 						if mp.wu == tr.w[k] {
 							tr.w[k] = mp.wv
+							mapped = true
 							break
 						}
+					}
+					if !mapped {
+						// The side of u that v lacks moves to v as it is, except that it follows v's joints: sides skinned apart at one position would tear open.
+						cw, vw := &s.wedges[tr.w[k]], &s.wedges[execMap[0].wv]
+						cw.posID = v
+						cw.joints, cw.weights = vw.joints, vw.weights
 					}
 				}
 			}
@@ -1771,38 +2004,47 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 		s.posTris[v] = dst
 
 		// Re-check border corner lock on v if its open-border edges bent sharply.
-		if s.kinds[v] == vtxBorder {
+		if !feature && s.kinds[v] == vtxBorder {
 			var k vtxKind
-			k, _, nbBuf = s.classifyVertex(v, false, nbBuf)
-			if k == vtxLocked {
-				s.kinds[v] = vtxLocked
+			k, _, nbBuf = s.classifyVertex(v, false, false, nbBuf)
+			if k != vtxBorder {
+				s.kinds[v] = k
 			}
 		}
 
 		// Collect unique live spatial neighbors of v in deterministic sorted order and push updated candidates.
-		neighborIDs = neighborIDs[:0]
-		for _, ti := range s.posTris[v] {
-			tr := &s.tris[ti]
-			if tr.dead {
-				continue
-			}
-			for k := range 3 {
-				pk := tr.p[k]
-				if pk != v && !s.deadPos[pk] {
-					neighborIDs = append(neighborIDs, pk)
+		neighborIDs = s.appendNeighbors(neighborIDs[:0], v)
+		// Also re-check open-border neighbors whose incident border edge was redirected from u to v, unless a feature collapse has all of them classified again below.
+		for _, nb := range neighborIDs {
+			if !feature && s.kinds[nb] == vtxBorder {
+				var k vtxKind
+				k, _, nbBuf = s.classifyVertex(nb, false, false, nbBuf)
+				if k != vtxBorder {
+					s.kinds[nb] = k
+					s.ver[nb]++
 				}
 			}
 		}
-		slices.SortFunc(neighborIDs, cmp.Compare)
-		neighborIDs = slices.Compact(neighborIDs)
-		// Also re-check open-border neighbors whose incident border edge was redirected from u to v.
-		for _, nb := range neighborIDs {
-			if s.kinds[nb] == vtxBorder {
+		changed = changed[:0]
+		if feature {
+			// The edges around v may have become or ceased to be seams or open borders, so classify again what they meet, a dissolved border taking its constraint planes from where it now runs.
+			for _, p := range append(neighborIDs, v) {
+				if s.clusterBorder != nil && s.clusterBorder[p] {
+					continue
+				}
 				var k vtxKind
-				k, _, nbBuf = s.classifyVertex(nb, false, nbBuf)
-				if k == vtxLocked {
-					s.kinds[nb] = vtxLocked
-					s.ver[nb]++
+				var bq symQuadric
+				k, bq, nbBuf = s.classifyVertex(p, dissolve, dissolve, nbBuf)
+				if p != v && k == s.kinds[p] {
+					continue
+				}
+				s.kinds[p] = k
+				if dissolve {
+					s.borderQ[p] = bq
+				}
+				if p != v {
+					s.ver[p]++
+					changed = append(changed, p)
 				}
 			}
 		}
@@ -1811,8 +2053,21 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 				h.push(cand)
 			}
 		}
+		// A neighbor of another kind collapses differently along all of its edges.
+		for _, c := range changed {
+			neighborIDs = s.appendNeighbors(neighborIDs[:0], c)
+			for _, nb := range neighborIDs {
+				if nb == v {
+					continue
+				}
+				if cand, ok := s.evaluateEdge(c, nb, &es, true); ok {
+					h.push(cand)
+				}
+			}
+		}
 	}
 
+	capped := false
 	drainHeap := func() {
 		for len(h) > 0 && s.liveTris > targetTris {
 			cand := h.pop()
@@ -1831,6 +2086,10 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 				h.push(collapseCandidate{cost: cost, u: cand.u, v: cand.v, verU: s.ver[cand.u], verV: s.ver[cand.v]})
 				continue
 			}
+			if (es.carry || es.dissolve) && s.featureCap != nil && cost > s.featureCap() {
+				capped = true
+				return
+			}
 			executeCollapse(cand.u, cand.v, pos)
 		}
 	}
@@ -1838,7 +2097,7 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 	drainHeap()
 
 	// If the heap emptied before reaching targetTris, perform up to 2 recovery passes for edges that became valid after neighbor collapses.
-	for pass := 0; pass < 2 && s.liveTris > targetTris; pass++ {
+	for pass := 0; pass < 2 && !capped && s.liveTris > targetTris; pass++ {
 		pushed := 0
 		for a := int32(0); a < int32(numPos); a++ {
 			if s.deadPos[a] {

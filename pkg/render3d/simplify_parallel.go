@@ -395,6 +395,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		remSrc -= cLen
 	}
 
+	// Pass 1 only reads s, so the cap is the same whichever cluster asks first. Most meshes without hard edges never ask.
+	featureCap := sync.OnceValue(func() float64 { return s.clusterFeatureCap(targetTris) })
+
 	// Pass 1: Decimate each cluster independently in parallel.
 	results := make([]clusterResult, k)
 	runCluster := func(c int) {
@@ -491,6 +494,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			maxError:      s.maxError,
 			maxErrSq:      s.maxErrSq,
 			lockBorder:    s.lockBorder,
+			featureCap:    featureCap,
 		}
 		ls.buildAdjacency()
 		if ls.liveTris > clusterTargets[c] {
@@ -534,6 +538,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		wg.Wait()
 	}
 
+	// A wedge that a feature collapse carried onto a cluster border still belongs to its cluster, so only wedges that started on the border are shared.
+	sharedWedge := func(gw int32) bool { return isClusterBorder[s.wedges[gw].posID] }
+
 	// Merge surviving clusters in deterministic cluster order 0..k-1.
 	borderPosUsed := make([]bool, numPos)
 	borderWedgeUsed := make([]bool, numWedges)
@@ -554,7 +561,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 				lp := tr.p[j]
 				if ls.clusterBorder[lp] {
 					borderPosUsed[res.localToGlobalPos[lp]] = true
-					borderWedgeUsed[res.localToGlobalWedge[tr.w[j]]] = true
+					if gw := res.localToGlobalWedge[tr.w[j]]; sharedWedge(gw) {
+						borderWedgeUsed[gw] = true
+					}
 				}
 			}
 		}
@@ -666,8 +675,8 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 				continue
 			}
 			lp := ls.wedges[lw].posID
-			if ls.clusterBorder[lp] {
-				lwToMerged[lw] = borderWedgeToMerged[res.localToGlobalWedge[lw]]
+			if gw := res.localToGlobalWedge[lw]; sharedWedge(gw) {
+				lwToMerged[lw] = borderWedgeToMerged[gw]
 				continue
 			}
 			mw := int32(len(mergedWedges))
@@ -727,6 +736,36 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 	return merged
 }
 
+// clusterFeatureCap returns the cost up to which a cluster may take feature collapses: the one at which the edges of the whole mesh, cheapest first, would add up to the collapses it takes to reach targetTris. A cluster's share of the budget only follows its size, so without a bound one full of small boxes would lose their corners while flat ground next to it still has triangles to spare. It is estimated from about simplifyCapSamples vertices and does not depend on the worker count.
+func (s *simplifyMeshState) clusterFeatureCap(targetTris int) float64 {
+	const simplifyCapSamples = 1024
+	if !slices.ContainsFunc(s.kinds, func(k vtxKind) bool { return k == vtxSeam || k == vtxCorner }) {
+		return 0
+	}
+	// An odd stride does not fall into step with the rows of a grid.
+	stride := len(s.positions)/simplifyCapSamples | 1
+	es := evalScratch{mark: make([]uint32, len(s.positions))}
+	var nbs []int32
+	var costs []float64
+	for a := 0; a < len(s.positions); a += stride {
+		nbs = s.appendNeighbors(nbs[:0], int32(a))
+		for _, b := range nbs {
+			cost := math.Inf(1)
+			if cand, ok := s.evaluateEdge(int32(a), b, &es, false); ok {
+				cost = cand.cost
+			}
+			costs = append(costs, cost)
+		}
+	}
+	if len(costs) == 0 {
+		return 0
+	}
+	slices.Sort(costs)
+	// Every edge is met from both ends, so the sample holds twice its share of them, and a collapse takes two triangles.
+	rank := (s.liveTris - targetTris) / stride
+	return costs[min(rank, len(costs)-1)]
+}
+
 // accumulateQuadricsAndClassify computes per-vertex face quadrics (when computeFaceQ is true)
 // and classifies every spatial vertex (optionally accumulating border/seam constraint quadrics
 // into borderQ). Each vertex is independent and sums its incident triangles in ascending
@@ -762,7 +801,7 @@ func (s *simplifyMeshState) accumulateQuadricsAndClassify(workers int, computeFa
 			}
 			var k vtxKind
 			var bq symQuadric
-			k, bq, nbBuf = s.classifyVertex(p, addBorderQuadrics, nbBuf)
+			k, bq, nbBuf = s.classifyVertex(p, addBorderQuadrics, false, nbBuf)
 			s.kinds[p] = k
 			if addBorderQuadrics {
 				s.borderQ[p] = bq

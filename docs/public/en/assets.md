@@ -375,7 +375,7 @@ model:
     - ratio: 0.05                # coarsest, unbounded fallback
 ```
 
-Validation rejects `ratio` on `lods[0]`, `ratio` outside `(0, 1)`, `ratio` combined with `model`/`node`/`mesh`, non-decreasing `ratio` values across generated levels, negative `maxError`, and `maxError` without `ratio`. Both `import.v1.json` and `import.v2.json` accept `lods[].ratio` and `lods[].maxError`. When `scenemodel.Build` loads the model, it simplifies LOD 0 via `render3d.SimplifyMesh` (preserving UV/normal seams and open borders), attaches the generated levels to `DrawItem.LODs` and `occluder: { mode: model }` (which uses the coarsest generated level), and caches each simplified mesh in `scenemodel.Assets` across repeated builds.
+Validation rejects `ratio` on `lods[0]`, `ratio` outside `(0, 1)`, `ratio` combined with `model`/`node`/`mesh`, non-decreasing `ratio` values across generated levels, negative `maxError`, and `maxError` without `ratio`. Both `import.v1.json` and `import.v2.json` accept `lods[].ratio` and `lods[].maxError`. When `scenemodel.Build` loads the model, it simplifies LOD 0 via `render3d.SimplifyMesh` (keeping UV and normal seams split and taking hard corners and band sides only when they cost least), attaches the generated levels to `DrawItem.LODs` and `occluder: { mode: model }` (which uses the coarsest generated level), and caches each simplified mesh in `scenemodel.Assets` across repeated builds.
 
 ## Plugin asset importers
 
