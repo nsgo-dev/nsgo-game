@@ -609,7 +609,14 @@ func (im *InteractiveMusic) canStreamPath(path string, rawSrc audio.Source) bool
 	if im.openStream != nil {
 		return true
 	}
-	return len(rawSrc.Data) > 0 && (isWAV(rawSrc.Data) || isFLAC(rawSrc.Data) || isOgg(rawSrc.Data))
+	switch data := rawSrc.Data; {
+	case isFLAC(data):
+		return flacLinked
+	case isOggOpus(data):
+		return opusLinked
+	default:
+		return isWAV(data) || isOgg(data)
+	}
 }
 
 func (im *InteractiveMusic) openClipStemStream(path string, rawSrc audio.Source) (AudioStream, error) {

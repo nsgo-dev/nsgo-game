@@ -591,6 +591,9 @@ jobs:
           for pkg in ./pkg/physics ./pkg/physics3d/physics3ddebug; do
             GOFLAGS=-tags=release go tool nsgo test "$pkg" -- -run Release
           done
+      - name: Test pkg/sound without its FLAC and Ogg Opus decoders
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'fieldmedic') }}
+        run: GOFLAGS=-tags=nsgo_noflac,nsgo_noopus go tool nsgo test ./pkg/sound
 
   windows:
     name: Test (Windows)

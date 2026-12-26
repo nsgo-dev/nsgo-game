@@ -1,3 +1,5 @@
+//go:build !nsgo_noopus
+
 package sound
 
 import (
@@ -11,6 +13,9 @@ import (
 	"github.com/thesyncim/gopus"
 	"github.com/thesyncim/gopus/container/ogg"
 )
+
+// opusLinked reports whether this build has the Ogg Opus decoder, which the nsgo_noopus tag leaves out.
+const opusLinked = true
 
 const (
 	opusDecodeSampleRate = 48000
