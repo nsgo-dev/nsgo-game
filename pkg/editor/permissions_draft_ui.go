@@ -448,6 +448,8 @@ func PermissionsDraftCardView(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 	return ui.Dialog{
 		TestID: "perm-draft-backdrop",
 		Bare:   true,
+		// ⌘↵ presses the focused control, so a rule's checkbox must not take the focus as the draft opens: a habitual ⌘↵ would tick it.
+		NoAutoFocus: true,
 		Open: func() bool {
 			return key.Get().open
 		},
