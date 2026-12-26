@@ -21,7 +21,7 @@ The bilingual pages under `docs/public/en` and `docs/public/zh` were also still 
 
 - No `//go:embed` can reach `docs/public`: the tree holds no Go files, and an embed pattern cannot climb out of its package directory with `..`, so no package of the root module embeds a page.
 - Tests and tools that read the pages (`internal/repocheck`, the light-lane readers in `docs_readers_test.go`, `internal/formattest`, `internal/apiref`, `tools/gameschema`, `tools/apidiffcheck`) open them from the working tree by relative path, which a module boundary does not change.
-- The run-time readers handle a missing tree: `game launcher` reads `docs/public` only when it exists in the current directory, and `apiref` treats a missing `stability.md` as no statuses.
+- The run-time reader handles a missing tree: `apiref` treats a missing `stability.md` as no statuses.
 - `internal/ciscope` classifies `docs/` paths as documentation before it looks for modules, so CI scoping of a page change is unchanged.
 
 ## Alternatives considered

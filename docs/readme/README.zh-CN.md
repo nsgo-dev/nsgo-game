@@ -42,7 +42,7 @@
 - **纯 Go，六个构建目标**：无需 `cgo`，一套代码构建到 macOS、iOS、Windows、Linux、Android 与 Web（[平台支持](../../docs/public/zh/platforms.md)）。
 - **统一的 2D 与 3D 基础**：共享固定步长循环、输入系统、混音器、资源管线与场景管理，可在同一游戏中自由混用 2D 与 3D。
 - **不止于游戏的 3D**：用纯文本编写 glTF、PBR 与 CSG 场景并按时间轴播放，支持 GPU 或无头渲染（[scenemodel](../../docs/public/zh/scenemodel.md)、[render3d](../../docs/public/zh/render3d.md)、[cutscene](../../docs/public/zh/cutscene.md)）。
-- **可视化场景编辑器与启动器**：运行 `go tool game editor` 或安装独立桌面应用，实时编辑 2D/3D 场景（[编辑器](../../docs/public/zh/editor.md)、[启动器](../../docs/public/zh/launcher.md)）。
+- **可视化场景编辑器**：运行 `go tool game editor` 或安装独立桌面应用，实时编辑 2D/3D 场景（[编辑器](../../docs/public/zh/editor.md)）。
 - **全纯文本 YAML**：场景、预制体、材质、动画、数据表与项目配置均采用带版本与 Schema 校验的 YAML（[文件格式](../../docs/public/zh/formats.md)）。
 - **为 AI 编程智能体而建**：内置 `llms.txt`、JSON Schema、[`mcp`](../../docs/public/zh/mcp.md) 运行时检查、[`statedump`](../../docs/public/zh/statedump.md) 状态差异与 [智能体技能](../../docs/public/zh/agent-skill.md)。
 
@@ -90,7 +90,7 @@ bunx skills add nsgo-dev/nsgo-game
 | **玩法套件** | `flow`、`dialogue`、`entities`、`platformer`、`rooms`、`worldmap`、`fog`、`procgen`、`stats`、`tags`、`inventory`、`ability`、`cues`、`quest`、`loot`、`rpgdata`、`battle`、`spawn`、`cards`、`bullets`、`fighting`、`framedata`、`rts`、`rhythm`、`idle`、`vn`、`undo`、`cards/deck`、`farming`、`gametime`、`hostbridge`、`match3`、`mergegame`、`placement`、`progression` |
 | **UI 与本地化** | `gameui`、`l10n`、`a11y` |
 | **联机与在线** | `online/netplay`、`online/voice`、`online/gameserver`、`online/accounts`、`online/cloudsave`、`online/leaderboard`、`online/leaderboard/selfhost`、`online/achievements`、`online/presence`、`online/steam`、`online/steamworks`、`online/eos`、`online/liveops`、`online/storeverify`、`online/admin`、`online/audit`、`online/servicehealth`、`online/backend`、`online/wsclient`、`online/httpfetch`、`online/economy`、`online/records`、`online/social`、`online/realtime`、`online/lan`、`online/portmap`、`online/antiaddiction`、`modding`、`gameplugin` |
-| **编辑器与工具** | `editor`、`launcher`（[启动器](../../docs/public/zh/launcher.md)）、`project`、`tooling/refs`、`tooling/gamedebug`、`mcp`、`replay`、`statedump`、`tooling/playtest`、`gametest`、`softraster`、`placeholder`、`datatable`、`jsonschema`、`importsettings`、`tooling/library` |
+| **编辑器与工具** | `editor`、`project`、`tooling/refs`、`tooling/gamedebug`、`mcp`、`replay`、`statedump`、`tooling/playtest`、`gametest`、`softraster`、`placeholder`、`datatable`、`jsonschema`、`importsettings`、`tooling/library` |
 
 ## 模板与示例
 

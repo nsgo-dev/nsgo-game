@@ -28,7 +28,6 @@ go run ./tools/changelog bump X.Y.Z
 - `README.md` (the compatibility table row)
 - `docs/readme/README.*.md` (every localized compatibility table row)
 - `apps/editor/nsgo.yaml` (`version:`)
-- `apps/launcher/nsgo.yaml` (`version:`)
 - Every `template/**/go.mod.tmpl` and `internal/gamecli/_templates/projects/*/go.mod.tmpl` (`github.com/nsgo-dev/nsgo-game` pin, replacing any development pseudo-version with `vX.Y.Z`)
 
 `docs/public/en/index.md` and `docs/public/zh/index.md` track `main` without a release number, so `bump` does not edit them.

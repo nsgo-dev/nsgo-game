@@ -164,7 +164,7 @@ blender --background --python tools/blender/export_glb.py -- \
 
 When `--material-yaml` is passed, each active `Principled BSDF` material emits a deterministic version-1 `.material.yaml` sidecar matching `hotreload.ParseMaterial` (`version: 1`, `blend`, `cull`, `frontFace`, `depthWrite`, sorted `scalars`, `vec3`/`vec4`, CSS `colors`, and slash-separated relative `textures` with zero unknown fields). When `--import-yaml` is passed, a matching `.glb.import.yaml` sidecar referencing those materials is written alongside the `.glb`.
 
-In the NSGo Launcher, enable the **`kiln-blender-sync`** (*Kiln ↔ Blender Bridge*) plugin to export all `.blend` files under `art/` into `resources/models/` via `blender --background <file.blend> --python tools/blender/export_glb.py -- --output <out.glb>` and run `game check` in one action.
+In [NSGo Launcher](https://github.com/nsgo-dev/nsgo-launcher), enable the **`kiln-blender-sync`** (*Kiln ↔ Blender Bridge*) plugin to export all `.blend` files under `art/` into `resources/models/` via `blender --background <file.blend> --python tools/blender/export_glb.py -- --output <out.glb>` and run `game check` in one action.
 
 ### Handling common source-tool quirks
 

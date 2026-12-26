@@ -42,7 +42,7 @@
 - **純 Go・6 ターゲット対応**：`cgo` なしで macOS、iOS、Windows、Linux、Android、Web へビルド（[プラットフォーム対応](../../docs/public/en/platforms.md)）。
 - **2D・3D 共通基盤**：固定ステップループ、入力、サウンドミキサー、アセット管理、シーン遷移を共有し、1 つのゲームで 2D と 3D を自由に混在。
 - **ゲーム以外の 3D 用途**：glTF・PBR・CSG シーンをタイムライン再生し、GPU またはヘッドレスで描画（[scenemodel](../../docs/public/en/scenemodel.md)、[render3d](../../docs/public/en/render3d.md)、[cutscene](../../docs/public/en/cutscene.md)）。
-- **ビジュアルエディタ＆ランチャー**：`go tool game editor` や単体デスクトップアプリで 2D/3D シーンをライブ編集（[エディタ](../../docs/public/en/editor.md)、[ランチャー](../../docs/public/en/launcher.md)）。
+- **ビジュアルエディタ**：`go tool game editor` や単体デスクトップアプリで 2D/3D シーンをライブ編集（[エディタ](../../docs/public/en/editor.md)）。
 - **すべてプレーンテキスト YAML**：シーン、プレハブ、マテリアル、アニメーション、データ表、設定をスキーマ検証付き YAML で管理（[ファイル形式](../../docs/public/en/formats.md)）。
 - **AI コーディングエージェント対応**：`llms.txt`、JSON Schema、[`mcp`](../../docs/public/en/mcp.md) 実行時検査、[`statedump`](../../docs/public/en/statedump.md) 差分、[Agent Skill](../../docs/public/en/agent-skill.md) を同梱。
 
@@ -90,7 +90,7 @@ bunx skills add nsgo-dev/nsgo-game
 | **ゲームプレイ** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI・L10n** | `gameui`, `l10n`, `a11y` |
 | **オンライン** | `online/netplay`, `online/voice`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/httpfetch`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **エディタ・ツール** | `editor`, `launcher` ([Launcher](../../docs/public/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **エディタ・ツール** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `softraster`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## テンプレートとサンプル
 

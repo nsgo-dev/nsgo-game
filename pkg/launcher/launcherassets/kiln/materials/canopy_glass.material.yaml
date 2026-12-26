@@ -1,8 +1,0 @@
-type: material
-version: 1
-name: Tinted Canopy Glass
-baseColor: '#0e2238'
-metallic: 0.22
-roughness: 0.08
-clearcoat: 1.0
-clearcoatRoughness: 0.04
