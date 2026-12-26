@@ -4011,6 +4011,19 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		return e.textureUV(n.Offset, n.Scale, n.Rotation, int(resolved.UVSet))
 	}
 
+	// lobeUV returns the UV set and transform Renderer samples the extension texture of slot at: its own when the material has LobeUVs, and the base color texture's otherwise.
+	lobeUV := func(slot int) exportGLTFTextureUV {
+		if _, ok := vertexTextureUV(&m); m.LobeUVs == nil && (!ok || m.UVTexCoord > 1) {
+			return materialUV()
+		}
+		uvs, _ := slotTextureUVs(&m)
+		uv := uvs[min(slot, slotUVCount-1)]
+		if slot == slotUVCount && m.LobeUVs != nil {
+			uv = withoutUVPivot(m.LobeUVs.Anisotropy)
+		}
+		return e.textureUV(uv.Transform.Offset, uv.Transform.Scale, uv.Transform.Rotation, int(uv.UVSet))
+	}
+
 	exportedAnyTex := false
 	exportSlot := func(tex *Texture, slotLabel string) (int, bool, error) {
 		if tex == nil {
@@ -4149,19 +4162,19 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		} else if ok {
 			tr.TransmissionTexture = &exportGLTFTextureInfo{
 				Index:               texIdx,
-				exportGLTFTextureUV: materialUV(),
+				exportGLTFTextureUV: lobeUV(slotUVTransmission),
 			}
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_transmission", tr)
 		e.extUsed["KHR_materials_transmission"] = true
 	}
 	// lobeSlot exports tex as an extension's texture info, nil when it is nil or has no image/KTX2 payload.
-	lobeSlot := func(tex *Texture, slotLabel string) (*exportGLTFTextureInfo, error) {
+	lobeSlot := func(tex *Texture, slot int, slotLabel string) (*exportGLTFTextureInfo, error) {
 		texIdx, ok, err := exportSlot(tex, slotLabel)
 		if err != nil || !ok {
 			return nil, err
 		}
-		return &exportGLTFTextureInfo{Index: texIdx, exportGLTFTextureUV: materialUV()}, nil
+		return &exportGLTFTextureInfo{Index: texIdx, exportGLTFTextureUV: lobeUV(slot)}, nil
 	}
 	if m.Clearcoat > 0 || m.ClearcoatTexture != nil || m.ClearcoatRoughnessTexture != nil || m.ClearcoatNormalTexture != nil {
 		cc := exportGLTFClearcoat{
@@ -4169,10 +4182,10 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			ClearcoatRoughnessFactor: cleanFloat32(m.ClearcoatRoughness),
 		}
 		var err error
-		if cc.ClearcoatTexture, err = lobeSlot(m.ClearcoatTexture, "clearcoat texture"); err != nil {
+		if cc.ClearcoatTexture, err = lobeSlot(m.ClearcoatTexture, slotUVClearcoat, "clearcoat texture"); err != nil {
 			return -1, err
 		}
-		if cc.ClearcoatRoughnessTexture, err = lobeSlot(m.ClearcoatRoughnessTexture, "clearcoat roughness texture"); err != nil {
+		if cc.ClearcoatRoughnessTexture, err = lobeSlot(m.ClearcoatRoughnessTexture, slotUVClearcoatRoughness, "clearcoat roughness texture"); err != nil {
 			return -1, err
 		}
 		if texIdx, ok, err := exportSlot(m.ClearcoatNormalTexture, "clearcoat normal texture"); err != nil {
@@ -4180,7 +4193,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		} else if ok {
 			info := &exportGLTFNormalTextureInfo{
 				Index:               texIdx,
-				exportGLTFTextureUV: materialUV(),
+				exportGLTFTextureUV: lobeUV(slotUVClearcoatNormal),
 			}
 			if sc := cleanFloat32(m.ClearcoatNormalScale); sc != 1 {
 				info.Scale = &sc
@@ -4196,10 +4209,10 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			SheenRoughnessFactor: cleanFloat32(m.Sheen.Roughness),
 		}
 		var err error
-		if sh.SheenColorTexture, err = lobeSlot(m.SheenColorTexture, "sheen color texture"); err != nil {
+		if sh.SheenColorTexture, err = lobeSlot(m.SheenColorTexture, slotUVSheenColor, "sheen color texture"); err != nil {
 			return -1, err
 		}
-		if sh.SheenRoughnessTexture, err = lobeSlot(m.SheenRoughnessTexture, "sheen roughness texture"); err != nil {
+		if sh.SheenRoughnessTexture, err = lobeSlot(m.SheenRoughnessTexture, slotUVSheenRoughness, "sheen roughness texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_sheen", sh)
@@ -4212,10 +4225,10 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			ColorFactor: [3]float32{cleanFloat32(ss.Color[0]), cleanFloat32(ss.Color[1]), cleanFloat32(ss.Color[2])},
 		}
 		var err error
-		if dt.Texture, err = lobeSlot(m.SubsurfaceTexture, "diffuse transmission texture"); err != nil {
+		if dt.Texture, err = lobeSlot(m.SubsurfaceTexture, slotUVSubsurface, "diffuse transmission texture"); err != nil {
 			return -1, err
 		}
-		if dt.ColorTexture, err = lobeSlot(m.SubsurfaceColorTexture, "diffuse transmission color texture"); err != nil {
+		if dt.ColorTexture, err = lobeSlot(m.SubsurfaceColorTexture, slotUVSubsurfaceColor, "diffuse transmission color texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_diffuse_transmission", dt)
@@ -4234,7 +4247,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			vol.ThicknessFactor, vol.AttenuationDistance = m.Subsurface.Radius, m.Subsurface.Radius
 		}
 		var err error
-		if vol.ThicknessTexture, err = lobeSlot(m.ThicknessTexture, "thickness texture"); err != nil {
+		if vol.ThicknessTexture, err = lobeSlot(m.ThicknessTexture, slotUVThickness, "thickness texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_volume", vol)
@@ -4250,10 +4263,10 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			SpecularColorFactor: [3]float32{cleanFloat32(sp.Color.X), cleanFloat32(sp.Color.Y), cleanFloat32(sp.Color.Z)},
 		}
 		var err error
-		if spec.SpecularTexture, err = lobeSlot(m.SpecularTexture, "specular texture"); err != nil {
+		if spec.SpecularTexture, err = lobeSlot(m.SpecularTexture, slotUVSpecular, "specular texture"); err != nil {
 			return -1, err
 		}
-		if spec.SpecularColorTexture, err = lobeSlot(m.SpecularColorTexture, "specular color texture"); err != nil {
+		if spec.SpecularColorTexture, err = lobeSlot(m.SpecularColorTexture, slotUVSpecularColor, "specular color texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_specular", spec)
@@ -4267,7 +4280,7 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 		}
 		aniso := exportGLTFAnisotropy{AnisotropyStrength: cleanFloat32(strength), AnisotropyRotation: cleanFloat32(rotation)}
 		var err error
-		if aniso.AnisotropyTexture, err = lobeSlot(m.AnisotropyTexture, "anisotropy texture"); err != nil {
+		if aniso.AnisotropyTexture, err = lobeSlot(m.AnisotropyTexture, slotUVCount, "anisotropy texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_anisotropy", aniso)
@@ -4281,10 +4294,10 @@ func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {
 			IridescenceThicknessMaximum: cleanFloat32(ir.ThicknessMaximum),
 		}
 		var err error
-		if irid.IridescenceTexture, err = lobeSlot(m.IridescenceTexture, "iridescence texture"); err != nil {
+		if irid.IridescenceTexture, err = lobeSlot(m.IridescenceTexture, slotUVIridescence, "iridescence texture"); err != nil {
 			return -1, err
 		}
-		if irid.IridescenceThicknessTexture, err = lobeSlot(m.IridescenceThicknessTexture, "iridescence thickness texture"); err != nil {
+		if irid.IridescenceThicknessTexture, err = lobeSlot(m.IridescenceThicknessTexture, slotUVIridescenceThickness, "iridescence thickness texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_iridescence", irid)
@@ -4337,6 +4350,18 @@ func exportedUVSet(m *Material) (field string, set int) {
 	} {
 		if s.tex != nil && s.uv.UVSet == 1 {
 			return s.field, 1
+		}
+	}
+	if m.LobeUVs != nil {
+		textures := slotUVTextures(m)
+		for i, uv := range m.LobeUVs.slots() {
+			tex := m.AnisotropyTexture
+			if i < len(lobeUVFields)-1 {
+				tex = textures[slotUVCoreCount+i]
+			}
+			if tex != nil && uv.UVSet == 1 {
+				return "LobeUVs." + lobeUVFields[i] + ".UVSet", 1
+			}
 		}
 	}
 	return "", 0

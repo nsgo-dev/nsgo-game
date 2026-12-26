@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"bytes"
 	"fmt"
+	"image"
 	"image/png"
 	"slices"
 	"testing"
@@ -199,12 +200,13 @@ layers:
 			t.Fatal(err)
 		}
 		for _, d := range built.Drawables {
-			// Maps at two transforms keep the material on the surface-map pipeline.
+			// An alpha map keeps the material on the surface-map pipeline.
+			d.Parts[0].Material.AlphaMap = &Texture{Image: image.NewNRGBA(image.Rect(0, 0, 1, 1))}
 			d.Parts[0].Material.UVTexCoord = 1
 			d.Parts[0].Material.SlotUVs.Normal.Transform.Offset[0] = 0.25
 			d.Parts[0].Material.SlotUVs.Occlusion.Transform.Offset[0] = 0.5
 			if !drawsSurfaceMaps(&d.Parts[0].Material) {
-				t.Fatal("a material reading UV set 1 at two transforms does not draw surface maps")
+				t.Fatal("a material with an alpha map does not draw surface maps")
 			}
 		}
 		sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)

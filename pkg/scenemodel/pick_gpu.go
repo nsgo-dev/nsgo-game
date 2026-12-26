@@ -297,6 +297,8 @@ type gpuPickPipelineKey struct {
 type gpuPickPartKey struct {
 	drawable  *Drawable
 	partIndex int
+	// uvSet is the UV set of the vertex UVs (withVertexUVs).
+	uvSet uint8
 }
 
 type gpuPickTexEntry struct {
@@ -335,7 +337,7 @@ type gpuPickDraw struct {
 // displacement, and both forward-Z and reversed-Z cameras.
 //
 // Notes and caveats:
-//   - Alpha-mask sampling uses UV0 + UVTransform; Material.Triplanar projection
+//   - Alpha-mask sampling uses the UVs of the base color texture; Material.Triplanar projection
 //     and per-vertex COLOR_0 alpha modulation are not evaluated in the ID pass.
 //   - Instanced draws share a single pipeline FrontFace derived from the entry
 //     Model matrix; if individual instance transforms mix positive and negative
@@ -1211,7 +1213,11 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 					continue
 				}
 				dynamic := d.Skin != nil || part.morph != nil || part.cloth != nil || part.softBody != nil
-				gm, err := p.meshForPart(d, pi, posed, dynamic)
+				var uvSet uint8
+				if part.Material.AlphaMode == render3d.AlphaMask && e.AlphaTexture == nil && e.AlphaGPUTexture == nil {
+					uvSet = vertexUVSet(&part.Material)
+				}
+				gm, err := p.meshForPart(d, pi, uvSet, posed, dynamic)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -1234,7 +1240,8 @@ func (p *GPUPicker) prepareDraws(entries []GPUPickEntry, _ bool) ([]gpuPickDraw,
 				alphaMask := part.Material.AlphaMode == render3d.AlphaMask || e.AlphaMask
 				alphaFac := part.Material.BaseColor.W
 				alphaCut := sanitizeAlphaCutoff(part.Material.AlphaCutoff)
-				uvTrans, _ := materialUVTransform(&part.Material)
+				uvTrans, uvRotation := materialUVTransform(&part.Material)
+				uvTrans.Rotation = uvRotation
 				var texBG *gpu.BindGroup
 				if alphaMask {
 					if e.HasAlphaFactor {
@@ -1411,8 +1418,9 @@ func resolvePickCullMode(doubleSided, cullFront bool) gpu.CullMode {
 	return gpu.CullBack
 }
 
-func (p *GPUPicker) meshForPart(d *Drawable, pi int, posed render3d.Mesh, dynamic bool) (*render3d.GPUMesh, error) {
-	key := gpuPickPartKey{drawable: d, partIndex: pi}
+func (p *GPUPicker) meshForPart(d *Drawable, pi int, uvSet uint8, posed render3d.Mesh, dynamic bool) (*render3d.GPUMesh, error) {
+	posed = withVertexUVs(posed, uvSet)
+	key := gpuPickPartKey{drawable: d, partIndex: pi, uvSet: uvSet}
 	if cached, ok := p.partMeshes[key]; ok {
 		if cached != nil && cached.Valid() {
 			if !dynamic {
@@ -1724,6 +1732,18 @@ func buildGPUPickWGSL(instanced bool, displaceWGSL string) string {
 @group(1) @binding(0) var t_alpha: texture_2d<f32>;
 @group(1) @binding(1) var s_alpha: sampler;
 
+// pick_uv takes a vertex's UVs through the alpha texture's transform, whose rotation is in alpha_params.w.
+fn pick_uv(uv: vec2<f32>) -> vec2<f32> {
+	let s = uv * u_pick.uv_transform.xy;
+	let rot = u_pick.alpha_params.w;
+	if (rot != 0.0) {
+		let c = cos(rot);
+		let sn = sin(rot);
+		return vec2<f32>(c * s.x + sn * s.y, -sn * s.x + c * s.y) + u_pick.uv_transform.zw;
+	}
+	return s + u_pick.uv_transform.zw;
+}
+
 fn pack_pick_id(id: u32) -> vec4<f32> {
 	let r = f32(id & 255u) / 255.0;
 	let g = f32((id >> 8u) & 255u) / 255.0;
@@ -1763,7 +1783,7 @@ fn vs_pick_instanced(in: PickInstancedIn, @builtin(instance_index) inst_idx: u32
 	var out: PickInstancedOut;
 	out.clip = u_pick.view_proj * world;
 	out.color_id = pack_pick_id(u_pick.id_info.x + inst_idx);
-	out.uv = in.uv * u_pick.uv_transform.xy + u_pick.uv_transform.zw;
+	out.uv = pick_uv(in.uv);
 	return out;
 }
 
@@ -1799,7 +1819,7 @@ fn vs_pick(in: PickVertexIn) -> PickOut {
 	let world = u_pick.model * vec4<f32>(p, 1.0);
 	var out: PickOut;
 	out.clip = u_pick.view_proj * world;
-	out.uv = in.uv * u_pick.uv_transform.xy + u_pick.uv_transform.zw;
+	out.uv = pick_uv(in.uv);
 	return out;
 }
 
@@ -1830,9 +1850,8 @@ func encodePickUniform(dst []byte, cropVP math3d.Mat4, d *gpuPickDraw) {
 		alphaFac = 1
 	}
 	alphaCut := sanitizeAlphaCutoff(d.alphaCut)
-	putVec4Pick(dst[128:144], math3d.Vec4{X: alphaFac, Y: alphaCut, Z: useMask, W: 0})
-
-	uvt := d.uvTrans.Normalized()
+	uvt := withoutUVPivot(render3d.TextureUV{Transform: d.uvTrans}).Transform
+	putVec4Pick(dst[128:144], math3d.Vec4{X: alphaFac, Y: alphaCut, Z: useMask, W: uvt.Rotation})
 	putVec4Pick(dst[144:160], math3d.Vec4{X: uvt.Scale[0], Y: uvt.Scale[1], Z: uvt.Offset[0], W: uvt.Offset[1]})
 
 	var dispParams math3d.Vec4

@@ -22,7 +22,7 @@ type ShadowCutout struct {
 	Cutoff float32
 	// Hash leaves out fragments whose alpha is at or below the main pass's alpha-hash threshold, evaluated at the shadow map texel so the pattern stays fixed to the light.
 	Hash bool
-	// UVTransform scales and offsets the texture coordinates; a zero Scale is the identity.
+	// UVTransform scales, turns and offsets the texture coordinates; a zero Scale is the identity. Triplanar projection leaves out its Rotation and Center.
 	UVTransform UVTransform
 	// Triplanar samples Texture by object-space box projection of the vertex positions and normals through UVTransform instead of at the mesh UVs.
 	Triplanar bool
@@ -104,10 +104,10 @@ func (v shadowCutoutVertex) stage(shader string, texGroup int) (src, entry strin
 	return src, entry, layout, label, err
 }
 
-// shadowCutoutDataSize is the byte size of the cutout block that follows a caster's matrices in its uniform slot: params (alpha, cutoff, triplanar, hash) and the UV transform.
+// shadowCutoutDataSize is the byte size of the cutout block that follows a caster's matrices in its uniform slot: params (alpha, cutoff, triplanar or UV rotation, hash) and the UV scale and offset. Params.z is 1 for triplanar projection, and otherwise the UV rotation less whole turns, so that it is never positive.
 const shadowCutoutDataSize = 32
 
-// encodeShadowCutout writes c's params and UV transform into dst[:shadowCutoutDataSize], with every value made safe for the shader: a NaN alpha becomes 1, a NaN cutoff 0.5 and an infinite one 2 (discarding every fragment), and non-finite UV scale and offset components 1 and 0.
+// encodeShadowCutout writes c's params and UV transform into dst[:shadowCutoutDataSize], with every value made safe for the shader: a NaN alpha becomes 1, a NaN cutoff 0.5 and an infinite one 2 (discarding every fragment), and non-finite UV scale components 1 and offset and rotation ones 0.
 func encodeShadowCutout(dst []byte, c ShadowCutout) {
 	alpha := c.Alpha
 	if alpha != alpha {
@@ -122,28 +122,36 @@ func encodeShadowCutout(dst []byte, c ShadowCutout) {
 	case math.IsInf(float64(cutoff), 1):
 		cutoff = 2
 	}
-	var triplanar, hash float32
+	uvt := c.UVTransform.withoutCenter()
+	var mapping, hash float32
 	if c.Triplanar {
-		triplanar = 1
+		uvt = c.UVTransform.Sanitized().Normalized()
+		mapping = 1
+	} else if mapping = float32(math.Mod(float64(uvt.Rotation), 2*math.Pi)); mapping > 0 {
+		mapping -= 2 * math.Pi
 	}
 	if c.Hash {
 		hash = 1
 	}
-	uvt := c.UVTransform.Normalized()
-	for i := range uvt.Scale {
-		if !finite(uvt.Scale[i]) {
-			uvt.Scale[i] = 1
-		}
-		if !finite(uvt.Offset[i]) {
-			uvt.Offset[i] = 0
-		}
-	}
-	putVec4(dst[0:16], math3d.Vec4{X: clamp01f(alpha), Y: cutoff, Z: triplanar, W: hash})
+	putVec4(dst[0:16], math3d.Vec4{X: clamp01f(alpha), Y: cutoff, Z: mapping, W: hash})
 	putVec4(dst[16:32], math3d.Vec4{X: uvt.Scale[0], Y: uvt.Scale[1], Z: uvt.Offset[0], W: uvt.Offset[1]})
 }
 
+// shadowCutoutUVWGSL declares shadow_cutout_uv, which takes a vertex's UVs through the transform encodeShadowCutout writes, scaling before turning as KHR_texture_transform does.
+const shadowCutoutUVWGSL = `fn shadow_cutout_uv(uv: vec2<f32>, params: vec4<f32>, uv_transform: vec4<f32>) -> vec2<f32> {
+	let s = uv * uv_transform.xy;
+	if (params.z < 0.0) {
+		let c = cos(params.z);
+		let sn = sin(params.z);
+		return vec2<f32>(c * s.x + sn * s.y, -sn * s.x + c * s.y) + uv_transform.zw;
+	}
+	return s + uv_transform.zw;
+}
+
+`
+
 // shadowCutoutCommonWGSL declares the cutout vertex inputs and output and shadow_cutout_vertex, which each shadow map's cutout vertex entries vs_shadow_cutout and vs_shadow_cutout_colored return through.
-const shadowCutoutCommonWGSL = `struct ShadowCutoutVertexIn {
+const shadowCutoutCommonWGSL = shadowCutoutUVWGSL + `struct ShadowCutoutVertexIn {
 	@location(0) pos: vec3<f32>,
 	@location(1) normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
@@ -168,7 +176,7 @@ struct ShadowCutoutVertexOut {
 fn shadow_cutout_vertex(clip: vec4<f32>, world_pos: vec3<f32>, pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, color_alpha: f32, params: vec4<f32>, uv_transform: vec4<f32>) -> ShadowCutoutVertexOut {
 	var out: ShadowCutoutVertexOut;
 	out.clip = clip;
-	out.uv = uv * uv_transform.xy + uv_transform.zw;
+	out.uv = shadow_cutout_uv(uv, params, uv_transform);
 	out.local_pos = pos;
 	out.local_normal = normal;
 	out.params = vec4<f32>(params.x * color_alpha, params.y, params.z, params.w);

@@ -575,7 +575,7 @@ func hlodBakePartFromScenePart(objectID string, p *Part, worldMat math3d.Mat4) r
 		mesh.LinearColors = p.VertexColors
 	}
 	uvTransform, uvRotation := m.UVTransform, m.UVRotation
-	if _, ok := sharedUVs(m); ok {
+	if _, ok := vertexTextureUV(m); ok {
 		uvTransform, uvRotation = materialUVTransform(m)
 	}
 	texImg := func(t *Texture) image.Image {

@@ -86,7 +86,7 @@ func (r *Renderer) cpuSkinReason(pr *partRecord) CPUSkinReason {
 		}
 	}
 	m := &pr.part.Material
-	if drawsFeatures(m) || drawsClearcoatMaps(m) || hasPerMaterialShading(m) || (pr.drawsSurfaceMaps() && !drawsToon(m)) {
+	if drawsFeatures(m) || drawsClearcoatMaps(m) || hasPerMaterialShading(m) || (drawsSurfaceMaps(m) && !drawsToon(m)) || pr.drawsSlotUVs() {
 		return CPUSkinMaterial
 	}
 	if r.vsmShadow != nil || r.hasContactShadows() || (r.transShadow != nil && isColoredShadowCaster(m)) {
@@ -173,7 +173,7 @@ func (r *Renderer) ensureGPUSkinOutline(pr *partRecord, li int) error {
 
 // skinnedPassDraw is partDrawPipelineAndGroup for a part the GPU skins: the skinned variant of the pipeline pr draws with in place of base, and the draw group that also holds its bones, to bind with bindDraw. Both are nil when either cannot be made.
 func (r *Renderer) skinnedPassDraw(pr *partRecord, pd *partDraw, rd render3d.ResolvedDraw, base *gpu.Pipeline) (*gpu.Pipeline, *gpu.BindGroup) {
-	pipe, _ := r.partDrawPipelineAndGroup(pr, pd, base)
+	pipe, _ := r.partDrawPipelineAndGroup(nil, pr, pd, rd.MeshID, base)
 	if pipe = r.skinnedPipeline(pipe); pipe == nil {
 		return nil, nil
 	}

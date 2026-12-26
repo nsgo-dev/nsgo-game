@@ -504,8 +504,13 @@ func TestGLTFPrimitiveCacheInstancesOwnTheirData(t *testing.T) {
 				prim.Normals = nil
 			}
 			if bakedUVs {
-				// A skinned part bakes the base color's transformed UVs into its mesh, and one with a material file of its own does not.
-				doc.Materials[0].BaseColorTexture = &gltf.TextureRef{TextureIndex: 0, Transform: &gltf.TextureTransform{Offset: [2]float32{0.25, 0}, Scale: [2]float32{2, 2}}}
+				// A skinned part bakes the transformed UVs its maps share into its mesh, and one with a material file of its own does not.
+				gm := &doc.Materials[0]
+				transform := &gltf.TextureTransform{Offset: [2]float32{0.25, 0}, Scale: [2]float32{2, 2}}
+				gm.BaseColorTexture = &gltf.TextureRef{TextureIndex: 0, Transform: transform}
+				normal := *gm.NormalTexture
+				normal.Transform = transform
+				gm.NormalTexture = &normal
 			}
 			resolver := modelAndMaterialResolver{
 				models: map[string]*gltf.Document{"models/hero.glb": doc},

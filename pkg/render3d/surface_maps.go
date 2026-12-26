@@ -90,6 +90,16 @@ func (t UVTransform) Affine2x3() [6]float32 {
 	return [6]float32{m00, m01, m02, m10, m11, m12}
 }
 
+// withoutCenter returns t normalized and with finite components, turning and scaling about the origin instead of Center while mapping every coordinate where t does.
+func (t UVTransform) withoutCenter() UVTransform {
+	t = t.Sanitized().Normalized()
+	if t.Center != (math3d.Vec2{}) {
+		a := t.Affine2x3()
+		t.Offset, t.Center = [2]float32{a[2], a[5]}, math3d.Vec2{}
+	}
+	return t
+}
+
 // Matrix3 returns the column-major 3x3 homogeneous matrix equivalent to
 // [UVTransform.Affine2x3], matching [gltf.TextureTransform.Matrix] when Center is zero.
 func (t UVTransform) Matrix3() math3d.Mat3 {

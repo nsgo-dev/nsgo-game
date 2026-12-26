@@ -1,12 +1,15 @@
 package scenemodel_test
 
 import (
+	"image"
+	"image/color"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
-// TestTurnedNormalMapDrawsTheSameOnBothPipelines draws a grid's normal map through a transform on the standard pipeline and, with an occlusion map of strength 0 read through another transform, on the surface-map one, which must light it the same (#5171).
+// TestTurnedNormalMapDrawsTheSameOnBothPipelines draws a grid's normal map through a transform on the standard pipeline and, with a white alpha map, on the surface-map one, which must light it the same (#5171).
 func TestTurnedNormalMapDrawsTheSameOnBothPipelines(t *testing.T) {
 	for name, transform := range map[string]*gltf.TextureTransform{
 		"plain":    nil,
@@ -17,8 +20,9 @@ func TestTurnedNormalMapDrawsTheSameOnBothPipelines(t *testing.T) {
 			s := uvSetScene{maps: "n", set: set, transform: transform, noCoat: true, noBlocker: true, noShadows: true}
 			standard := s.render(t)
 			built, part := s.build(t)
-			part.Material.OcclusionTexture, part.Material.OcclusionStrength = part.Material.NormalTexture, 0
-			part.Material.SlotUVs.Occlusion.Transform.Offset[0] = 0.5
+			white := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+			white.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			part.Material.AlphaMap = &scenemodel.Texture{Image: white}
 			if n := pixelsDiffer(standard, renderUVSetScene(t, built, s.kind), 8); n > 20 {
 				t.Errorf("%s on set %d: %d pixels differ between the pipelines", name, set, n)
 			}

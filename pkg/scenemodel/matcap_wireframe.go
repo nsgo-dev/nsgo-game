@@ -743,7 +743,7 @@ func (r *Renderer) drawPerMaterialShading(pass *gpu.RenderPass, st *drawState, p
 		if isFinite32(m.UVRotation) {
 			uvRot = m.UVRotation
 		}
-		if _, ok := sharedUVs(m); ok {
+		if _, ok := vertexTextureUV(m); ok {
 			uvTransform, uvRot = materialUVTransform(m)
 		}
 		dw := aKey.depthWrite

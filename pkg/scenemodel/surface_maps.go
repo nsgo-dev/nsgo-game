@@ -45,140 +45,9 @@ func hasSurfaceExtras(m *Material) bool {
 		m.EnvMap != nil
 }
 
-// sharedUVs returns the UV set and transform that every core map of m reads when they are the same, the set is not 0 and the standard pipelines can draw it, which sample every map at one vertex UV: Renderer uploads that set as the vertex UV of the parts drawing m (vertexUVSet) and transforms it by materialUVTransform. ok is false for a material on UV set 0, one whose maps read different sets or transforms, one with a transform pivot, and one that needs the surface-map pipeline for another reason.
-func sharedUVs(m *Material) (uv render3d.TextureUV, ok bool) {
-	raw := &m.SlotUVs
-	if m.UVTexCoord != 1 && raw.BaseColor.UVSet == 0 && raw.MetallicRoughness.UVSet == 0 && raw.Normal.UVSet == 0 && raw.Occlusion.UVSet == 0 && raw.Emissive.UVSet == 0 {
-		return render3d.TextureUV{}, false
-	}
-	if m.Shader != nil || m.ShaderGraph != nil || m.Triplanar || hasSurfaceExtras(m) {
-		return render3d.TextureUV{}, false
-	}
-	resolved := resolveMaterialSlotUVs(m)
-	// Without a map the set is the material's own.
-	uv = resolved.BaseColor
-	found := false
-	for _, s := range [...]struct {
-		tex           *Texture
-		raw, resolved render3d.TextureUV
-	}{
-		{m.BaseColorTexture, raw.BaseColor, resolved.BaseColor},
-		{m.MetallicRoughnessTexture, raw.MetallicRoughness, resolved.MetallicRoughness},
-		{m.NormalTexture, raw.Normal, resolved.Normal},
-		{m.OcclusionTexture, raw.Occlusion, resolved.Occlusion},
-		{m.EmissiveTexture, raw.Emissive, resolved.Emissive},
-	} {
-		if s.tex == nil && s.raw.Sanitized().IsIdentity() {
-			continue
-		}
-		if found && !textureUVEqual(s.resolved, uv) {
-			return render3d.TextureUV{}, false
-		}
-		uv, found = s.resolved, true
-	}
-	if uv.UVSet == 0 || !uv.Transform.IsIdentity() && uv.Transform.Center != (math3d.Vec2{}) {
-		return render3d.TextureUV{}, false
-	}
-	return uv, true
-}
-
-// vertexUVSet returns the UV set Renderer uploads as the vertex UVs of the parts drawing m: the one sharedUVs returns, or 0.
-func vertexUVSet(m *Material) uint8 {
-	uv, _ := sharedUVs(m)
-	return uv.UVSet
-}
-
-// materialUVTransform returns the scale and offset, and the rotation in radians, the standard pipelines transform the vertex UVs of the parts drawing m by: those of the maps' shared UVs (sharedUVs), or UVTransform with UVRotation.
-func materialUVTransform(m *Material) (render3d.UVTransform, float32) {
-	if uv, ok := sharedUVs(m); ok {
-		n := uv.Transform.Normalized()
-		return render3d.UVTransform{Scale: n.Scale, Offset: n.Offset}, n.Rotation
-	}
-	tf := sanitizeUVTransform(m.UVTransform)
-	switch {
-	case isFinite32(m.UVRotation) && m.UVRotation != 0:
-		return tf, m.UVRotation
-	case isFinite32(m.UVTransform.Rotation):
-		return tf, m.UVTransform.Rotation
-	}
-	return tf, 0
-}
-
-// drawsSurfaceMaps reports whether pr draws on the surface-map pipeline. A material whose maps share another set than 0 does too while the part's vertex UVs still hold set 0, which syncVertexUVSets leaves so for a frame when the mesh of the set is uploading, since that pipeline reads the sets on its own.
-func (pr *partRecord) drawsSurfaceMaps() bool {
-	m := &pr.part.Material
-	return drawsSurfaceMaps(m) || pr.uvSet == 0 && vertexUVSet(m) != 0
-}
-
-// drawsSurfaceMaps reports whether m requires scenemodel's surface-map pipeline:
-// distinct per-slot UV transforms/channels, a non-zero pivot Center
-// on a non-identity UVTransform, AlphaMap, BumpMap, vertex DisplacementMap,
-// Detail maps, AnisotropyFlowMap, or per-material EnvMap override. Materials whose
-// active slots share one UV set and transform (UVTransform and UVRotation on set 0,
-// sharedUVs on another) with Center == (0, 0)
-// remain on the standard PBR path (preserving shadows, clearcoat, decals, SSAO,
-// depth, instancing, transmission, toon, and GPU skinning).
+// drawsSurfaceMaps reports whether m requires scenemodel's surface-map pipeline: it has an AlphaMap, BumpMap, vertex DisplacementMap, Detail map, AnisotropyFlowMap or per-material EnvMap override (hasSurfaceExtras). A material whose maps only read UV sets or transforms of their own stays on the standard pipelines (slot_uvs.go), with their shadows, lobes, decals, SSAO, transmission and toon shading.
 func drawsSurfaceMaps(m *Material) bool {
-	if m == nil || m.Shader != nil || m.ShaderGraph != nil || m.Triplanar {
-		return false
-	}
-	if hasSurfaceExtras(m) {
-		return true
-	}
-	if _, ok := sharedUVs(m); ok {
-		return false
-	}
-	if m.UVTexCoord == 1 {
-		return true
-	}
-	globalTF := m.UVTransform.Sanitized()
-	if globalTF.Rotation == 0 && isFinite32(m.UVRotation) && m.UVRotation != 0 {
-		globalTF.Rotation = m.UVRotation
-	}
-	if !globalTF.IsIdentity() && globalTF.Center != (math3d.Vec2{}) {
-		return true
-	}
-	baseGlobal := render3d.TextureUV{Transform: globalTF, UVSet: 0}
-	resolved := resolveMaterialSlotUVs(m)
-	if resolved.UsesUV2() {
-		return true
-	}
-	activeCore := [5]struct {
-		tex  *Texture
-		slot render3d.TextureUV
-	}{
-		{m.BaseColorTexture, resolved.BaseColor},
-		{m.MetallicRoughnessTexture, resolved.MetallicRoughness},
-		{m.NormalTexture, resolved.Normal},
-		{m.OcclusionTexture, resolved.Occlusion},
-		{m.EmissiveTexture, resolved.Emissive},
-	}
-	for _, s := range activeCore {
-		if s.tex == nil {
-			continue
-		}
-		if !textureUVEqual(s.slot, baseGlobal) {
-			return true
-		}
-		if !s.slot.Transform.IsIdentity() && s.slot.Transform.Center != (math3d.Vec2{}) {
-			return true
-		}
-	}
-	rawSlots := [render3d.SurfaceMapSlotCount]render3d.TextureUV{
-		m.SlotUVs.BaseColor, m.SlotUVs.MetallicRoughness, m.SlotUVs.Normal,
-		m.SlotUVs.Occlusion, m.SlotUVs.Emissive, m.SlotUVs.Alpha,
-		m.SlotUVs.Bump, m.SlotUVs.Displacement, m.SlotUVs.Detail, m.SlotUVs.FlowMap,
-	}
-	for _, s := range rawSlots {
-		s = s.Sanitized()
-		if s.UVSet == 1 {
-			return true
-		}
-		if !s.Transform.IsIdentity() && (!textureUVEqual(s, baseGlobal) || s.Transform.Center != (math3d.Vec2{})) {
-			return true
-		}
-	}
-	return false
+	return m != nil && m.Shader == nil && m.ShaderGraph == nil && !m.Triplanar && hasSurfaceExtras(m)
 }
 
 // resolveMaterialSlotUVs merges global Material.UVTransform / UVRotation /
@@ -2115,7 +1984,7 @@ func (r *Renderer) encodeSceneSurfaceUniform(
 }
 
 func (r *Renderer) drawSurfaceMapPart(pass *gpu.RenderPass, st *drawState, pr *partRecord, mesh *sharedMesh, rd render3d.ResolvedDraw) bool {
-	if r == nil || r.dev == nil || r.dev.IsLost() || r.surfaceMaps == nil || pr == nil || pr.part == nil || pr.trans || pr.draw.lm != nil || drawsToon(&pr.part.Material) || (pr.skin != nil && pr.skin.gpuActive() && !pr.isUnskinnedLOD(rd.LODIndex)) || !pr.drawsSurfaceMaps() {
+	if r == nil || r.dev == nil || r.dev.IsLost() || r.surfaceMaps == nil || pr == nil || pr.part == nil || pr.trans || pr.draw.lm != nil || drawsToon(&pr.part.Material) || (pr.skin != nil && pr.skin.gpuActive() && !pr.isUnskinnedLOD(rd.LODIndex)) || !drawsSurfaceMaps(&pr.part.Material) {
 		return false
 	}
 	if rd.InvertDither {

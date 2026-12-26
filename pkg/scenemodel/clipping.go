@@ -61,6 +61,8 @@ type sceneClipState struct {
 	scratch        [sceneClipTransDrawUniformSize]byte
 	// skinned holds, by the pipeline it was derived from (clipped or not), each variant that skins its vertices on the GPU (Renderer.skinnedPipeline).
 	skinned map[*gpu.Pipeline]*gpu.Pipeline
+	// slotUVs holds the variants whose maps read UVs of their own (Renderer.slotUVPipeline), or the base pipeline itself where it needs none.
+	slotUVs map[slotUVPipeKey]*gpu.Pipeline
 }
 
 // SetClipPlanes sets the renderer's global world-space clipping planes.
@@ -111,6 +113,7 @@ func (s *sceneClipState) prune(base *gpu.Pipeline) {
 	}
 	delete(s.descs, base)
 	s.pruneSkinned(base)
+	s.pruneSlotUVs(base)
 	if cp := s.pipes[base]; cp != nil {
 		delete(s.descs, cp)
 		s.pruneSkinned(cp)
@@ -284,6 +287,12 @@ func (r *Renderer) closeClip() error {
 		err = errors.Join(err, p.Close())
 	}
 	r.clip.skinned = nil
+	for key, p := range r.clip.slotUVs {
+		if p != key.base {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	r.clip.slotUVs = nil
 	r.clip.descs = nil
 	err = errors.Join(err, r.flushRetiredClipResources())
 	r.clip.retiredGroups = nil
@@ -389,15 +398,16 @@ fn fs_depth_clip(in: DepthClipVertexOut) {
 
 	case strings.Contains(out, ssrAnchor):
 		const (
-			oldSSROut = "struct VertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) world_normal: vec3<f32>,\n\t@location(1) uv: vec2<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n}"
-			newSSROut = "struct VertexOut {\n\t@builtin(position) clip: vec4<f32>,\n\t@location(0) world_normal: vec3<f32>,\n\t@location(1) uv: vec2<f32>,\n\t@location(2) local_pos: vec3<f32>,\n\t@location(3) local_normal: vec3<f32>,\n\t@location(4) world_pos: vec3<f32>,\n}"
-			oldSSRVS  = "\tout.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);\n"
-			newSSRVS  = oldSSRVS + "\tout.world_pos = world.xyz;\n"
+			oldSSRVS = "\tout.clip = apply_depth_layer(camera.view_proj * world, camera.proj, pbr_draw.draw_ext.x);\n"
+			newSSRVS = oldSSRVS + "\tout.world_pos = world.xyz;\n"
 		)
-		if !strings.Contains(out, oldSSROut) || !strings.Contains(out, oldSSRVS) {
-			return "", errors.New("scenemodel: ssr shader missing VertexOut/vs_main anchor for clipping")
+		if !strings.Contains(out, oldSSRVS) {
+			return "", errors.New("scenemodel: ssr shader missing vs_main anchor for clipping")
 		}
-		out = strings.Replace(out, oldSSROut, newSSROut, 1)
+		var err error
+		if out, _, err = addWGSLStructLocation(out, "VertexOut", "world_pos", "vec3<f32>"); err != nil {
+			return "", err
+		}
 		out = strings.Replace(out, oldSSRVS, newSSRVS, 1)
 		out = strings.Replace(out, ssrAnchor, ssrAnchor+clipCheck, 1)
 
@@ -524,7 +534,7 @@ func (r *Renderer) rebindPartClipDraw(pd *partDraw, tex0, tex1, texSky *gpu.Text
 			Layout: r.drawLayout,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Buffer: c.drawBuf, Size: sceneClipToonDrawUniformSize},
-				{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
+				{Binding: 1, Buffer: pd.probeBuf, Size: probeUniformSize(pd)},
 				{Binding: 2, Texture: tex0},
 				{Binding: 3, Texture: tex1},
 				{Binding: 4, Texture: texSky},
@@ -553,7 +563,7 @@ func (r *Renderer) rebindTransPartClipDraw(pd *partDraw, sm *sharedMaterial, tex
 	}
 	entries := []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: c.transDrawBuf, Size: sceneClipTransDrawUniformSize},
-		{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
+		{Binding: 1, Buffer: pd.probeBuf, Size: probeUniformSize(pd)},
 		{Binding: 2, Texture: tex0},
 		{Binding: 3, Texture: tex1},
 		{Binding: 4, Texture: texSky},
@@ -653,7 +663,13 @@ func (r *Renderer) clippedPipeline(base *gpu.Pipeline) *gpu.Pipeline {
 	return p
 }
 
-func (r *Renderer) partDrawPipelineAndGroup(pr *partRecord, pd *partDraw, basePipe *gpu.Pipeline) (*gpu.Pipeline, *gpu.BindGroup) {
+// partDrawPipelineAndGroup returns the pipeline and draw bind group pr draws mesh slot meshID with in pass in place of basePipe: the variants of basePipe for maps with UVs of their own, whose vertex buffer it binds, for the material's render state and for clipping planes. Both are nil when one cannot be made. A nil pass binds nothing.
+func (r *Renderer) partDrawPipelineAndGroup(pass *gpu.RenderPass, pr *partRecord, pd *partDraw, meshID uint32, basePipe *gpu.Pipeline) (*gpu.Pipeline, *gpu.BindGroup) {
+	if pd != nil && pd.slotUVs.active && basePipe != nil {
+		if basePipe = r.slotUVPartPipeline(pass, pr, pd, meshID, basePipe); basePipe == nil {
+			return nil, nil
+		}
+	}
 	pipe := r.partPipeline(basePipe, &pr.part.Material)
 	if !r.partDrawPreparedClip(pd) {
 		if pd == nil {

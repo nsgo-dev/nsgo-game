@@ -345,7 +345,7 @@ type Material struct {
 	Sheen render3d.SheenFeature
 	// Subsurface adds optional subsurface scattering (KHR_materials_diffuse_transmission, with KHR_materials_volume's attenuationDistance as its Radius); a zero Amount disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Subsurface render3d.SubsurfaceFeature
-	// SheenColorTexture is glTF's sheenColorTexture, an sRGB image whose RGB multiplies Sheen.Color, and SheenRoughnessTexture its sheenRoughnessTexture, a linear image whose alpha multiplies Sheen.Roughness; each is nil for none. Renderer and the path tracer sample them where they shade Sheen, at the UVs and UVTransform of the other maps.
+	// SheenColorTexture is glTF's sheenColorTexture, an sRGB image whose RGB multiplies Sheen.Color, and SheenRoughnessTexture its sheenRoughnessTexture, a linear image whose alpha multiplies Sheen.Roughness; each is nil for none. Renderer and the path tracer sample them where they shade Sheen, at their LobeUVs.
 	SheenColorTexture, SheenRoughnessTexture *Texture
 	// SubsurfaceTexture is glTF's diffuseTransmissionTexture, a linear image whose alpha multiplies Subsurface.Amount, and SubsurfaceColorTexture its diffuseTransmissionColorTexture, an sRGB image whose RGB multiplies Subsurface.Color; each is nil for none. Renderer and the path tracer sample them where they shade Subsurface.
 	SubsurfaceTexture, SubsurfaceColorTexture *Texture
@@ -371,7 +371,7 @@ type Material struct {
 	AnisotropyTexture *Texture
 	// Specular carries KHR_materials_specular, which Build fills from a glTF model and ExportGLB writes back. Renderer draws a part whose Specular changes the reflection (HasSpecularLayer) with the specular-layer variant of its feature pipeline, which scales and tints the dielectric reflection as render3d.EvaluatePBRSpecularLayer does and lays the material's clearcoat factor over it; lightmapped, transmissive, toon and terrain parts ignore it.
 	Specular MaterialSpecular
-	// SpecularTexture is glTF's specularTexture, a linear image whose alpha multiplies Specular.Factor, and SpecularColorTexture its specularColorTexture, an sRGB image whose RGB multiplies Specular.Color; each is nil for none and needs Specular.Enabled. Renderer samples them where it draws Specular, at the UVs and UVTransform of the other maps.
+	// SpecularTexture is glTF's specularTexture, a linear image whose alpha multiplies Specular.Factor, and SpecularColorTexture its specularColorTexture, an sRGB image whose RGB multiplies Specular.Color; each is nil for none and needs Specular.Enabled. Renderer samples them where it draws Specular, at their LobeUVs.
 	SpecularTexture, SpecularColorTexture *Texture
 	// Iridescence carries KHR_materials_iridescence; the zero value means none. Build fills it from a glTF model and ExportGLB writes it back. Renderer draws a part with a film (HasSpecularLayer) as it draws Specular, with the thin-film interference render3d.EvaluatePBRSpecularLayer evaluates.
 	Iridescence MaterialIridescence
@@ -381,6 +381,8 @@ type Material struct {
 	Dispersion float32
 	// SlotUVs configures per-slot UV transforms (Scale, Offset, Rotation, Center) and UV channel indices (0 = TEXCOORD_0, 1 = TEXCOORD_1) for base color, metallic-roughness, normal, occlusion, emissive, alpha, bump, displacement, detail, and anisotropy flow maps.
 	SlotUVs render3d.MaterialSlotUVs
+	// LobeUVs gives the maps of the extension lobes (clearcoat, transmission, volume, sheen, diffuse transmission, specular, iridescence and anisotropy) UV sets and transforms of their own; nil draws them at the UVs of the base color map. Build sets it for a glTF material whose lobes read other UVs than that, and the parts of the material share it, so replace it rather than change it. Lightmapped parts, instanced drawables, terrain foliage, HLOD proxies and the extended MToon shader sample every map at the UVs of the base color map, whatever it and SlotUVs say.
+	LobeUVs *MaterialLobeUVs
 	// AlphaMap is an optional separate grayscale alpha texture (red channel) multiplied into final alpha independently of BaseColorTexture.A.
 	AlphaMap *Texture
 	// BumpMap is an optional linear height map (red channel) perturbing the shading normal via screen-space derivatives scaled by BumpScale.
@@ -1799,7 +1801,7 @@ type meshKey struct {
 	doc       *gltf.Document
 	mesh      int
 	prim      int
-	// uvFrom is the glTF material whose base color texture chose the UVs, or -1 for TEXCOORD_0.
+	// uvFrom is the glTF material m whose base color texture chose the UVs, -2-m for a material that chose the order of the primitive's UV sets (gltfUVSets), or -1 for the primitive's own.
 	uvFrom int
 	// weights are the morph weights applied, as written, or "".
 	weights string
@@ -1878,7 +1880,9 @@ type materialKey struct {
 	local      uint32
 	shaderHash [32]byte
 	features   materialFeatureKey
-	valid      bool
+	// uvSets tells apart the copies of a glTF material for parts whose primitives take their UV sets in another order.
+	uvSets gltfUVSets
+	valid  bool
 }
 
 // textureKey identifies a glTF image sampled with one sampler, or a material file's texture image by path and sampler setup.
@@ -3275,12 +3279,12 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
-		// Per-slot UV transforms and UV channels (TEXCOORD_0 / TEXCOORD_1) are preserved directly on Material.SlotUVs without mutating Mesh.UVs.
-		// Only TEXCOORD_2+, skinned primitives (whose GPU skinning shader does not apply UV transforms), animated KHR_texture_transform TEXCOORD overrides,
-		// and paths excluded from the surface-map pipeline (transmissive, lightmapped, toon) when they require TEXCOORD_1 or per-slot transforms fall back to baking into Mesh.UVs. They bake the coordinates the base color texture reads, or without one those every other map shares.
+		// Material.SlotUVs and LobeUVs keep the UV set and transform of each map. They number two sets, so a material whose maps read others besides takes its primitive's sets in another order (orderUVSets).
+		// The UVs of the base color texture, or without one those every other map shares, are baked into Mesh.UVs instead for a skinned primitive whose maps all read them, which the GPU then skins like any other; for a single set above TEXCOORD_1; and for a lightmapped part or an extended MToon material, whose shaders read every map at one UV.
 		// When an animation drives KHR_texture_transform pointers on this material, seed Material.UVTransform / Material.UVRotation and clear SlotUVs.BaseColor so runtime pointer updates never double-apply the initial transform.
 		var uvRef *gltf.TextureRef
 		var variantUVRef *gltf.TextureRef
+		var uvSets gltfUVSets
 		uvFrom, bakedUVs := -1, false
 		mapped, err := g.sidecarMaterial(prim.Material)
 		if err != nil {
@@ -3308,22 +3312,34 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 					uvRef, uvFrom = &noTransform, prim.Material
 				}
 				variantUVRef = uvRef
-			} else if src := cmp.Or(ref, g.bakedMapRef(prim)); src != nil && (src.EffectiveTexCoord() != 0 || src.Transform != nil) {
-				variantUVRef, ref = ref, src
-				needsFallbackBake := ref.EffectiveTexCoord() >= 2 ||
-					skin != nil ||
-					((drawsTransmission(&mat) || plm != nil || drawsToon(&mat)) && (ref.EffectiveTexCoord() != 0 || drawsSurfaceMaps(&mat)))
-				if needsFallbackBake {
-					uvRef, variantUVRef, uvFrom, bakedUVs = ref, ref, prim.Material, true
-					clearBakedSlotUVs(&mat, ref)
-					if skin != nil || ref.EffectiveTexCoord() >= 2 {
-						mat.UVTransform = render3d.UVTransform{}
-						mat.UVRotation = 0
+			} else {
+				variantUVRef = ref
+				src := cmp.Or(ref, g.bakedMapRef(prim))
+				refs := g.primitiveMapRefs(prim, ref)
+				mixed := mixedUVSources(refs)
+				oneUV := plm != nil || drawsMToonExtended(&mat)
+				if (mixed || src == nil) && !oneUV {
+					if sets, ok := orderUVSets(ref, refs); ok {
+						if p, err := sets.primitive(g.doc, prim); err == nil {
+							prim, uvSets, uvFrom = p, sets, -2-prim.Material
+							setGLTFSlotUVs(&mat, gltfMat, sets)
+							matKey.uvSets = sets
+							matID = g.materialID(matKey)
+						}
+					}
+				}
+				if src != nil && uvSets == (gltfUVSets{}) && (src.EffectiveTexCoord() != 0 || src.Transform != nil) {
+					needsBake := src.EffectiveTexCoord() >= 2 ||
+						skin != nil && !mixed ||
+						oneUV && (src.EffectiveTexCoord() != 0 || mixed)
+					if needsBake {
+						uvRef, variantUVRef, uvFrom, bakedUVs = src, src, prim.Material, true
+						clearBakedSlotUVs(&mat, src)
 					}
 				}
 			}
 		}
-		variants, droppedVariants, err := g.partVariants(prim, variantUVRef)
+		variants, droppedVariants, err := g.partVariants(prim, variantUVRef, uvSets)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
@@ -3343,7 +3359,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			if hasTangentDeltas(mm) {
 				// The morph keeps the written TANGENT with its deltas, and mesh holds it morphed at the initial weights; the part keeps those tangents only when its material samples a tangent-space map, as a part without targets does.
 				written, mesh.Tangents = mesh.Tangents, nil
-			} else if uvFrom != -1 || len(prim.Normals) == 0 || anyNonZero(primWeights) {
+			} else if uvRef != nil || len(prim.Normals) == 0 || anyNonZero(primWeights) {
 				written = nil
 			}
 			if mesh, _, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
@@ -3437,7 +3453,7 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 	}
 	// A written TANGENT follows TEXCOORD_0 and the authored normals; generate tangents when the base color's UV set or transform replaced the UVs or when normals were flat-shaded.
 	written := prim.Tangents
-	if uvFrom != -1 || len(prim.Normals) == 0 {
+	if uvRef != nil || len(prim.Normals) == 0 {
 		written = nil
 	}
 	var hasTangents bool
@@ -3512,8 +3528,8 @@ func (g *gltfObject) cachedPrimitiveSkin(mi, pi int, prim *gltf.Primitive, skin 
 
 // partVariants returns the materials prim draws with under the KHR_materials_variants variants it maps, ordered by their Built.Variants index, with the object's overlaid shading as its default material has. It returns nil when BuildOptions.MaterialVariants is off, when prim maps none and when a material file replaces the model's materials, since the variants would draw that file too.
 //
-// The part's mesh UVs are the UV set uvRef reads, through its KHR_texture_transform (TEXCOORD_0 untransformed when uvRef is nil), so a variant material whose base color texture reads another UV set or transform is left out: exported, it would sample the default material's UVs. dropped describes each one left out, for ExportGLB to report.
-func (g *gltfObject) partVariants(prim *gltf.Primitive, uvRef *gltf.TextureRef) (out []PartVariant, dropped []string, err error) {
+// The part's mesh UVs are the UV set uvRef reads, through its KHR_texture_transform (TEXCOORD_0 untransformed when uvRef is nil), so a variant material whose base color texture reads another UV set or transform is left out: exported, it would sample the default material's UVs. sets is the order the part takes the primitive's UV sets in. dropped describes each one left out, for ExportGLB to report.
+func (g *gltfObject) partVariants(prim *gltf.Primitive, uvRef *gltf.TextureRef, sets gltfUVSets) (out []PartVariant, dropped []string, err error) {
 	if !g.materialVariants || len(prim.VariantMappings) == 0 || g.override != "" && !g.overlay {
 		return nil, nil, nil
 	}
@@ -3532,6 +3548,11 @@ func (g *gltfObject) partVariants(prim *gltf.Primitive, uvRef *gltf.TextureRef) 
 		if err == nil && g.override != "" {
 			mat, matID, key, err = g.overlayMaterial(mat, key)
 		}
+		if err == nil && sets != (gltfUVSets{}) && key.file == "" && mi >= 0 && mi < len(g.doc.Materials) {
+			setGLTFSlotUVs(&mat, &g.doc.Materials[mi], sets)
+			key.uvSets = sets
+			matID = g.materialID(key)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("variant %d (%q): %w", vi, g.doc.Variants[vi].Name, err)
 		}
@@ -3541,13 +3562,29 @@ func (g *gltfObject) partVariants(prim *gltf.Primitive, uvRef *gltf.TextureRef) 
 	return out, dropped, nil
 }
 
-// clearBakedSlotUVs drops the UV set and transform of ref from m's maps that read them, since the mesh UVs already went through them.
+// clearBakedSlotUVs drops the UV set and transform of ref, which the mesh UVs already went through, from m and from its maps that read them.
 func clearBakedSlotUVs(m *Material, ref *gltf.TextureRef) {
 	baked := gltfTextureUV(ref)
 	for _, s := range [...]*render3d.TextureUV{&m.SlotUVs.BaseColor, &m.SlotUVs.MetallicRoughness, &m.SlotUVs.Normal, &m.SlotUVs.Occlusion, &m.SlotUVs.Emissive} {
 		if textureUVEqual(*s, baked) {
 			*s = render3d.TextureUV{}
 		}
+	}
+	m.UVTransform, m.UVRotation = render3d.UVTransform{}, 0
+	if m.LobeUVs == nil {
+		return
+	}
+	// The material the parts share has these LobeUVs.
+	lobes, used := *m.LobeUVs, false
+	for _, s := range lobes.slots() {
+		if textureUVEqual(*s, baked) {
+			*s = render3d.TextureUV{}
+		}
+		used = used || !s.IsIdentity()
+	}
+	m.LobeUVs = nil
+	if used {
+		m.LobeUVs = &lobes
 	}
 }
 
@@ -4335,12 +4372,6 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				}
 			}
 		}
-		var activeSlotUVs []render3d.TextureUV
-		recordSlotUV := func(ref *gltf.TextureRef) render3d.TextureUV {
-			s := gltfTextureUV(ref)
-			activeSlotUVs = append(activeSlotUVs, s)
-			return s
-		}
 		// Without a map or with a factor of 0 the extension only shifts the whole surface by a constant, which is not relief and is left out.
 		if d := gm.Displacement; d != nil && d.Texture != nil && d.Factor != 0 {
 			m.Displacement = render3d.DisplacementFeature{Scale: d.Factor, Midlevel: -d.Offset / d.Factor}
@@ -4354,14 +4385,12 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) base color texture: %w", mi, gm.Name, err)
 			}
 			m.BaseColorTexture = tex
-			m.SlotUVs.BaseColor = recordSlotUV(gm.BaseColorTexture)
 		}
 		if gm.MetallicRoughnessTexture != nil {
 			m.MetallicRoughnessTexture, err = g.gltfTexture(gm.MetallicRoughnessTexture.TextureIndex)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) metallic-roughness texture: %w", mi, gm.Name, err)
 			}
-			m.SlotUVs.MetallicRoughness = recordSlotUV(gm.MetallicRoughnessTexture)
 		}
 		if gm.NormalTexture != nil {
 			m.NormalTexture, err = g.gltfTexture(gm.NormalTexture.TextureIndex)
@@ -4369,7 +4398,6 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) normal texture: %w", mi, gm.Name, err)
 			}
 			m.NormalScale = gm.NormalTexture.Scale
-			m.SlotUVs.Normal = recordSlotUV(gm.NormalTexture)
 		}
 		if gm.OcclusionTexture != nil {
 			m.OcclusionTexture, err = g.gltfTexture(gm.OcclusionTexture.TextureIndex)
@@ -4377,34 +4405,14 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) occlusion texture: %w", mi, gm.Name, err)
 			}
 			m.OcclusionStrength = gm.OcclusionTexture.Strength
-			m.SlotUVs.Occlusion = recordSlotUV(gm.OcclusionTexture)
 		}
 		if gm.EmissiveTexture != nil {
 			m.EmissiveTexture, err = g.gltfTexture(gm.EmissiveTexture.TextureIndex)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) emissive texture: %w", mi, gm.Name, err)
 			}
-			m.SlotUVs.Emissive = recordSlotUV(gm.EmissiveTexture)
 		}
-		// When every active core slot shares one TEXCOORD_0 transform with zero Center,
-		// hoist it onto Material.UVTransform / Material.UVRotation so standard PBR
-		// (shadows, clearcoat, decals, SSAO, depth, instancing, transmission, toon,
-		// and ExportGLB) handles it directly without diverting to the surface-map path.
-		if len(activeSlotUVs) > 0 {
-			first := activeSlotUVs[0]
-			shared := first.UVSet == 0 && !first.Transform.IsIdentity() && first.Transform.Center == (math3d.Vec2{})
-			for _, s := range activeSlotUVs[1:] {
-				if !textureUVEqual(s, first) {
-					shared = false
-					break
-				}
-			}
-			if shared {
-				n := first.Transform.Normalized()
-				m.UVTransform = render3d.UVTransform{Scale: n.Scale, Offset: n.Offset}
-				m.UVRotation = n.Rotation
-			}
-		}
+		setGLTFSlotUVs(&m, gm, gltfUVSets{})
 	}
 	g.gltfMats[key] = m
 	return m, g.materialID(key), key, nil

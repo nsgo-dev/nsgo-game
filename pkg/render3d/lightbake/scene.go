@@ -407,6 +407,9 @@ func partMaterial(p *scenemodel.Part) Material {
 		mat.UVSet = 1
 	}
 	mat.SlotUVs = p.Material.SlotUVs
+	if lobes := p.Material.LobeTextureUVs(); lobes != mat.lobeUVs() {
+		mat.LobeUVs = &lobes
+	}
 	mat.Unlit = p.Material.Unlit
 	if t := p.Material.TransmissionTexture; t != nil {
 		mat.TransmissionTexture = t.Image

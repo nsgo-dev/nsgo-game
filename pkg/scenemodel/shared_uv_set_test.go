@@ -233,6 +233,9 @@ func renderUVSetFrames(t *testing.T, built *scenemodel.Built, kind uvSetKind, ch
 		}
 		enc := sr.Device().BeginEncoder()
 		r.RecordShadows(enc)
+		if err := r.RecordTransmissionBackground(enc, core.RGB(clearHex), nil); err != nil {
+			t.Fatal(err)
+		}
 		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(clearHex)}},
 			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},

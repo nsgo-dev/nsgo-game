@@ -679,7 +679,7 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 			}
 			matGroup = r.materials[pr.matSlot].group
 		}
-		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
+		drawPipe, drawBG := r.partDrawPipelineAndGroup(pass, pr, pd, rd.MeshID, pipe)
 		skinned := pr.gpuSkinned(rd.LODIndex)
 		if skinned {
 			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)

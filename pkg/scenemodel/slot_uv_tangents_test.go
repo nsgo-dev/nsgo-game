@@ -80,23 +80,33 @@ func TestNormalMapTangentsFollowItsUVSet(t *testing.T) {
 	}
 }
 
-// TestSkinnedPartDropsBakedSlotUVs checks that maps sharing the base color's transform, which a skinned part's UVs already went through, do not name it again.
+// TestSkinnedPartDropsBakedSlotUVs checks that the maps of a skinned part that share one transform, which its UVs already went through, do not name it again, and that a part with a map of another set keeps its UVs and every map its own.
 func TestSkinnedPartDropsBakedSlotUVs(t *testing.T) {
 	shared := &gltf.TextureTransform{Offset: [2]float32{0.25, 0.5}, Scale: [2]float32{2, 3}}
 	other := &gltf.TextureTransform{Scale: [2]float32{4, 4}}
-	part, first, _ := buildUVSetQuad(t, gltf.Material{
+	gm := gltf.Material{
 		BaseColorTexture:         &gltf.TextureRef{Transform: shared},
 		MetallicRoughnessTexture: &gltf.TextureRef{Transform: shared},
-		EmissiveTexture:          &gltf.TextureRef{TexCoord: 1, Transform: other},
-	}, true)
+	}
+	part, first, _ := buildUVSetQuad(t, gm, true)
 	for i, uv := range first {
 		if want := (math3d.Vec2{X: uv.X*2 + 0.25, Y: uv.Y*3 + 0.5}); part.Mesh.UVs[i] != want {
 			t.Fatalf("UV %d is %v, want %v", i, part.Mesh.UVs[i], want)
 		}
 	}
 	m := &part.Material
-	if m.SlotUVs.BaseColor != (render3d.TextureUV{}) || m.SlotUVs.MetallicRoughness != (render3d.TextureUV{}) || m.UVTransform != (render3d.UVTransform{}) {
+	if m.SlotUVs != (render3d.MaterialSlotUVs{}) || m.UVTransform != (render3d.UVTransform{}) {
 		t.Errorf("the baked transform is still on the material: %+v, %+v", m.UVTransform, m.SlotUVs)
+	}
+
+	gm.EmissiveTexture = &gltf.TextureRef{TexCoord: 1, Transform: other}
+	part, first, second := buildUVSetQuad(t, gm, true)
+	if !slices.Equal(part.Mesh.UVs, first) || !slices.Equal(part.Mesh.UV2s, second) {
+		t.Fatalf("with maps on both sets the part's UV sets are %v and %v", part.Mesh.UVs, part.Mesh.UV2s)
+	}
+	m = &part.Material
+	if b, mr := m.SlotUVs.BaseColor, m.SlotUVs.MetallicRoughness; b.UVSet != 0 || b.Transform.Scale != shared.Scale || mr != b {
+		t.Errorf("the base color and metallic-roughness maps read %+v and %+v, want set 0 at the scale they share", b, mr)
 	}
 	if e := m.SlotUVs.Emissive; e.UVSet != 1 || e.Transform.Scale != other.Scale {
 		t.Errorf("the emissive map reads %+v, want set 1 at its own scale", e)
