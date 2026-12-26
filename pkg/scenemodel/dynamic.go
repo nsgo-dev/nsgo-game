@@ -464,6 +464,29 @@ type partRecord struct {
 	nodeMatOffset uint32
 	nodeMatKey    nodeMatVariantKey
 	nodeAttrBuf   *gpu.Buffer
+	// rest is the box of the part's static mesh (meshBounds).
+	rest restBounds
+}
+
+// restBounds is the box of a mesh and what it was measured from: the mesh's ID, which Built.GeometryChanged renews, and its position slice, which replacing the mesh changes.
+type restBounds struct {
+	meshID    uint32
+	positions *math3d.Vec3
+	count     int
+	box       math3d.AABB
+}
+
+// meshBounds returns the box of the part's own mesh. Every frame asks for it several times for each part, so it measures the vertices once, except for a cloth's and a soft body's, which move in place.
+func (pr *partRecord) meshBounds() math3d.AABB {
+	m := &pr.part.Mesh
+	if len(m.Positions) == 0 || pr.cloth != nil || pr.softBody != nil {
+		return m.Bounds()
+	}
+	c := &pr.rest
+	if c.positions != &m.Positions[0] || c.count != len(m.Positions) || c.meshID != pr.part.MeshID {
+		*c = restBounds{meshID: pr.part.MeshID, positions: &m.Positions[0], count: len(m.Positions), box: m.Bounds()}
+	}
+	return c.box
 }
 
 type handleEntry struct {
@@ -2904,7 +2927,7 @@ func (r *Renderer) partBounds(pr *partRecord) math3d.AABB {
 			return sm.morph.Bounds()
 		}
 	}
-	return pr.part.Mesh.Bounds()
+	return pr.meshBounds()
 }
 
 func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh, weights []float32, colors []math3d.Vec4, mat *Material, uvSet uint8) {
