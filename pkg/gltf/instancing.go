@@ -137,7 +137,7 @@ func (d *Document) nodeInstances(ni int, raw json.RawMessage, decodedBytes *uint
 						err = fmt.Errorf("element %d is not finite", i)
 						break
 					}
-					in.Rotations[i] = math3d.Quat{X: v.X, Y: v.Y, Z: v.Z, W: v.W}
+					in.Rotations[i] = math3d.Quat(v)
 				}
 			}
 		case strings.HasPrefix(name, "_"):

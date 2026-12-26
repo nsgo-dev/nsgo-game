@@ -241,8 +241,10 @@ func TestParticleHotReloadKeepsObjectRotationAndZ(t *testing.T) {
 		t.Fatalf("SetParticleZ: %v", err)
 	}
 	check("after SetParticleZ", 1.75)
-	if !ed.Undo() || !ed.Undo() {
-		t.Fatal("Undo failed")
+	for range 2 {
+		if !ed.Undo() {
+			t.Fatal("Undo failed")
+		}
 	}
 	check("after Undo", 0.5)
 }

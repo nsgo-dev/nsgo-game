@@ -228,7 +228,7 @@ func readGroups(dir string, entries []Entry) ([]byte, error) {
 	for i, e := range entries {
 		p, ok := strings.CutPrefix(e.URI, "asset:")
 		if !ok {
-			return nil, fmt.Errorf("manifest: %s: asset %q has URI %q, but a groups manifest selects assets by their asset: URIs; use a prefix starting with asset:", name, e.Path, e.URI)
+			return nil, fmt.Errorf("manifest: %s: asset %q has URI %q, but a groups manifest selects assets by their asset: URIs; use a prefix that starts with the asset: scheme", name, e.Path, e.URI)
 		}
 		paths[i] = p
 	}
