@@ -138,9 +138,9 @@ func (m *Model) ensurePointerState() *modelPointerState {
 			if idx := p.gltfMatIndexPlus1; idx > 0 {
 				ps.matsByIdx[idx-1] = append(ps.matsByIdx[idx-1], &p.Material)
 			}
-			// A coarser level drawn with a glTF material of its own, such as a billboard card, follows that material's pointers.
+			// A coarser level drawn with a glTF material of its own, such as a billboard card, follows that material's pointers; a rigid level of a skinned part whose Material was cleared draws with the part's.
 			p.ownLODItems(func(_, _ int, lv *PartLOD) {
-				if lv.gltfMatIndexPlus1 > 0 {
+				if lv.Material != nil && lv.gltfMatIndexPlus1 > 0 {
 					ps.matsByIdx[lv.gltfMatIndexPlus1-1] = append(ps.matsByIdx[lv.gltfMatIndexPlus1-1], lv.Material)
 				}
 			})

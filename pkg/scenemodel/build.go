@@ -690,7 +690,7 @@ type Part struct {
 	Lightmap *PartLightmap
 	// LODs are the detail levels for this part, ordered from finest (index 0, matching Mesh and MeshID) to coarsest. Empty when the part has only one detail level.
 	LODs []PartLOD
-	// Skin holds the joint influences of each of Mesh's vertices when the part is skinned to its Drawable's Skin, or nil for a rigid part. A skinned part's LODs are skinned too (PartLOD.Skin), and Renderer poses the level it draws.
+	// Skin holds the joint influences of each of Mesh's vertices when the part is skinned to its Drawable's Skin, or nil for a rigid part. A skinned part's LODs are skinned too, except for rigid ones such as a far card (PartLOD.Skin), and Renderer poses the level it draws.
 	Skin *PartSkin
 	// NoReceiveShadow skips shadow-map evaluation for this part when true while keeping direct lighting, IBL, and shadow casting independent (#4269).
 	NoReceiveShadow bool
@@ -699,6 +699,8 @@ type Part struct {
 	lodLevels []render3d.LODLevel
 	// skinJoints is the PartLOD.SkinJoints of the LOD level the part is built from or stands for (attachPartLODs, lodItemPart), nil for a drawable's own part.
 	skinJoints []int
+	// skinUnbound marks a part built from a glTF primitive with joint influences that no skin poses, which attachPartLODs does not take for a rigid level of a skinned part (matchLODSkins).
+	skinUnbound bool
 	// meshKey and materialKey carry the canonical resource keys assigned by
 	// Build/BuildObject/BuildPrefab so Renderer shares GPU meshes and materials
 	// across dynamically added Built instances.
@@ -3100,7 +3102,7 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		if err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
-		// A coarser _LOD sibling or MSFT_lod alternate is a level when it is skinned to joints of this node's skin, and is skinned with this node's joint matrices; a rigid one stays consumed and is not drawn (game check warns about it).
+		// A coarser _LOD sibling or MSFT_lod alternate is a level when it is skinned to joints of this node's skin, and is then skinned with this node's joint matrices, or when it has no joint influences, and is then drawn rigidly at this node; any other one stays consumed and is not drawn (game check warns about it).
 		if coarseNodes, screenCoverage := nodeCoarseLODs(g.doc, ni, primary); len(coarseNodes) > 0 {
 			coarseParts := make([][]Part, len(coarseNodes))
 			for k, cni := range coarseNodes {
@@ -3373,6 +3375,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 					g.noteSkinLoss(mi, pi, prim)
 				}
 			}
+			part.skinUnbound = part.Skin == nil && len(prim.Joints0) > 0
 			parts = append(parts, part)
 			continue
 		}
@@ -3392,6 +3395,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				g.noteSkinLoss(mi, pi, prim)
 			}
 		}
+		part.skinUnbound = part.Skin == nil && len(prim.Joints0) > 0
 		parts = append(parts, part)
 	}
 	return parts, nil

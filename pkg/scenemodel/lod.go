@@ -29,11 +29,11 @@ type PartLOD struct {
 	// Triangles and Vertices are the geometry counts of Mesh.
 	Triangles uint32
 	Vertices  uint32
-	// Skin holds the level's joint influences, indexing the drawable's Skin.Joints like the base part's, when the part is skinned; a skinned part has only skinned levels.
+	// Skin holds the level's joint influences, indexing the drawable's Skin.Joints like the base part's, when the part is skinned. A coarser level of a skinned part without a Skin is rigid, such as a far card: Renderer draws its Mesh unskinned at the drawable's node (in world space under a WorldSpace skin, as such a drawable's parts are), as an item of its own hidden at the part's other levels, and ExportGLB with ExportOptions.LODs writes it without a skin.
 	Skin *PartSkin
 	// SkinJoints, when not empty, lists the joints a coarser level of a skinned part is skinned to, as indices into the drawable's Skin.Joints: a far level bound to a smaller skeleton, whose fingers and face follow their parents. Skin still indexes the drawable's Skin.Joints, and every joint it gives a weight must be listed. Renderer skins the level again only when a listed joint moves, and ExportGLB with ExportOptions.LODs gives the level a glTF skin with these joints only when all of its parts list theirs. Build sets it for a level whose glTF skin has fewer joints than the base part's.
 	SkinJoints []int
-	// Material, when not nil, is the surface a coarser level draws with instead of the part's Material: Build sets it to the coarser glTF part's own material when that differs from the part's, such as the alpha-cutout material of a billboard card or the atlas material of a level that merges materials. Renderer and AppendDrawItems draw such a level as an item of its own, hidden at the part's other levels, and pick up edits to *Material each frame as they do Part.Material's (cutscene material tracks animate both), and ExportGLB with ExportOptions.LODs writes it as the level's material. Level 0 always draws with the part's Material.
+	// Material, when not nil, is the surface a coarser level draws with instead of the part's Material: Build sets it to the coarser glTF part's own material when that differs from the part's, such as the alpha-cutout material of a billboard card or the atlas material of a level that merges materials, and for a rigid level of a skinned part. Renderer and AppendDrawItems draw such a level as an item of its own, hidden at the part's other levels, and pick up edits to *Material each frame as they do Part.Material's (cutscene material tracks animate both), and ExportGLB with ExportOptions.LODs writes it as the level's material. Level 0 always draws with the part's Material.
 	Material *Material
 	// MaterialID identifies Material among the materials of one Built, as Part.MaterialID does; it is unused when Material is nil.
 	MaterialID uint32
@@ -48,7 +48,7 @@ type PartLOD struct {
 	materialKey       materialKey
 	materialName      string
 	gltfMatIndexPlus1 int
-	// Extra holds the parts of a coarser level beyond the drawable's own part count, such as the further quads of an impostor or the pieces of a level split under a vertex limit. Build puts them on the drawable's first part, and they are drawn only at this level. Each has Mesh, MeshID, VertexColors, Triangles, Vertices, Material, MaterialID and, on a skinned drawable, Skin set; its thresholds are the level's, and its own MinScreenRatio, MaxDistance and Extra are ignored.
+	// Extra holds the parts of a coarser level beyond the drawable's own part count, such as the further quads of an impostor or the pieces of a level split under a vertex limit. Build puts them on the drawable's first part, and they are drawn only at this level. Each has Mesh, MeshID, VertexColors, Triangles, Vertices, Material, MaterialID and, at a skinned level, Skin set; its thresholds are the level's, and its own MinScreenRatio, MaxDistance and Extra are ignored.
 	Extra []PartLOD
 	// drawLevels is the prebuilt render3d.LODLevel chain AppendDrawItems hands out with the item of a rigid part's level that has its own Material, or of one of its Extra parts: every other level is hidden.
 	drawLevels []render3d.LODLevel
@@ -64,6 +64,16 @@ func (lv *PartLOD) ownMaterial() bool {
 	return lv.Material != nil && !lv.hidden()
 }
 
+// rigidLOD reports whether coarser level k of p draws unskinned while p is skinned, so it is drawn as an item separate from p's even in p's own material.
+func (p *Part) rigidLOD(k int) bool {
+	return p.Skin != nil && p.LODs[k].Skin == nil && !p.LODs[k].hidden()
+}
+
+// drawsLOD reports whether p's own item draws level k: not when the level is hidden or drawn as an item of its own (ownLODItems).
+func (p *Part) drawsLOD(k int) bool {
+	return k == 0 || !p.LODs[k].hidden() && p.LODs[k].Material == nil && !p.rigidLOD(k)
+}
+
 // lodItem returns what p draws at coarser level k as item x: the level itself for x 0 and its part Extra[x-1] otherwise, or nil when p has no such item.
 func (p *Part) lodItem(k, x int) *PartLOD {
 	if k < 1 || k >= len(p.LODs) || x < 0 || x > len(p.LODs[k].Extra) {
@@ -75,11 +85,11 @@ func (p *Part) lodItem(k, x int) *PartLOD {
 	return &p.LODs[k].Extra[x-1]
 }
 
-// ownLODItems calls yield with the level, item index and value (lodItem) of everything the coarser levels of p draw as an item separate from p's: each level with its own material and each Extra part that has geometry.
+// ownLODItems calls yield with the level, item index and value (lodItem) of everything the coarser levels of p draw as an item separate from p's: each level with its own material, each rigid level of a skinned p and each Extra part that has geometry.
 func (p *Part) ownLODItems(yield func(k, x int, lv *PartLOD)) {
 	for k := 1; k < len(p.LODs); k++ {
 		for x := range 1 + len(p.LODs[k].Extra) {
-			if lv := p.lodItem(k, x); lv.ownMaterial() {
+			if lv := p.lodItem(k, x); lv.ownMaterial() || x == 0 && p.rigidLOD(k) {
 				yield(k, x, lv)
 			}
 		}
@@ -111,23 +121,28 @@ func (p *Part) lodItemChain(k, x int) []PartLOD {
 	return lods
 }
 
-// lodItemPart returns the part Renderer registers to draw item x (lodItem) of coarser level k of p, which has its own material, as a record of its own: the item's geometry, skin, morph targets and material, with a chain whose levels line up with p's.
+// lodItemPart returns the part Renderer registers to draw item x (lodItem) of coarser level k of p, which ownLODItems lists, as a record of its own: the item's geometry, skin, morph targets and material, p's when it has none, with a chain whose levels line up with p's.
 func lodItemPart(p *Part, k, x int) *Part {
 	lv := p.lodItem(k, x)
-	return &Part{
-		Mesh:         lv.Mesh,
-		VertexColors: lv.VertexColors,
-		MeshID:       lv.MeshID,
-		Material:     *lv.Material,
-		MaterialID:   lv.MaterialID,
-		LODs:         p.lodItemChain(k, x),
-		Skin:         lv.Skin,
-		skinJoints:   lv.SkinJoints,
-		meshKey:      lv.meshKey,
-		materialKey:  lv.materialKey,
-		morph:        lv.morph,
-		materialName: lv.materialName,
+	out := &Part{
+		Mesh:            lv.Mesh,
+		VertexColors:    lv.VertexColors,
+		MeshID:          lv.MeshID,
+		Material:        p.Material,
+		MaterialID:      p.MaterialID,
+		LODs:            p.lodItemChain(k, x),
+		Skin:            lv.Skin,
+		NoReceiveShadow: p.NoReceiveShadow,
+		skinJoints:      lv.SkinJoints,
+		meshKey:         lv.meshKey,
+		materialKey:     p.materialKey,
+		morph:           lv.morph,
+		materialName:    p.materialName,
 	}
+	if lv.Material != nil {
+		out.Material, out.MaterialID, out.materialKey, out.materialName = *lv.Material, lv.MaterialID, lv.materialKey, lv.materialName
+	}
+	return out
 }
 
 // LODMaterial returns the material and material ID that LOD level k of p draws with: the level's own Material for a coarser level that has one (PartLOD.Material), and p's Material and MaterialID otherwise.
@@ -281,9 +296,7 @@ func setPartLODLevels(p *Part) {
 	if p.Skin != nil || len(p.LODs) == 0 {
 		return
 	}
-	p.lodLevels = lodLevelChain(p.LODs, func(k int) bool {
-		return k == 0 || !p.LODs[k].hidden() && p.LODs[k].Material == nil
-	})
+	p.lodLevels = lodLevelChain(p.LODs, p.drawsLOD)
 	p.ownLODItems(func(k, x int, lv *PartLOD) {
 		lv.drawLevels = lodLevelChain(p.lodItemChain(k, x), func(i int) bool { return i == k })
 	})
@@ -313,14 +326,14 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 	}
 	for pi := range baseParts {
 		base := &baseParts[pi]
-		// A skinned part takes only skinned levels, which matchLODSkins has bound to its joints; a rigid level would not follow them.
+		// A skinned part takes the levels matchLODSkins has bound to its joints, which it draws skinned, and rigid ones, which it draws at its node.
 		skinned := base.Skin != nil
 		lods := make([]PartLOD, 0, 1+len(coarseParts))
 		lods = append(lods, partLODEntry(*base, ratios[0], dists[0]))
 		droppedCoarsest := false
 		// usable reports whether coarser part cp can be a level of base.
 		usable := func(cp *Part) bool {
-			return !skinned || cp.Skin != nil && len(cp.Skin.Joints) == len(cp.Mesh.Positions)
+			return !skinned || !cp.skinUnbound && (cp.Skin == nil || len(cp.Skin.Joints) == len(cp.Mesh.Positions))
 		}
 		// levelUsable reports whether every part of a coarser level can be a level of base.
 		levelUsable := func(cparts []Part) bool {
@@ -348,7 +361,8 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 			if !skinned {
 				lv.Skin = nil
 			}
-			if cp.MaterialID != base.MaterialID {
+			// A rigid level of a skinned part keeps its own copy even of the same glTF material, since a skinned part has the material's texture transform baked into its UVs and a rigid one does not.
+			if cp.MaterialID != base.MaterialID || skinned && cp.Skin == nil {
 				lv.setMaterial(cp)
 			}
 			if pi == 0 {
@@ -380,12 +394,17 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 	}
 }
 
-// matchLODSkins binds the parts of a coarser LOD level built from glTF node lodNode of doc to the joints of the base part's skin baseSkin (an index into doc.Skins), for a skinned base. When lodNode has a skin whose joints are all joints of baseSkin, each part's joint indices are rewritten to index baseSkin's joints, so the level follows the same skeleton; otherwise, and when lodNode is -1 or out of range (such as a level taken from another model, whose skin indexes that model's joints), the parts lose their skin and attachPartLODs leaves the level out. It reports whether the level was bound.
+// matchLODSkins binds the parts of a coarser LOD level built from glTF node lodNode of doc to the joints of the base part's skin baseSkin (an index into doc.Skins), for a skinned base. A level none of whose parts has joint influences, such as a far card, is rigid and stays as it is. When lodNode has a skin whose joints are all joints of baseSkin, each part's joint indices are rewritten to index baseSkin's joints, so the level follows the same skeleton; otherwise, and when lodNode is -1 or out of range (such as a skinned level taken from another model, whose skin indexes that model's joints), the parts lose their skin and are marked skinUnbound, so attachPartLODs leaves the level out. It reports whether the level can be used. LODSkinProblem gives the reason for a level of the same model that cannot.
 func matchLODSkins(doc *gltf.Document, baseSkin, lodNode int, parts []Part) bool {
+	if !slices.ContainsFunc(parts, func(p Part) bool { return p.Skin != nil || p.skinUnbound }) {
+		return true
+	}
 	var remap []uint16
 	ok := lodNode >= 0 && lodNode < len(doc.Nodes) && baseSkin >= 0 && baseSkin < len(doc.Skins)
 	if ok {
-		remap, ok = lodJointRemap(doc, baseSkin, doc.Nodes[lodNode].Skin)
+		var problem string
+		remap, problem = lodJointRemap(doc, baseSkin, doc.Nodes[lodNode].Skin)
+		ok = problem == ""
 	}
 	if ok {
 		for i := range parts {
@@ -397,7 +416,7 @@ func matchLODSkins(doc *gltf.Document, baseSkin, lodNode int, parts []Part) bool
 	}
 	if !ok {
 		for i := range parts {
-			parts[i].Skin = nil
+			parts[i].Skin, parts[i].skinUnbound = nil, true
 		}
 		return false
 	}
@@ -463,13 +482,43 @@ func keepListedJoints(joints []math3d.Mat4, listed []int) {
 	}
 }
 
-// lodJointRemap returns, for glTF skin lodSkin, the index in baseSkin's joints of each of its joints, or nil when the two skins are the same, and reports whether every joint of lodSkin is a joint of baseSkin with the same inverse bind matrix.
-func lodJointRemap(doc *gltf.Document, baseSkin, lodSkin int) ([]uint16, bool) {
+// LODSkinProblem returns why Build leaves glTF node lod of doc out of the levels of the skinned node base, whose coarser _LOD<n> sibling or MSFT_lod alternate it is, as the rest of a sentence about lod such as "is skinned to joint node 8, which the finest level's skin does not have", or "" when Build uses it: a level is skinned to joints of base's skin in the same bind pose, or has no joint influences at all and draws rigidly at base's node.
+func LODSkinProblem(doc *gltf.Document, base, lod int) string {
+	if doc == nil || base < 0 || base >= len(doc.Nodes) || lod < 0 || lod >= len(doc.Nodes) {
+		return ""
+	}
+	baseSkin, n := doc.Nodes[base].Skin, &doc.Nodes[lod]
+	if baseSkin < 0 || baseSkin >= len(doc.Skins) || n.Mesh < 0 || n.Mesh >= len(doc.Meshes) {
+		return ""
+	}
+	influenced, rigid := false, false
+	for i := range doc.Meshes[n.Mesh].Primitives {
+		prim := &doc.Meshes[n.Mesh].Primitives[i]
+		if prim.Mode != gltf.ModeTriangles && prim.Mode != gltf.ModeTriangleStrip && prim.Mode != gltf.ModeTriangleFan {
+			continue
+		}
+		influenced = influenced || len(prim.Joints0) > 0
+		rigid = rigid || len(prim.Joints0) != len(prim.Positions) || len(prim.Weights0) != len(prim.Positions)
+	}
+	if !influenced {
+		return ""
+	}
+	if _, problem := lodJointRemap(doc, baseSkin, n.Skin); problem != "" {
+		return problem
+	}
+	if rigid {
+		return "has primitives with and without joint influences"
+	}
+	return ""
+}
+
+// lodJointRemap returns, for glTF skin lodSkin, the index in baseSkin's joints of each of its joints, or nil when the two skins are the same, and "" when every joint of lodSkin is a joint of baseSkin with the same inverse bind matrix, or why it cannot be posed with baseSkin's joints (LODSkinProblem).
+func lodJointRemap(doc *gltf.Document, baseSkin, lodSkin int) ([]uint16, string) {
 	if lodSkin < 0 || lodSkin >= len(doc.Skins) {
-		return nil, false
+		return nil, "has no skin for its mesh's joint influences"
 	}
 	if lodSkin == baseSkin {
-		return nil, true
+		return nil, ""
 	}
 	bs, ls := &doc.Skins[baseSkin], &doc.Skins[lodSkin]
 	at := make(map[int]uint16, len(bs.Joints))
@@ -482,18 +531,18 @@ func lodJointRemap(doc *gltf.Document, baseSkin, lodSkin int) ([]uint16, bool) {
 	for i, ni := range ls.Joints {
 		j, ok := at[ni]
 		if !ok {
-			return nil, false
+			return nil, fmt.Sprintf("is skinned to joint node %d, which the finest level's skin does not have", ni)
 		}
 		// The level is posed with the base skin's joint matrices, which carry the base skin's inverse bind matrices, so a joint bound with a different bind pose would draw the level displaced.
 		if !mat4Near(skinInverseBind(ls, i), skinInverseBind(bs, int(j))) {
-			return nil, false
+			return nil, fmt.Sprintf("is skinned to joint node %d in another bind pose than the finest level", ni)
 		}
 		remap[i] = j
 	}
 	if slices.Equal(ls.Joints, bs.Joints) {
-		return nil, true
+		return nil, ""
 	}
-	return remap, true
+	return remap, ""
 }
 
 // skinInverseBind returns the inverse bind matrix of joint i of skin s, the identity when the skin has none, as glTF 2.0 defines.
@@ -581,9 +630,9 @@ func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]
 	out := make([]Part, len(srcParts))
 	for i, p := range srcParts {
 		if p.Skin != nil {
-			// Simplifying drops the joint influences, so a skinned part gets no generated level: its copy is rigid, which attachPartLODs leaves out.
+			// Simplifying drops the joint influences, so a skinned part gets no generated level: attachPartLODs leaves out its unbound copy.
 			out[i] = p
-			out[i].Skin = nil
+			out[i].Skin, out[i].skinUnbound = nil, true
 			continue
 		}
 		key := makeSimplifiedMeshKey(p.meshKey, ratio, maxError)

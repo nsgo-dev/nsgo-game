@@ -9,7 +9,7 @@ import (
 )
 
 func TestSkinnedDrawableLeavesOutUnboundFewerPartLevel(t *testing.T) {
-	// #4076: a level with fewer parts hides the base parts beyond them only when it is a level of the drawable; a rigid level a skinned drawable cannot follow is left out for every part, as before.
+	// #4076: a level with fewer parts hides the base parts beyond them only when it is a level of the drawable; a level whose joint influences could not be bound to its skin is left out for every part.
 	tri := render3d.Mesh{Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}}, Indices: []uint32{0, 1, 2}}
 	skin := func() *PartSkin {
 		return &PartSkin{Joints: make([][4]uint16, 3), Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}}}
@@ -20,10 +20,10 @@ func TestSkinnedDrawableLeavesOutUnboundFewerPartLevel(t *testing.T) {
 	ratios, dists := []float32{0.25, 0}, []float32{0, 0}
 
 	parts := base()
-	attachPartLODs(parts, [][]Part{{{Mesh: tri, MeshID: 2, MaterialID: 2}}}, ratios, dists)
+	attachPartLODs(parts, [][]Part{{{Mesh: tri, MeshID: 2, MaterialID: 2, skinUnbound: true}}}, ratios, dists)
 	for pi := range parts {
 		if n := len(parts[pi].LODs); n != 0 {
-			t.Errorf("unbound rigid level: part %d has %d levels, want none", pi, n)
+			t.Errorf("unbound level: part %d has %d levels, want none", pi, n)
 		}
 	}
 
@@ -34,6 +34,16 @@ func TestSkinnedDrawableLeavesOutUnboundFewerPartLevel(t *testing.T) {
 	}
 	if len(parts[1].LODs) != 2 || !parts[1].LODs[1].hidden() {
 		t.Fatalf("bound level: part 1 levels = %+v, want level 1 hidden", parts[1].LODs)
+	}
+
+	// #5159: a rigid level, one card for both parts, is a level of the drawable too, drawn as an item of its own.
+	parts = base()
+	attachPartLODs(parts, [][]Part{{{Mesh: tri, MeshID: 2, MaterialID: 0}}}, ratios, dists)
+	if len(parts[0].LODs) != 2 || !parts[0].rigidLOD(1) || parts[0].drawsLOD(1) || parts[0].LODs[1].Material == nil {
+		t.Fatalf("rigid level: part 0 levels = %+v, want level 1 rigid with its material", parts[0].LODs)
+	}
+	if len(parts[1].LODs) != 2 || !parts[1].LODs[1].hidden() || parts[1].rigidLOD(1) {
+		t.Fatalf("rigid level: part 1 levels = %+v, want level 1 hidden", parts[1].LODs)
 	}
 }
 
@@ -60,7 +70,7 @@ func TestSkinnedDrawableKeepsExtraLevelParts(t *testing.T) {
 	}
 
 	parts = []Part{{Mesh: tri, Skin: skin()}}
-	attachPartLODs(parts, [][]Part{{{Mesh: tri, MeshID: 1}, {Mesh: tri, MeshID: 2}}}, ratios, dists)
+	attachPartLODs(parts, [][]Part{{{Mesh: tri, MeshID: 1, skinUnbound: true}, {Mesh: tri, MeshID: 2, skinUnbound: true}}}, ratios, dists)
 	if len(parts[0].LODs) != 0 {
 		t.Fatalf("unbound level: %d levels, want none", len(parts[0].LODs))
 	}
