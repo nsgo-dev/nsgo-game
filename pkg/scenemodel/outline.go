@@ -609,7 +609,7 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 		}
 		pd := r.partDrawFor(pr, rd)
 		var skinMesh *render3d.GPUFullSkinnedMesh
-		drawPipe, drawBG := r.partDrawPipelineAndGroup(pr, pd, pipe)
+		drawPipe, drawBG := r.partDrawPipelineAndGroup(pass, pr, pd, rd.MeshID, pipe)
 		if pr.gpuSkinned(rd.LODIndex) {
 			skinMesh = pr.skin.outlineMeshFor(rd.LODIndex)
 			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)

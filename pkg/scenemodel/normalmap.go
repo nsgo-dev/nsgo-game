@@ -97,11 +97,18 @@ func withNormalMapTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4
 	return m, true, nil
 }
 
-// tangentUVSet returns the UV set the tangents of mat's parts are for: the one its normal map reads, or without one its vector displacement map.
+// tangentUVSet returns the UV set the tangents of mat's parts are for: the one its normal map reads, or without one its vector displacement map, its clear coat's normal map or its height map.
 func tangentUVSet(mat *Material) uint8 {
 	slots := resolveMaterialSlotUVs(mat)
-	if mat.NormalTexture == nil && mat.DisplacementTexture != nil && mat.Displacement.Vector {
+	switch {
+	case mat.NormalTexture != nil:
+	case mat.DisplacementTexture != nil && mat.Displacement.Vector:
 		return slots.Displacement.UVSet
+	case mat.ClearcoatNormalTexture != nil && !hasSurfaceExtras(mat):
+		uvs, _ := slotTextureUVs(mat)
+		return uvs[slotUVClearcoatNormal].UVSet
+	case mat.HeightTexture != nil && !hasSurfaceExtras(mat):
+		return vertexUVSet(mat)
 	}
 	return slots.Normal.UVSet
 }

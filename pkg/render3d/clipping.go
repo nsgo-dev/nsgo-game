@@ -729,7 +729,7 @@ fn fs_shadow_cutout(in: ShadowCutoutVertexOut) {
 }
 `
 
-const shadowCutoutClippedCommonWGSL = `struct ShadowCutoutVertexIn {
+const shadowCutoutClippedCommonWGSL = shadowCutoutUVWGSL + `struct ShadowCutoutVertexIn {
 	@location(0) pos: vec3<f32>,
 	@location(1) normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
@@ -755,7 +755,7 @@ struct ShadowCutoutVertexOut {
 fn shadow_cutout_vertex(clip: vec4<f32>, world_pos: vec3<f32>, pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, color_alpha: f32, params: vec4<f32>, uv_transform: vec4<f32>) -> ShadowCutoutVertexOut {
 	var out: ShadowCutoutVertexOut;
 	out.clip = clip;
-	out.uv = uv * uv_transform.xy + uv_transform.zw;
+	out.uv = shadow_cutout_uv(uv, params, uv_transform);
 	out.local_pos = pos;
 	out.local_normal = normal;
 	out.params = vec4<f32>(params.x * color_alpha, params.y, params.z, params.w);

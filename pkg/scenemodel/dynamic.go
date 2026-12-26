@@ -316,6 +316,11 @@ type sharedMesh struct {
 
 	// tangents is the vertex buffer of the mesh's tangents, which the normal-mapped pipelines read at slot 1, or nil when it has none.
 	tangents *gpu.Buffer
+	// slotUVs is the vertex buffer of UV set slotUVSet, which the slot-UV pipelines read besides the vertex UVs, or nil until a part needs it (slotUVBuffer).
+	slotUVs   *gpu.Buffer
+	slotUVSet uint8
+	// slotUVGen is the morph generation (Drawable.morphGen) of slotUVs, or 0 when no morph target moves them.
+	slotUVGen uint64
 	// vertexInputs are the buffers of custom material vertex inputs (render3d.VertexInputSlot) the parts drawing this mesh declare, one per distinct input list.
 	vertexInputs []meshVertexInputs
 }
@@ -1123,13 +1128,9 @@ func (r *Renderer) releasePart(pr *partRecord) {
 		}
 	}
 	if pr.draw.probeBuf != nil {
+		r.residentBufferBytes -= min(r.residentBufferBytes, probeUniformSize(&pr.draw))
 		_ = pr.draw.probeBuf.Close()
 		pr.draw.probeBuf = nil
-		if r.residentBufferBytes >= render3d.ProbeIBLUniformSize {
-			r.residentBufferBytes -= render3d.ProbeIBLUniformSize
-		} else {
-			r.residentBufferBytes = 0
-		}
 	}
 	for _, ls := range pr.lodSlots {
 		r.releaseMesh(ls, pr.hasOutline)
@@ -1654,6 +1655,7 @@ func (r *Renderer) releaseMesh(slot uint32, hadOutline bool) {
 		sm.gpu = nil
 	}
 	r.releaseTangents(sm)
+	r.releaseSlotUVBuffer(sm)
 	r.releaseSurfaceMapMesh(sm)
 	r.releaseVertexInputs(sm)
 	if sm.outlineUpload != nil {

@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
-// syncVertexUVSets makes the meshes of every part whose material moved to other UV sets since they were uploaded hold the set the material's maps share now (vertexUVSet), so a live change draws as the same material does from the start. The standard pipelines read that set, and the surface-map pipeline takes set 0 from the same vertex UVs. It runs before the frame's poses and morphs, which write the meshes it puts in place; a frame in which no part moved uploads nothing.
+// syncVertexUVSets makes the meshes of every part whose material moved to other UV sets since they were uploaded hold the set the standard pipelines read from the vertices now (vertexUVSet), so a live change draws as the same material does from the start. The surface-map pipeline takes set 0 from the same vertex UVs. It runs before the frame's poses and morphs, which write the meshes it puts in place; a frame in which no part moved uploads nothing.
 func (r *Renderer) syncVertexUVSets() error {
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]

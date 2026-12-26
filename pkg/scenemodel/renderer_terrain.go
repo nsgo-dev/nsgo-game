@@ -312,7 +312,7 @@ struct PBRDrawUniform {
 @group(3) @binding(5) var occlusion_samp: sampler;
 @group(3) @binding(6) var emissive_tex: texture_2d<f32>;
 @group(3) @binding(7) var emissive_samp: sampler;
-` + foliageAnimWGSLAt(render3d.PBRDrawGroup) + `
+` + uvTransformWGSL + foliageAnimWGSLAt(render3d.PBRDrawGroup) + `
 struct FoliageVertexIn {
 	@location(0) pos: vec3<f32>,
 	@location(1) normal: vec3<f32>,
@@ -354,7 +354,7 @@ fn vs_main(in: FoliageVertexIn) -> VertexOut {
 	let nz = cross(in.inst_m0.xyz, in.inst_m1.xyz);
 	let det_sign = select(1.0, -1.0, dot(in.inst_m0.xyz, nx) < 0.0);
 	out.world_normal = (nx * in.normal.x + ny * in.normal.y + nz * in.normal.z) * det_sign;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	out.inst_fade = clamp(in.inst_custom.x, 0.0, 1.0);
@@ -666,7 +666,7 @@ func foliageDrawUniform(p *Part) render3d.PBRDrawUniform {
 		u.Emissive.W = 1
 	}
 	u.AlphaHash = m.AlphaHash && m.AlphaMode != render3d.AlphaBlend
-	u.UVTransform, _ = materialUVTransform(m)
+	u.UVTransform, u.UVRotation = materialUVTransform(m)
 	u.Triplanar = m.Triplanar
 	u.NoReceiveShadow = p.NoReceiveShadow || m.NoReceiveShadow
 	return u
@@ -1887,7 +1887,7 @@ fn vs_shadow(in: FoliageShadowVertexIn) -> @builtin(position) vec4<f32> {
 `
 	foliageShadowMaskWGSL = `
 @group(0) @binding(0) var<uniform> shadow_vp: mat4x4<f32>;
-` + depthPBRDrawUniformWGSL + foliageAnimWGSLAt(1) + depthDiscardHelpersWGSL + `
+` + depthPBRDrawUniformWGSL + uvTransformWGSL + foliageAnimWGSLAt(1) + depthDiscardHelpersWGSL + `
 @group(2) @binding(0) var base_tex: texture_2d<f32>;
 @group(2) @binding(1) var base_samp: sampler;
 
@@ -1915,7 +1915,7 @@ fn vs_shadow(in: FoliageShadowMaskVertexIn) -> FoliageShadowMaskVertexOut {
 	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom);
 	var out: FoliageShadowMaskVertexOut;
 	out.clip = shadow_vp * world;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.uv = sm_transform_uv(in.uv, pbr_draw.uv_transform, pbr_draw.emissive.w);
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	out.inst_fade = clamp(in.inst_custom.x, 0.0, 1.0);

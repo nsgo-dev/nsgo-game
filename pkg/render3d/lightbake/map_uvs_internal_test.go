@@ -134,6 +134,79 @@ func TestRenderCameraReadsMapsAtTheirUVs(t *testing.T) {
 	}
 }
 
+// TestRenderCameraReadsLobeMapsAtTheirUVs renders each extension map read from the second UV set through a transform, given in LobeUVs, and wants the picture of the same map on a mesh whose first UVs already went through them.
+func TestRenderCameraReadsLobeMapsAtTheirUVs(t *testing.T) {
+	uv := render3d.TextureUV{UVSet: 1, Transform: render3d.UVTransform{Scale: [2]float32{1.3, 0.7}, Offset: [2]float32{0.2, 0.1}, Rotation: 0.6}}
+	white := [3]float32{1, 1, 1}
+	img := uvTestMap()
+	// Half of the map has no thickness, where a subsurface is thin.
+	holes := patternImage(8, func(x, y int) color.NRGBA { return color.NRGBA{G: uint8(255 * (x / 4)), A: 255} })
+	mesh := uvTestQuad(t, 0)
+	baked := mesh
+	baked.UVs, baked.UV2s = nil, nil
+	for i := range mesh.UVs {
+		baked.UVs = append(baked.UVs, uv.Apply(mesh.UVs[i], mesh.UV2s[i]))
+	}
+	for _, slot := range []struct {
+		name string
+		set  func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV
+	}{
+		{"transmission", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Transmission, m.TransmissionTexture = 1, img
+			return &uvs.Transmission
+		}},
+		{"sheen color", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Sheen, m.SheenColorTexture = render3d.SheenFeature{Color: white, Roughness: 0.8}, img
+			return &uvs.SheenColor
+		}},
+		{"sheen roughness", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Sheen, m.SheenRoughnessTexture = render3d.SheenFeature{Color: white, Roughness: 1}, img
+			return &uvs.SheenRoughness
+		}},
+		{"subsurface", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Subsurface, m.SubsurfaceTexture = render3d.SubsurfaceFeature{Amount: 1, Color: white}, img
+			return &uvs.Subsurface
+		}},
+		{"subsurface color", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Subsurface, m.SubsurfaceColorTexture = render3d.SubsurfaceFeature{Amount: 1, Color: white}, img
+			return &uvs.SubsurfaceColor
+		}},
+		{"thickness", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Subsurface, m.ThicknessTexture = render3d.SubsurfaceFeature{Amount: 1, Color: white, Radius: 0.05}, holes
+			return &uvs.Thickness
+		}},
+		{"specular", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Specular, m.SpecularTexture = MaterialSpecular{Enabled: true, Factor: 1, Color: math3d.Vec3{X: 5, Y: 5, Z: 5}}, img
+			return &uvs.Specular
+		}},
+		{"specular color", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Specular, m.SpecularColorTexture = MaterialSpecular{Enabled: true, Factor: 1, Color: math3d.Vec3{X: 5, Y: 5, Z: 5}}, img
+			return &uvs.SpecularColor
+		}},
+		{"iridescence", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Iridescence, m.IridescenceTexture = MaterialIridescence{Factor: 1, IOR: 2, ThicknessMinimum: 100, ThicknessMaximum: 400}, img
+			return &uvs.Iridescence
+		}},
+		{"iridescence thickness", func(m *Material, uvs *scenemodel.MaterialLobeUVs) *render3d.TextureUV {
+			m.Iridescence, m.IridescenceThicknessTexture = MaterialIridescence{Factor: 1, IOR: 2, ThicknessMinimum: 100, ThicknessMaximum: 400}, img
+			return &uvs.IridescenceThickness
+		}},
+	} {
+		plain := Material{BaseColor: math3d.Vec3{X: 0.4, Y: 0.4, Z: 0.4}, Roughness: 0.6, IOR: 1.5}
+		slot.set(&plain, &scenemodel.MaterialLobeUVs{})
+		want := renderUVTest(t, baked, plain)
+		own := plain
+		own.LobeUVs = &scenemodel.MaterialLobeUVs{}
+		*slot.set(&own, own.LobeUVs) = uv
+		if d := meanDifference(renderUVTest(t, mesh, own), want); !(d <= 2e-3) {
+			t.Errorf("%s map: mean difference %v from the baked UVs", slot.name, d)
+		}
+		if d := meanDifference(renderUVTest(t, mesh, plain), want); !(d > 5e-3) {
+			t.Errorf("%s map: the picture differs by only %v from a map at the first UVs, so the test shows nothing", slot.name, d)
+		}
+	}
+}
+
 // TestRenderCameraMixesUVSets reads two maps of one unlit surface from two UV sets: it shows the sum of the surfaces with either map.
 func TestRenderCameraMixesUVSets(t *testing.T) {
 	img, mesh := uvTestMap(), uvTestQuad(t, 0)
@@ -284,6 +357,13 @@ func TestPartMaterialCarriesUVs(t *testing.T) {
 	m := partMaterial(&scenemodel.Part{Material: scenemodel.Material{UVTransform: render3d.UVTransform{Scale: [2]float32{2, 3}}, UVRotation: 0.5, UVTexCoord: 1, SlotUVs: slots}})
 	if want := (render3d.UVTransform{Scale: [2]float32{2, 3}, Rotation: 0.5}); m.UVTransform != want || m.UVSet != 1 || m.SlotUVs != slots {
 		t.Errorf("material reads UVs %+v set %d slots %+v", m.UVTransform, m.UVSet, m.SlotUVs)
+	}
+	if m.LobeUVs != nil {
+		t.Errorf("lobe maps at the material's UVs get %+v", *m.LobeUVs)
+	}
+	lobes := scenemodel.MaterialLobeUVs{SheenColor: render3d.TextureUV{UVSet: 1, Transform: render3d.UVTransform{Scale: [2]float32{4, 4}}}}
+	if m := partMaterial(&scenemodel.Part{Material: scenemodel.Material{LobeUVs: &lobes}}); m.LobeUVs == nil || m.LobeUVs.SheenColor != lobes.SheenColor {
+		t.Errorf("the sheen color map reads %+v, want %+v", m.LobeUVs, lobes.SheenColor)
 	}
 	if m := partMaterial(&scenemodel.Part{Material: scenemodel.Material{UVRotation: float32(math.NaN())}}); m.UVTransform != (render3d.UVTransform{}) {
 		t.Errorf("a rotation that is not a number gives %+v", m.UVTransform)

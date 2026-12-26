@@ -407,7 +407,7 @@ func (r *Renderer) batchCompatKeyFor(rd render3d.ResolvedDraw) (batchInstCompatK
 	if !r.shading.auxiliary() && hasPerMaterialShading(&pr.part.Material) {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
-	if pr.drawsSurfaceMaps() {
+	if drawsSurfaceMaps(&pr.part.Material) || pr.drawsSlotUVs() {
 		return batchInstCompatKey{}, nil, nil, nil, nil, false
 	}
 	if pr.draw.lm != nil && r.shading == ShadingLit && !pr.part.Material.Unlit {

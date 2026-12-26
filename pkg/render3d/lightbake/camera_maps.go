@@ -7,6 +7,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -94,6 +95,18 @@ func (m *Material) textureUV(slot render3d.TextureUV) render3d.TextureUV {
 		slot.UVSet = min(m.UVSet, 1)
 	}
 	return slot
+}
+
+// lobeUVs returns the UV set and transform of each of m's extension textures: LobeUVs, or without them the material's own.
+func (m *Material) lobeUVs() scenemodel.MaterialLobeUVs {
+	if m.LobeUVs != nil {
+		return *m.LobeUVs
+	}
+	uv := m.textureUV(render3d.TextureUV{})
+	return scenemodel.MaterialLobeUVs{
+		Clearcoat: uv, ClearcoatRoughness: uv, ClearcoatNormal: uv, Transmission: uv, Thickness: uv, SheenColor: uv, SheenRoughness: uv,
+		Subsurface: uv, SubsurfaceColor: uv, Specular: uv, SpecularColor: uv, Iridescence: uv, IridescenceThickness: uv, Anisotropy: uv,
+	}
 }
 
 // tangentUV returns the UV set and transform of the map m's tangents are for: its normal map, or without one a vector displacement map.
@@ -218,14 +231,12 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 		}
 		ct := newCameraTex(t, s)
 		if ct != nil {
-			ct.uv = newMapUV(m.textureUV(slot))
+			ct.uv = newMapUV(slot)
 			secondUV = secondUV || ct.uv.second
 		}
 		return ct
 	}
-	decode := func(img image.Image, srgb bool, s *render3d.SamplerOptions) *cameraTex {
-		return decodeAt(img, srgb, s, render3d.TextureUV{})
-	}
+	lobes := m.lobeUVs()
 	uv := m.UVTransform.Normalized()
 	tangentScale := uv.Scale
 	if !m.Triplanar {
@@ -233,9 +244,9 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 	}
 	cm := &cameraMaps{
 		uv:                uv,
-		base:              decodeAt(m.BaseColorTexture, true, m.Samplers.BaseColor, m.SlotUVs.BaseColor),
-		mr:                decodeAt(m.MetallicRoughnessTexture, false, m.Samplers.MetallicRoughness, m.SlotUVs.MetallicRoughness),
-		emissive:          decodeAt(m.EmissiveTexture, true, m.Samplers.Emissive, m.SlotUVs.Emissive),
+		base:              decodeAt(m.BaseColorTexture, true, m.Samplers.BaseColor, m.textureUV(m.SlotUVs.BaseColor)),
+		mr:                decodeAt(m.MetallicRoughnessTexture, false, m.Samplers.MetallicRoughness, m.textureUV(m.SlotUVs.MetallicRoughness)),
+		emissive:          decodeAt(m.EmissiveTexture, true, m.Samplers.Emissive, m.textureUV(m.SlotUVs.Emissive)),
 		alphaMode:         m.AlphaMode,
 		alpha:             m.Alpha,
 		alphaCutoff:       m.AlphaCutoff,
@@ -245,32 +256,32 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 		flipsV:            tangentScale[1] < 0,
 	}
 	if m.NormalScale != 0 && isFinite32(m.NormalScale) {
-		cm.normal = decodeAt(m.NormalTexture, false, m.Samplers.Normal, m.SlotUVs.Normal)
+		cm.normal = decodeAt(m.NormalTexture, false, m.Samplers.Normal, m.textureUV(m.SlotUVs.Normal))
 	}
 	if cm.occlusionStrength > 0 {
-		cm.occl = decodeAt(m.OcclusionTexture, false, m.Samplers.Occlusion, m.SlotUVs.Occlusion)
+		cm.occl = decodeAt(m.OcclusionTexture, false, m.Samplers.Occlusion, m.textureUV(m.SlotUVs.Occlusion))
 	}
 	if m.Transmission > 0 && !m.Unlit {
-		cm.transmit = decode(m.TransmissionTexture, false, m.Samplers.Transmission)
+		cm.transmit = decodeAt(m.TransmissionTexture, false, m.Samplers.Transmission, lobes.Transmission)
 	}
 	if c := m.Sheen.Color; nonNegativeOrZero(c[0]) > 0 || nonNegativeOrZero(c[1]) > 0 || nonNegativeOrZero(c[2]) > 0 {
-		cm.sheenColor = decode(m.SheenColorTexture, true, m.Samplers.SheenColor)
-		cm.sheenRough = decode(m.SheenRoughnessTexture, false, m.Samplers.SheenRoughness)
+		cm.sheenColor = decodeAt(m.SheenColorTexture, true, m.Samplers.SheenColor, lobes.SheenColor)
+		cm.sheenRough = decodeAt(m.SheenRoughnessTexture, false, m.Samplers.SheenRoughness, lobes.SheenRoughness)
 	}
 	if unitOrZero(m.Subsurface.Amount) > 0 {
-		cm.ssAmount = decode(m.SubsurfaceTexture, false, m.Samplers.Subsurface)
-		cm.ssColor = decode(m.SubsurfaceColorTexture, true, m.Samplers.SubsurfaceColor)
+		cm.ssAmount = decodeAt(m.SubsurfaceTexture, false, m.Samplers.Subsurface, lobes.Subsurface)
+		cm.ssColor = decodeAt(m.SubsurfaceColorTexture, true, m.Samplers.SubsurfaceColor, lobes.SubsurfaceColor)
 		if nonNegativeOrZero(m.Subsurface.Radius) > 0 || materialHasExplicitSubsurfaceRadius(m) {
-			cm.thickness = decode(m.ThicknessTexture, false, m.Samplers.Thickness)
+			cm.thickness = decodeAt(m.ThicknessTexture, false, m.Samplers.Thickness, lobes.Thickness)
 		}
 	}
 	if m.Specular.Enabled && !m.Unlit {
-		cm.specular = decode(m.SpecularTexture, false, m.Samplers.Specular)
-		cm.specularColor = decode(m.SpecularColorTexture, true, m.Samplers.SpecularColor)
+		cm.specular = decodeAt(m.SpecularTexture, false, m.Samplers.Specular, lobes.Specular)
+		cm.specularColor = decodeAt(m.SpecularColorTexture, true, m.Samplers.SpecularColor, lobes.SpecularColor)
 	}
 	if m.hasFilm() && !m.Unlit {
-		cm.film = decode(m.IridescenceTexture, false, m.Samplers.Iridescence)
-		cm.filmThickness = decode(m.IridescenceThicknessTexture, false, m.Samplers.IridescenceThickness)
+		cm.film = decodeAt(m.IridescenceTexture, false, m.Samplers.Iridescence, lobes.Iridescence)
+		cm.filmThickness = decodeAt(m.IridescenceThicknessTexture, false, m.Samplers.IridescenceThickness, lobes.IridescenceThickness)
 	}
 	lobeMaps := cm.film != nil || cm.filmThickness != nil || cm.specular != nil || cm.specularColor != nil || cm.sheenColor != nil || cm.sheenRough != nil || cm.ssAmount != nil || cm.ssColor != nil || cm.thickness != nil
 	cm.vertexColors = vertexColors

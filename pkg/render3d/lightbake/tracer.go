@@ -84,6 +84,8 @@ type Material struct {
 	UVSet uint8
 	// SlotUVs gives the base color, metallic-roughness, normal, occlusion, emissive and displacement textures a UV set and transform of their own, merged with UVSet and UVTransform as scenemodel.Material's are: a transform that changes nothing takes UVTransform, and set 0 takes UVSet. A normal map's Tangents belong to the UV set it is read from. Triplanar materials ignore it, and the other slots.
 	SlotUVs render3d.MaterialSlotUVs
+	// LobeUVs gives the transmission, sheen, subsurface, thickness, specular and iridescence textures a UV set and transform of their own, each used as it is; nil reads them all from UVSet through UVTransform.
+	LobeUVs *scenemodel.MaterialLobeUVs
 	// Samplers are how each texture is filtered and wrapped.
 	Samplers TextureSamplers
 	// Unlit shows the surface at BaseColor times its texture and vertex color, plus emission, whatever lights it: a ray that hits it ends there, it still blocks shadow rays, and it lights nothing, as the rasterizer draws an unlit material. RenderCamera only.

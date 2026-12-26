@@ -864,7 +864,7 @@ func (r *Renderer) rebindTransPartDraw(pd *partDraw, sm *sharedMaterial, tex0, t
 	}
 	entries := []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: pd.drawBuf, Size: sceneTransDrawUniformSize},
-		{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
+		{Binding: 1, Buffer: pd.probeBuf, Size: probeUniformSize(pd)},
 		{Binding: 2, Texture: tex0},
 		{Binding: 3, Texture: tex1},
 		{Binding: 4, Texture: texSky},
@@ -964,6 +964,9 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 				continue
 			}
 			pipe := r.transPipes[transPipelineID(rd.PipelineID)]
+			if pd.slotUVs.active {
+				pipe = r.slotUVPartPipeline(pass, pr, pd, rd.MeshID, pipe)
+			}
 			pipe = r.partPipeline(pipe, &pr.part.Material)
 			if clipped {
 				pipe = r.clippedPipeline(pipe)
