@@ -424,6 +424,9 @@ func TestPermissionsDraftAndDeletionUIFlowAndModEnterGuard(t *testing.T) {
 	if !ed.PermissionsDraftOpen() {
 		t.Fatal("⌘↵ must NEVER apply a permissions draft")
 	}
+	if n := ed.PermissionsDraftTickedCount(); n != 0 {
+		t.Fatalf("⌘↵ ticked %d rules of a permissions draft nobody has touched, want 0", n)
+	}
 
 	// Tick rule 0 and click Apply.
 	app.Press("id:perm-draft-tick-0")
