@@ -422,6 +422,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		localFaceArea := make([]float64, 0, estVerts)
 		localBorderQ := make([]symQuadric, 0, estVerts)
 		localKinds := make([]vtxKind, 0, estVerts)
+		localStrips := make([]stripMark, 0, estVerts)
 		localBorder := make([]bool, 0, estVerts)
 		localTris := make([]simpTri, len(triIDs))
 
@@ -441,6 +442,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 					localFaceQ = append(localFaceQ, s.faceQ[gp])
 					localFaceArea = append(localFaceArea, s.faceArea[gp])
 					localBorderQ = append(localBorderQ, s.borderQ[gp])
+					localStrips = append(localStrips, s.strips[gp])
 					cb := isClusterBorder[gp]
 					localBorder = append(localBorder, cb)
 					if cb {
@@ -484,6 +486,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			faceArea:      localFaceArea,
 			borderQ:       localBorderQ,
 			kinds:         localKinds,
+			strips:        localStrips,
 			deadPos:       make([]bool, nLocalPos),
 			ver:           make([]uint32, nLocalPos),
 			clusterBorder: localBorder,
@@ -584,6 +587,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 	mergedFaceQ := make([]symQuadric, 0, estPos)
 	mergedFaceArea := make([]float64, 0, estPos)
 	mergedBorderQ := make([]symQuadric, 0, estPos)
+	mergedStrips := make([]stripMark, 0, estPos)
 	mergedWedges := make([]simpWedge, 0, estPos)
 	var mergedWedgeCustom []float64
 	if s.flags.hasCustom {
@@ -603,6 +607,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		mergedFaceQ = append(mergedFaceQ, s.faceQ[gp])
 		mergedFaceArea = append(mergedFaceArea, s.faceArea[gp])
 		mergedBorderQ = append(mergedBorderQ, s.borderQ[gp])
+		mergedStrips = append(mergedStrips, s.strips[gp])
 	}
 	for gw, used := range borderWedgeUsed {
 		if !used {
@@ -652,6 +657,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 					mergedFaceQ[mp] = mergedFaceQ[mp].add(ls.deltaFaceQ[lp])
 					mergedFaceArea[mp] += ls.deltaFaceArea[lp]
 					mergedBorderQ[mp] = mergedBorderQ[mp].add(ls.deltaBorderQ[lp])
+					mergedStrips[mp] = max(mergedStrips[mp], ls.strips[lp])
 				}
 				continue
 			}
@@ -666,6 +672,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			mergedFaceQ = append(mergedFaceQ, ls.faceQ[lp])
 			mergedFaceArea = append(mergedFaceArea, ls.faceArea[lp])
 			mergedBorderQ = append(mergedBorderQ, ls.borderQ[lp])
+			mergedStrips = append(mergedStrips, ls.strips[lp])
 		}
 
 		lwToMerged := make([]int32, len(ls.wedges))
@@ -718,6 +725,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		faceArea:    mergedFaceArea,
 		borderQ:     mergedBorderQ,
 		kinds:       make([]vtxKind, nMergedPos),
+		strips:      mergedStrips,
 		deadPos:     make([]bool, nMergedPos),
 		ver:         make([]uint32, nMergedPos),
 		bvh:         s.bvh,
@@ -773,7 +781,7 @@ func (s *simplifyMeshState) clusterFeatureCap(targetTris int) float64 {
 func (s *simplifyMeshState) accumulateQuadricsAndClassify(workers int, computeFaceQ, addBorderQuadrics bool) {
 	numPos := len(s.positions)
 	runRange := func(lo, hi int) {
-		var nbBuf []nbInfo
+		var fan fanScratch
 		for p := int32(lo); p < int32(hi); p++ {
 			if computeFaceQ {
 				var fq symQuadric
@@ -799,9 +807,7 @@ func (s *simplifyMeshState) accumulateQuadricsAndClassify(workers int, computeFa
 				s.faceQ[p] = fq
 				s.faceArea[p] = fa
 			}
-			var k vtxKind
-			var bq symQuadric
-			k, bq, nbBuf = s.classifyVertex(p, addBorderQuadrics, false, nbBuf)
+			k, bq := s.classifyVertex(p, addBorderQuadrics, false, &fan)
 			s.kinds[p] = k
 			if addBorderQuadrics {
 				s.borderQ[p] = bq
