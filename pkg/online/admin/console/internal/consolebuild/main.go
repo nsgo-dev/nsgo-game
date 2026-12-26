@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -137,17 +138,38 @@ func checkBuild(dir string, built []byte) error {
 	return nil
 }
 
-// complete reports an error unless files, the build's files by their paths under dist, hold what package console serves: the page and the gzipped WebAssembly module.
+// goNotice matches the heading of the build's license notices that names the Go the module was compiled with, from the VERSION file of its GOROOT.
+var goNotice = regexp.MustCompile(`(?m)^Go runtime and standard library \((.+)\)$`)
+
+// upstreamGo matches the version of a Go release from go.dev; a distribution's patched Go adds to it, such as "go1.27.5 (Red Hat 1.27.5-1.0.1.el9_9)".
+var upstreamGo = regexp.MustCompile(`^go\d+(\.\d+)+((rc|beta)\d+)?$`)
+
+// complete reports an error unless files, the build's files by their paths under dist, hold what package console serves, the page and the gzipped WebAssembly module, and an upstream Go compiled that module. Red Hat's Go reads /proc/sys/crypto/fips_enabled as a program starts and exits when that fails, as it always does in a browser, so a console it compiled leaves the page blank.
 func complete(files map[string][]byte) error {
 	if _, ok := files["index.html"]; !ok {
 		return errors.New(distDir + " has no index.html; run go generate ./pkg/online/admin/console")
 	}
-	for name := range files {
+	module, compiler := false, ""
+	for name, data := range files {
 		if strings.HasSuffix(name, ".wasm.gz") {
-			return nil
+			module = true
+		}
+		if strings.HasPrefix(name, "THIRD_PARTY_NOTICES.") {
+			if m := goNotice.FindSubmatch(data); m != nil {
+				compiler = string(m[1])
+			}
 		}
 	}
-	return errors.New(distDir + " has no gzipped WebAssembly module; run go generate ./pkg/online/admin/console")
+	if !module {
+		return errors.New(distDir + " has no gzipped WebAssembly module; run go generate ./pkg/online/admin/console")
+	}
+	if compiler == "" {
+		return errors.New("the build's THIRD_PARTY_NOTICES file does not name the Go that compiled it")
+	}
+	if !upstreamGo.MatchString(compiler) {
+		return fmt.Errorf("the build was compiled with %s, not a Go release from go.dev, and may not start in a browser; run go generate ./pkg/online/admin/console with an upstream Go, such as with GOTOOLCHAIN set to go and the version in go.mod", compiler)
+	}
+	return nil
 }
 
 // inputs lists what the console's build is made from, one line each in a fixed order: the Go version go.mod names, every module the app links with its version, and the SHA-256 of every file but tests in the directories of the repository's packages it links and under the app's directory.

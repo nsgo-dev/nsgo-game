@@ -8,10 +8,12 @@ import (
 )
 
 func TestCheckBuildCatchesAMissingOrChangedBuild(t *testing.T) {
+	const notices = "THIRD_PARTY_NOTICES.0123456789.txt"
 	files := map[string][]byte{
 		"index.html":                []byte("<!doctype html>"),
 		"app.0123456789.wasm.gz":    {0x1f, 0x8b, 0x08},
 		"assets/nsgo.0123456789.js": []byte("start()"),
+		notices:                     []byte("Third-party notices\n\nGo runtime and standard library (go1.27.5)\n---\n"),
 	}
 	write := func(t *testing.T, files map[string][]byte) string {
 		t.Helper()
@@ -45,6 +47,8 @@ func TestCheckBuildCatchesAMissingOrChangedBuild(t *testing.T) {
 	edited["assets/nsgo.0123456789.js"] = []byte("start(); evil()")
 	extra := without("")
 	extra["stray.txt"] = []byte("x")
+	patched := without("")
+	patched[notices] = []byte("Third-party notices\n\nGo runtime and standard library (go1.27.5 (Red Hat 1.27.5-1.0.1.el9_9))\n---\n")
 	for _, c := range []struct {
 		name, dir, want string
 	}{
@@ -53,6 +57,8 @@ func TestCheckBuildCatchesAMissingOrChangedBuild(t *testing.T) {
 		{"no module", write(t, without("app.0123456789.wasm.gz")), "WebAssembly"},
 		{"a file edited by hand", write(t, edited), "nsgo.0123456789.js"},
 		{"a file more", write(t, extra), "stray.txt"},
+		{"no notices", write(t, without(notices)), "THIRD_PARTY_NOTICES"},
+		{"compiled with a distribution's Go", write(t, patched), "compiled with go1.27.5 (Red Hat 1.27.5-1.0.1.el9_9)"},
 	} {
 		err := checkBuild(c.dir, recorded)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
