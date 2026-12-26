@@ -125,7 +125,7 @@ func TestMSFTLODAlternateChildDrawsAtItsLevel(t *testing.T) {
 			x := far()
 			if tc.skinned {
 				moveNode(decals.Skin.Joints[0], math3d.Vec3{X: 3})
-				if got := far(); got < x+3 {
+				if got := far(); !(got >= x+3) {
 					t.Fatalf("after moving the joint the decals are at column %v from %v, want them moved right", got, x)
 				}
 				moveNode(decals.Skin.Joints[0], math3d.Vec3{X: -3})
@@ -134,7 +134,7 @@ func TestMSFTLODAlternateChildDrawsAtItsLevel(t *testing.T) {
 				if err := decals.SetMorphWeights([]float32{1}); err != nil {
 					t.Fatal(err)
 				}
-				if got := far(); got < x+3 {
+				if got := far(); !(got >= x+3) {
 					t.Fatalf("at weight 1 the decals are at column %v from %v, want them moved right", got, x)
 				}
 			}
