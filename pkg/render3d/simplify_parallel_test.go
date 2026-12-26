@@ -357,7 +357,7 @@ func simplifySinglePassBaseline(m Mesh, opts SimplifyOptions) simplifyOutput {
 		uvs:       m.UVs,
 		indices:   m.Indices,
 	}
-	posMap := make(map[posKey]int32, len(in.positions))
+	welder := newPositionWelder(in.positions)
 	wedgeMap := make(map[wedgeKey]int32, len(in.positions))
 	srcToWedge := make([]int32, len(in.positions))
 	wedges := make([]simpWedge, 0, len(in.positions))
@@ -367,11 +367,8 @@ func simplifySinglePassBaseline(m Mesh, opts SimplifyOptions) simplifyOutput {
 	maxB := vec3d{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 
 	for i, p := range in.positions {
-		pk := makePosKey(p)
-		pid, ok := posMap[pk]
-		if !ok {
-			pid = int32(len(positions))
-			posMap[pk] = pid
+		pid := welder.find(p, positions)
+		if int(pid) == len(positions) {
 			pd := vec3ToD(p)
 			positions = append(positions, pd)
 			positions32 = append(positions32, pd.toVec3())
@@ -381,8 +378,8 @@ func simplifySinglePassBaseline(m Mesh, opts SimplifyOptions) simplifyOutput {
 		n := in.normals[i]
 		u := in.uvs[i]
 		wk := wedgeKey{
-			px: pk.x, py: pk.y, pz: pk.z,
-			nx: normFloat32Bits(n.X), ny: normFloat32Bits(n.Y), nz: normFloat32Bits(n.Z),
+			posID: pid,
+			nx:    normFloat32Bits(n.X), ny: normFloat32Bits(n.Y), nz: normFloat32Bits(n.Z),
 			ux: normFloat32Bits(u.X), uy: normFloat32Bits(u.Y),
 		}
 		wid, ok := wedgeMap[wk]
