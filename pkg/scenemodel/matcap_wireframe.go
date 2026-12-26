@@ -528,6 +528,10 @@ func (r *Renderer) wireframeMeshFor(pr *partRecord, lodIndex int) *render3d.GPUW
 		effectiveLOD = lodIndex
 		srcMesh = pr.part.LODs[lodIndex].Mesh
 		morphMesh = pr.part.LODs[lodIndex].morph
+		if morphMesh != nil && pr.drawable != nil && len(morphMesh.Targets) != len(pr.drawable.morphWeights) {
+			// The drawable's weights are not for these targets, and the level is drawn in its default shape, which srcMesh holds.
+			morphMesh = nil
+		}
 	} else {
 		morphMesh = pr.morph
 	}

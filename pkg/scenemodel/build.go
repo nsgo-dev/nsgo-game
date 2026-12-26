@@ -953,33 +953,58 @@ func (d *Drawable) MorphTargets(pi int) []MorphTarget {
 
 // SetLODMorphTargets gives coarser LOD level level of part pi of d (p.LODs[level], level 1 or more) the morph targets targets, with the level's Mesh as the base shape, so the level draws morphed by SetMorphWeights and cutscene morph tracks as the part does, and ExportGLB with ExportOptions.LODs writes the targets on the level's mesh. A level's targets are driven by d's weights, so d must have targets on one of its parts, and targets must hold one target for each name MorphTargetNames lists, in the same order and with the same name the drawable's target has (MorphTargets returns those names, "" for an unnamed one); a nil or empty targets removes the level's targets, so it draws its Mesh. d's names and weights are unchanged. Level 0 is the part itself, whose targets SetMorphTargets sets. Call it before a Renderer prepares d: a Renderer that already holds d keeps the geometry it uploaded. Built.GeometryChanged keeps the targets over an edited level Mesh with the same vertex count and drops them when the count changes. It returns an error, leaving d unchanged, when pi or level is out of range, level is 0, d has no targets, a target's delta count differs from the level's vertex count, a delta is not finite, or the targets' count or names differ from d's.
 func (d *Drawable) SetLODMorphTargets(pi, level int, targets []MorphTarget) error {
+	lv, where, err := d.coarserLOD(pi, level)
+	if err != nil {
+		return err
+	}
+	return d.setLevelMorph(lv, where, targets)
+}
+
+// SetLODExtraMorphTargets gives part extra of the PartLOD.Extra parts of coarser LOD level level of part pi of d (p.LODs[level].Extra[extra]) the morph targets targets, with that extra part's Mesh as the base shape. The rules, the errors and the effect are those of SetLODMorphTargets, which sets the level's own targets; it also returns an error when extra is out of range. glTF gives every primitive of a mesh the same targets, so ExportGLB writes a level's targets only when the level and each of its Extra parts have them.
+func (d *Drawable) SetLODExtraMorphTargets(pi, level, extra int, targets []MorphTarget) error {
+	lv, where, err := d.coarserLOD(pi, level)
+	if err != nil {
+		return err
+	}
+	if extra < 0 || extra >= len(lv.Extra) {
+		return fmt.Errorf("scenemodel: %s: extra part %d out of range [0, %d)", where, extra, len(lv.Extra))
+	}
+	return d.setLevelMorph(&lv.Extra[extra], fmt.Sprintf("%s extra part %d", where, extra), targets)
+}
+
+// coarserLOD returns coarser LOD level level of part pi of d and how errors name it, or an error when d is nil, pi or level is out of range, or level is 0.
+func (d *Drawable) coarserLOD(pi, level int) (*PartLOD, string, error) {
 	if d == nil {
-		return errors.New("scenemodel: nil drawable")
+		return nil, "", errors.New("scenemodel: nil drawable")
 	}
 	if pi < 0 || pi >= len(d.Parts) {
-		return fmt.Errorf("scenemodel: object %q: part %d out of range [0, %d)", d.Object, pi, len(d.Parts))
+		return nil, "", fmt.Errorf("scenemodel: object %q: part %d out of range [0, %d)", d.Object, pi, len(d.Parts))
 	}
 	p := &d.Parts[pi]
 	if level == 0 {
-		return fmt.Errorf("scenemodel: object %q part %d: LOD 0 is the part itself; set its targets with SetMorphTargets", d.Object, pi)
+		return nil, "", fmt.Errorf("scenemodel: object %q part %d: LOD 0 is the part itself; set its targets with SetMorphTargets", d.Object, pi)
 	}
 	if level < 0 || level >= len(p.LODs) {
-		return fmt.Errorf("scenemodel: object %q part %d: LOD %d out of range [1, %d)", d.Object, pi, level, len(p.LODs))
+		return nil, "", fmt.Errorf("scenemodel: object %q part %d: LOD %d out of range [1, %d)", d.Object, pi, level, len(p.LODs))
 	}
-	lv := &p.LODs[level]
+	return &p.LODs[level], fmt.Sprintf("object %q part %d LOD %d", d.Object, pi, level), nil
+}
+
+// setLevelMorph gives lv, a coarser level of a part of d or one of its Extra parts, which errors name where, the morph targets targets by the rules of SetLODMorphTargets.
+func (d *Drawable) setLevelMorph(lv *PartLOD, where string, targets []MorphTarget) error {
 	if len(targets) == 0 {
 		lv.morph = nil
 		return nil
 	}
 	if len(d.morphRawNames) == 0 {
-		return fmt.Errorf("%w: object %q part %d LOD %d: the drawable has no morph targets to drive the level's; give its parts targets with SetMorphTargets first", render3d.ErrInvalidMesh, d.Object, pi, level)
+		return fmt.Errorf("%w: %s: the drawable has no morph targets to drive the level's; give its parts targets with SetMorphTargets first", render3d.ErrInvalidMesh, where)
 	}
-	mm, names, err := newMorphMesh(lv.Mesh, lv.VertexColors, targets, fmt.Sprintf("object %q part %d LOD %d", d.Object, pi, level))
+	mm, names, err := newMorphMesh(lv.Mesh, lv.VertexColors, targets, where)
 	if err != nil {
 		return err
 	}
 	if !slices.Equal(names, d.morphRawNames) {
-		return fmt.Errorf("%w: object %q part %d LOD %d: morph target names %q differ from the drawable's %q", render3d.ErrInvalidMesh, d.Object, pi, level, names, d.morphRawNames)
+		return fmt.Errorf("%w: %s: morph target names %q differ from the drawable's %q", render3d.ErrInvalidMesh, where, names, d.morphRawNames)
 	}
 	lv.morph = mm
 	return nil
@@ -987,18 +1012,32 @@ func (d *Drawable) SetLODMorphTargets(pi, level int, targets []MorphTarget) erro
 
 // LODMorphTargets returns the morph targets of coarser LOD level level of part pi of d in the form SetLODMorphTargets takes, as MorphTargets does for the part: each target named as d's target with the same index, a copy of its position deltas, one per vertex of the level's base shape, and a copy of its normal deltas or nil. A level loaded from a glTF model whose target count differs from d's, which d's weights do not drive, gets unnamed targets. It returns nil when d is nil, pi or level is out of range, level is 0 (the part itself, whose targets MorphTargets returns), or the level has no targets.
 func (d *Drawable) LODMorphTargets(pi, level int) []MorphTarget {
-	if d == nil || pi < 0 || pi >= len(d.Parts) || level < 1 || level >= len(d.Parts[pi].LODs) {
+	lv, _, err := d.coarserLOD(pi, level)
+	if err != nil {
 		return nil
 	}
-	mm := d.Parts[pi].LODs[level].morph
-	if mm == nil {
+	return d.levelMorphTargets(lv)
+}
+
+// LODExtraMorphTargets returns the morph targets of part extra of the PartLOD.Extra parts of coarser LOD level level of part pi of d in the form SetLODExtraMorphTargets takes, as LODMorphTargets does for the level itself. It returns nil when d is nil, pi, level or extra is out of range, level is 0, or the extra part has no targets.
+func (d *Drawable) LODExtraMorphTargets(pi, level, extra int) []MorphTarget {
+	lv, _, err := d.coarserLOD(pi, level)
+	if err != nil || extra < 0 || extra >= len(lv.Extra) {
+		return nil
+	}
+	return d.levelMorphTargets(&lv.Extra[extra])
+}
+
+// levelMorphTargets returns the morph targets of lv, a coarser level of a part of d or one of its Extra parts, as LODMorphTargets describes them.
+func (d *Drawable) levelMorphTargets(lv *PartLOD) []MorphTarget {
+	if lv.morph == nil {
 		return nil
 	}
 	var names []string
-	if len(mm.Targets) == len(d.morphRawNames) {
+	if len(lv.morph.Targets) == len(d.morphRawNames) {
 		names = d.morphRawNames
 	}
-	return morphTargetsOf(mm, names)
+	return morphTargetsOf(lv.morph, names)
 }
 
 // newMorphMesh returns targets as a render3d.MorphMesh over base, whose COLOR_0 values are colors, with zero initial weights, and their names, or nil and nil when targets is empty. A target with COLOR_0 deltas makes colors the base's LinearColors, where the rest of the package reads the colors the deltas add to. It reports, prefixed with where, a target whose delta count differs from base's vertex count, a UV or color delta set base or colors lacks, a delta that is not finite or two targets sharing a non-empty name.
@@ -3128,7 +3167,7 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		g.lodScope = lodScope{}
 		ratios, dists = resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 		if !isSocket {
-			group, alternates = g.lodAlternateGroup(ni, consumed, ratios, dists)
+			group, alternates = g.lodAlternateGroup(ni, at, consumed, ratios, dists)
 		}
 	}
 	// joinLODs makes d, which the node draws, switch level with the chain it belongs to.

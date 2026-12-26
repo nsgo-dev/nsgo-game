@@ -731,6 +731,11 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			var lodSrc *Part
 			if level > 0 {
 				lodSrc, p = p, lodItemPart(p, level, item)
+				if p.morph != nil && len(p.morph.Targets) != len(d.morphWeights) {
+					// d's weights are not for these targets, so the level keeps the shape of its own default weights, which its Mesh holds, as such a level in the part's material does.
+					p.morph, p.LODs = nil, slices.Clone(p.LODs)
+					p.LODs[level].morph = nil
+				}
 			}
 			// draws reports whether the record draws LOD level li of p.
 			draws := func(li int) bool {

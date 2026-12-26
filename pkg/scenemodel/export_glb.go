@@ -59,6 +59,8 @@ type ExportOptions struct {
 	LightIntensityScale float32
 	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and, unless the level is rigid (PartLOD.Skin), skin, so Build reads the chain back with its default thresholds. A level's mesh has a primitive for each part drawn at it, with the level's own material when it has one (PartLOD.Material); a part hidden at the level has none. The node of a skinned mesh with a rigid level stays at its place in the hierarchy as with KeepSkinnedInPlace, or with Flatten keeps its world transform, since the rigid level is drawn with it. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
 	LODs bool
+	// LODFormat picks how LODs writes the coarser levels: as siblings by default, or with LODFormatMSFT as MSFT_lod alternates. It has no effect without LODs.
+	LODFormat LODFormat
 	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
 	Meshopt *gltf.MeshoptOptions
 	// Generator overrides asset.generator when non-empty (defaults to "nsgo-dev/game scenemodel").
@@ -92,6 +94,20 @@ const (
 	WeightUnsignedByte
 	// WeightUnsignedShort writes normalized UNSIGNED_SHORT weights whose four components sum to exactly 65535 on every vertex.
 	WeightUnsignedShort
+)
+
+// LODFormat is the form [ExportGLB] writes coarser LOD levels in with ExportOptions.LODs.
+type LODFormat int
+
+const (
+	// LODFormatSiblings writes each level as an _LOD<n> sibling of the node carrying level 0, which Build reads with its default thresholds and viewers that do not know the names draw on top of it.
+	LODFormatSiblings LODFormat = iota
+	// LODFormatMSFT writes each level as a node with the same name and transform, but in no scene, and lists them in MSFT_lod.ids of the node carrying level 0, with every level's PartLOD.MinScreenRatio in its extras as MSFT_screencoverage, beside those NodeExtras writes. Build reads the same levels and thresholds back, and a viewer without MSFT_lod, which only extensionsUsed lists, draws level 0 alone. MSFT_lod has no distance thresholds, so a level's MaxDistance is recorded as "lod".
+	//
+	// Drawables limited to one level (Drawable.LODLevel) go below the alternate of their level, and the skinned meshes among them and beside them keep their place in the hierarchy as with KeepSkinnedInPlace. With Flatten, which writes no hierarchy, they are left out and recorded as "lod".
+	//
+	// A viewer with MSFT_lod replaces level 0's node together with its children, while Build keeps drawing children that belong to no level.
+	LODFormatMSFT
 )
 
 // ExportReport summarizes what [ExportGLB] wrote and what it intentionally left out.
@@ -591,8 +607,11 @@ type glbExporter struct {
 	meshNodeOf map[int]int
 	// skinnedMeshRoots collects the identity root nodes holding skinned meshes split off or moved out of the hierarchy while one export root is visited.
 	skinnedMeshRoots []int
-	// lodSiblings maps the index of a node carrying a drawable's mesh in the hierarchy to the nodes of its coarser LOD levels (ExportOptions.LODs), which go right after it among its siblings.
+	// lodSiblings maps the index of a node carrying a drawable's mesh in the hierarchy to the nodes of its coarser LOD levels (ExportOptions.LODs), which go right after it among its siblings, or with LODFormatMSFT in no scene.
 	lodSiblings map[int][]int
+	// lodGroups maps, with LODFormatMSFT, each node whose MSFT_lod alternates have drawables below them to its group, and lodBelow each child of such a node that belongs below an alternate to that alternate's level (registerLODGroups).
+	lodGroups map[*scene3d.Node]*lodGroup
+	lodBelow  map[*scene3d.Node]int
 	// skinnedMeshLODs maps the index of an identity root node carrying a skinned mesh split off or moved out of the hierarchy to the root nodes of its coarser LOD levels, so a visibility pointer track reaches them.
 	skinnedMeshLODs map[int][]int
 	// splitTransformNodes maps the source name of each glTF-sourced skinned node split into a mesh root and a transform node to the transform node's index, so a channel naming it targets the transform node.
@@ -678,7 +697,7 @@ func (e *glbExporter) export(w io.Writer) error {
 		return err
 	}
 	for _, d := range e.built.Drawables {
-		if d.LODLevel() > 0 && e.nodeIncluded(d.Node) {
+		if d.LODLevel() > 0 && e.nodeIncluded(d.Node) && e.drawableByNode[d.Node] != d {
 			e.addSkip("lod", d.Object, coarserLODSkip(d))
 		}
 	}
@@ -703,6 +722,11 @@ func (e *glbExporter) build() error {
 	default:
 		return fmt.Errorf("scenemodel: unknown ExportOptions.WeightFormat %d", e.opts.WeightFormat)
 	}
+	switch e.opts.LODFormat {
+	case LODFormatSiblings, LODFormatMSFT:
+	default:
+		return fmt.Errorf("scenemodel: unknown ExportOptions.LODFormat %d", e.opts.LODFormat)
+	}
 	if s := e.opts.LightIntensityScale; !isFinite(s) || s < 0 {
 		return fmt.Errorf("scenemodel: ExportOptions.LightIntensityScale %v must be finite and non-negative", s)
 	}
@@ -723,6 +747,7 @@ func (e *glbExporter) build() error {
 	default:
 		roots = e.orderedExportRoots()
 	}
+	e.registerLODGroups(roots)
 	roots, err = e.prepareRequiredNodes(roots)
 	if err != nil {
 		return err
@@ -748,7 +773,7 @@ func (e *glbExporter) build() error {
 			}
 			if ok {
 				e.rootNodes = append(e.rootNodes, idx)
-				e.rootNodes = append(e.rootNodes, e.lodSiblings[idx]...)
+				e.rootNodes = append(e.rootNodes, e.lodNodesInScene(e.lodSiblings[idx])...)
 			}
 			e.rootNodes = append(e.rootNodes, e.skinnedMeshRoots...)
 			e.recordRootSource(r, start)
@@ -1839,7 +1864,7 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 // nodeVisibilityPath is the GLBPointerTarget Path of a node's KHR_node_visibility visible property.
 const nodeVisibilityPath = "extensions/" + gltf.ExtNodeVisibility + "/visible"
 
-// geometryNodesOutside returns the exported nodes outside the subtree of n's exported node that carry the geometry of n or of a node under it, in n's subtree order: a glTF-skinned mesh gltfSkinOnRoot moved to a scene root, the root node holding a split skinned mesh, the nodes of the coarser LOD levels of such a mesh, and the LOD siblings of n's own mesh. As decorateNode does for static visibility, with ExportOptions.NodeVisibility it leaves out the geometry of every node that one other than n hides or disables, since those root nodes are written hidden and a visibility track on them would show them.
+// geometryNodesOutside returns the exported nodes outside the subtree of n's exported node that carry the geometry of n or of a node under it, in n's subtree order: a glTF-skinned mesh gltfSkinOnRoot moved to a scene root, the root node holding a split skinned mesh, the nodes of the coarser LOD levels of such a mesh, and the coarser LOD level nodes of n's own mesh. A node below n stands for its own MSFT_lod alternates, which replace it in place. As decorateNode does for static visibility, with ExportOptions.NodeVisibility it leaves out the geometry of every node that one other than n hides or disables, since those root nodes are written hidden and a visibility track on them would show them.
 func (e *glbExporter) geometryNodesOutside(n *scene3d.Node) []int {
 	if e.opts.NodeVisibility {
 		for a := n.Parent(); a != nil; a = a.Parent() {
@@ -1854,6 +1879,9 @@ func (e *glbExporter) geometryNodesOutside(n *scene3d.Node) []int {
 		inside[i] = true
 		for _, c := range e.nodes[i].Children {
 			markInside(c)
+			for _, l := range e.lodSiblings[c] {
+				markInside(l)
+			}
 		}
 	}
 	markInside(e.nodeIndex[n])
@@ -1861,7 +1889,7 @@ func (e *glbExporter) geometryNodesOutside(n *scene3d.Node) []int {
 	add := func(idxs ...int) {
 		for _, i := range idxs {
 			if !inside[i] {
-				inside[i] = true
+				markInside(i)
 				out = append(out, i)
 			}
 		}
@@ -2159,8 +2187,11 @@ func (e *glbExporter) drawsGLTFSkin(n *scene3d.Node) bool {
 	return d != nil && len(d.Parts) > 0 && drawableHasSkin(d) && !d.Skin.WorldSpace
 }
 
-// keepsSkinInPlace reports that the skinned drawable d is written at its place in the hierarchy with its transform: with opts.KeepSkinnedInPlace, and when opts.LODs writes a rigid level of a glTF-sourced skin, which unlike the skinned mesh moves with the node. A rigid level of a WorldSpace skin is in world space, so the identity node its mesh goes on places it.
+// keepsSkinInPlace reports that the skinned drawable d is written at its place in the hierarchy with its transform: with opts.KeepSkinnedInPlace, when d switches level with drawables written below MSFT_lod alternates, which the hierarchy ties to their level, and when opts.LODs writes a rigid level of a glTF-sourced skin, which unlike the skinned mesh moves with the node. A rigid level of a WorldSpace skin is in world space, so the identity node its mesh goes on places it.
 func (e *glbExporter) keepsSkinInPlace(d *Drawable) bool {
+	if d.lodGroup != nil && e.lodGroups[d.lodGroup.node] == d.lodGroup {
+		return true
+	}
 	return e.opts.KeepSkinnedInPlace || e.opts.LODs && !d.Skin.WorldSpace && slices.ContainsFunc(d.Parts, func(p Part) bool {
 		for k := 1; k < len(p.LODs); k++ {
 			if p.rigidLOD(k) {
@@ -2210,14 +2241,14 @@ func (e *glbExporter) exportGLTFSkinRoots(r *scene3d.Node) error {
 		e.nodeIndex[r] = idx
 		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: d.Skin})
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, idx)
-		lods, err := e.exportLODNodes(d, r.Name, math3d.TransformIdentity(), d.Skin, true)
+		lods, err := e.exportLODNodes(idx, r, d, r.Name, math3d.TransformIdentity(), d.Skin, true, nil)
 		if err != nil {
 			return err
 		}
 		if len(lods) > 0 {
 			e.skinnedMeshLODs[idx] = lods
 		}
-		e.skinnedMeshRoots = append(e.skinnedMeshRoots, lods...)
+		e.skinnedMeshRoots = append(e.skinnedMeshRoots, e.lodNodesInScene(lods)...)
 	}
 	for _, c := range r.Children() {
 		if err := e.exportGLTFSkinRoots(c); err != nil {
@@ -2375,14 +2406,20 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		e.nodes = append(e.nodes, childNode)
 		childIndices = append(childIndices, childIdx)
 	}
+	var below map[int][]int
 	for _, c := range n.Children() {
 		ci, ok, err := e.visitHierarchical(c, false)
 		if err != nil {
 			return -1, false, err
 		}
-		if ok {
+		if level := e.lodBelow[c]; ok && level > 0 {
+			if below == nil {
+				below = make(map[int][]int)
+			}
+			below[level] = append(below[level], ci)
+		} else if ok {
 			childIndices = append(childIndices, ci)
-			childIndices = append(childIndices, e.lodSiblings[ci]...)
+			childIndices = append(childIndices, e.lodNodesInScene(e.lodSiblings[ci])...)
 		}
 	}
 	if len(childIndices) > 0 {
@@ -2398,28 +2435,30 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		e.nodes = append(e.nodes, meshNode)
 		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: meshNodeIdx, skin: drawable.Skin})
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, meshNodeIdx)
-		lods, err := e.exportLODNodes(drawable, meshName, math3d.TransformIdentity(), drawable.Skin, true)
+		lods, err := e.exportLODNodes(meshNodeIdx, n, drawable, meshName, math3d.TransformIdentity(), drawable.Skin, true, nil)
 		if err != nil {
 			return -1, false, err
 		}
 		if len(lods) > 0 {
 			e.skinnedMeshLODs[meshNodeIdx] = lods
 		}
-		e.skinnedMeshRoots = append(e.skinnedMeshRoots, lods...)
-	} else if drawable != nil {
+		e.skinnedMeshRoots = append(e.skinnedMeshRoots, e.lodNodesInScene(lods)...)
+	} else if drawable != nil || len(below) > 0 {
 		var skin *Skin
 		if hasSkin {
 			skin = drawable.Skin
 		}
-		lods, err := e.exportLODNodes(drawable, nodeName, localTransform, skin, root)
+		lods, err := e.exportLODNodes(idx, n, drawable, nodeName, localTransform, skin, root, below)
 		if err != nil {
 			return -1, false, err
 		}
 		if len(lods) > 0 {
 			e.lodSiblings[idx] = lods
 		}
-		if err := e.attachInstances(drawable, append([]int{idx}, lods...)); err != nil {
-			return -1, false, err
+		if drawable != nil {
+			if err := e.attachInstances(drawable, append([]int{idx}, lods...)); err != nil {
+				return -1, false, err
+			}
 		}
 	}
 	return idx, true, nil
@@ -2561,11 +2600,11 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 			if hasSkin {
 				skin = drawable.Skin
 			}
-			lods, err := e.exportLODNodes(drawable, meshName, meshTransform, skin, true)
+			lods, err := e.exportLODNodes(meshNodeIdx, n, drawable, meshName, meshTransform, skin, true, nil)
 			if err != nil {
 				return err
 			}
-			e.rootNodes = append(e.rootNodes, lods...)
+			e.rootNodes = append(e.rootNodes, e.lodNodesInScene(lods)...)
 			if err := e.attachInstances(drawable, append([]int{meshNodeIdx}, lods...)); err != nil {
 				return err
 			}
@@ -2759,30 +2798,43 @@ func drawableLODCount(d *Drawable) int {
 	return n
 }
 
-// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of d, named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, the level's mesh and, when skin is not nil and the level is not rigid, skin, and returns their indices. root reports that the nodes are scene roots, for the visibility marker they share with the node carrying level 0.
-func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transform, skin *Skin, root bool) ([]int, error) {
-	count := drawableLODCount(d)
-	if !e.opts.LODs || count < 2 {
+// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of n, whose level 0 node finest carries: named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, the mesh of n's drawable d at the level and, when skin is not nil and the level is not rigid, skin. It returns their indices. root reports that the nodes stand in for a scene root, for the visibility marker they share with the node carrying level 0. With LODFormatMSFT it lists them on finest as MSFT_lod alternates, a level d draws nothing at included, with below[k] as the children of level k's; d may then be nil.
+func (e *glbExporter) exportLODNodes(finest int, n *scene3d.Node, d *Drawable, name string, t math3d.Transform, skin *Skin, root bool, below map[int][]int) ([]int, error) {
+	if !e.opts.LODs {
 		return nil, nil
 	}
-	if name == "" {
-		name = d.Object
+	count := 1
+	if d != nil {
+		count = drawableLODCount(d)
+		name = cmp.Or(name, d.Object)
+	} else if group := e.lodGroups[n]; group != nil {
+		count = len(group.ratios)
 	}
+	if count < 2 {
+		return nil, nil
+	}
+	msft := e.opts.LODFormat == LODFormatMSFT
 	var out []int
 	for k := 1; k < count; k++ {
-		meshIdx, err := e.exportDrawableLevelMesh(d, k)
-		if err != nil {
-			return nil, err
+		meshIdx := -1
+		if d != nil {
+			var err error
+			if meshIdx, err = e.exportDrawableLevelMesh(d, k); err != nil {
+				return nil, err
+			}
 		}
-		if meshIdx < 0 {
+		if meshIdx < 0 && !msft {
 			continue
 		}
 		gn, err := makeGLTFNode(lodLevelName(name, k), t)
 		if err != nil {
 			return nil, err
 		}
-		gn.Mesh = &meshIdx
-		if err := e.decorateNode(&gn, d.Node, root, false); err != nil {
+		if meshIdx >= 0 {
+			gn.Mesh = &meshIdx
+		}
+		gn.Children = below[k]
+		if err := e.decorateNode(&gn, n, root, false); err != nil {
 			return nil, err
 		}
 		idx := len(e.nodes)
@@ -2797,6 +2849,11 @@ func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transfor
 			}
 		}
 		out = append(out, idx)
+	}
+	if msft {
+		if err := e.writeMSFTLOD(finest, n, d, out); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -4485,7 +4542,7 @@ func materialExportName(m *Material, key materialKey, gltfName string, id uint32
 	return fmt.Sprintf("material_%d", id)
 }
 
-// SourceMaterialName returns the name of the glTF material p was loaded from, as the glTF file writes it, or "" when that material is unnamed, when p draws the glTF default material, a material file that replaces the model's materials, or a material built in code. Unlike MaterialExportName it never falls back to the material file path or to a generated "material_<MaterialID>", so exporters to other formats can apply their own fallback and tell a real name such as "material_7" from a generated one. A glTF material with a materialOverlay file laid over it keeps its glTF name. It names p's Material, which level 0 and every coarser level without its own PartLOD.Material draw with.
+// SourceMaterialName returns the name of the glTF material p was loaded from, as the glTF file writes it, or "" when that material is unnamed, when p draws the glTF default material, a material file that replaces the model's materials, or a material built in code. Unlike MaterialExportName it never falls back to the material file path or to a generated "material_<MaterialID>", so exporters to other formats can apply their own fallback and tell a real name such as "material_7" from a generated one. A glTF material with a materialOverlay file laid over it keeps its glTF name. It names p's Material, which level 0 and every coarser level without its own PartLOD.Material draw with; PartLOD.SourceMaterialName names a level's own.
 func (p *Part) SourceMaterialName() string {
 	return p.materialName
 }
@@ -4493,6 +4550,14 @@ func (p *Part) SourceMaterialName() string {
 // SourceMaterialName returns the name of the glTF material v draws, as the glTF file writes it, or "" when that material is unnamed, chosen as [Part.SourceMaterialName] chooses a part's.
 func (v *PartVariant) SourceMaterialName() string {
 	return v.materialName
+}
+
+// SourceMaterialName returns the name of the glTF material that lv, a coarser LOD level with its own Material or one of its Extra parts, was loaded with, as the glTF file writes it, or "" when that material is unnamed, chosen as [Part.SourceMaterialName] chooses a part's. It is also "" when lv has no Material and so draws with its part's, whose name Part.SourceMaterialName returns.
+func (lv *PartLOD) SourceMaterialName() string {
+	if lv.Material == nil {
+		return ""
+	}
+	return lv.materialName
 }
 
 // MaterialFile returns the path of the material file p's material was loaded from (an object's or primitive shape's material, including a per-object local copy), or "" for glTF materials, including those a materialOverlay file is laid over, for the primitives' default material, and for materials built in code.
