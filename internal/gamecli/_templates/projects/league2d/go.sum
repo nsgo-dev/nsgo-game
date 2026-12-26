@@ -2,8 +2,8 @@ cloud.google.com/go/compute/metadata v0.10.0 h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwS
 cloud.google.com/go/compute/metadata v0.10.0/go.mod h1:rGFHRrIif570kSibjFTMbt6/4/tzgJWFGI/HVol4GIk=
 github.com/MoeForge/moego v0.1.0-alpha.3 h1:sn8Kg4qY/gqGXU4CCJWfgzouaim6alkvXcob0uFDohg=
 github.com/MoeForge/moego v0.1.0-alpha.3/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
-github.com/MoeForge/moejs v0.1.1 h1:JwZrwHU9kOzUguJiQ9xJULfDnMXxxarhgb3ADyjfkoQ=
-github.com/MoeForge/moejs v0.1.1/go.mod h1:pSDJ4TPDgzTiTYIe9qXRPdUceGZ0vdwgQwSvGl7fJD0=
+github.com/MoeForge/moejs v0.2.0-alpha.5 h1:JsiQD7Dh2Fp+XjqHK1FW2hUnpWTWevt9UGmq3EKY1yQ=
+github.com/MoeForge/moejs v0.2.0-alpha.5/go.mod h1:pSDJ4TPDgzTiTYIe9qXRPdUceGZ0vdwgQwSvGl7fJD0=
 github.com/alecthomas/chroma/v2 v2.27.0 h1:FodwmyOBgJULFYmDqibcp9pvfDLWdtPRh9v/r5BXYZs=
 github.com/alecthomas/chroma/v2 v2.27.0/go.mod h1:NjJ3ciIgrqBNeIkWZ4e46nseoLDslxU1LmfCoL+wcY8=
 github.com/andybalholm/brotli v1.3.0 h1:IdkhjSe/+34U+fP7FSR2Q6Poj1hnHUa2GoWmzXJd6qY=
@@ -81,10 +81,10 @@ github.com/modelcontextprotocol/go-sdk v1.9.1 h1:rNIV7/c0NLIZpknHmxmdQsl8APoJOUp
 github.com/modelcontextprotocol/go-sdk v1.9.1/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
-github.com/nsgo-dev/nsgo v0.7.1-nightly.20261224.0.20261224124540-b854dc2f5365 h1:oe6EFn391YlYJxUQa5bwb/OqZw3DUR8YFSs4nLCAUiM=
-github.com/nsgo-dev/nsgo v0.7.1-nightly.20261224.0.20261224124540-b854dc2f5365/go.mod h1:1GRfBz0tEweLxrjlgxDdLXTULEql9TQWnRDr7R0HbXY=
-github.com/nsgo-dev/nsgo-game v0.7.1-0.20261224052749-143a7bab96aa h1:rb7tVTNMO9vHvAQuJ/sYkFGUCdDOMadXNajj1BaeHsY=
-github.com/nsgo-dev/nsgo-game v0.7.1-0.20261224052749-143a7bab96aa/go.mod h1:yLxWaEco8s3gwzmZr3/e1ijdGYrfRZUDYUOKSxd3kTE=
+github.com/nsgo-dev/nsgo v0.7.1-nightly.20261225.0.20261226025136-53314df32b6c h1:uaooKBoR4B0NvGIh43pUup11faNrzIMpERRilOPWWJw=
+github.com/nsgo-dev/nsgo v0.7.1-nightly.20261225.0.20261226025136-53314df32b6c/go.mod h1:fO9Hctbnex4V7bXeKrV0r/VJHnMIovZFUjVlINpok6c=
+github.com/nsgo-dev/nsgo-game v0.7.1-0.20261226062743-dd23b49ad3f5 h1:vNNKJcsjk8i9t9Mhk/zi0etZT8+wHOg7Doigk/zQs44=
+github.com/nsgo-dev/nsgo-game v0.7.1-0.20261226062743-dd23b49ad3f5/go.mod h1:cfhiXKNF/x4XBO/GmbVUswI0r0pwWSzxtzoyH4PwQBA=
 github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261221152502-5e834a85263d h1:JnY/QBCPSI5KlMhHIo2/f8ycwkPOeJ7QVfurL6hW3Y0=
 github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261221152502-5e834a85263d/go.mod h1:WCUjzYnfaLIPJdyV6yps88o9WXIJzZaQvfaj8xQHrVk=
 github.com/pb33f/go-yaml v0.2.0 h1:t9fYMVk2BGlBIu6L07gryB+gOWt8rjEJO7e/jdBSqCo=
