@@ -125,7 +125,12 @@ func withoutUVPivot(uv render3d.TextureUV) render3d.TextureUV {
 func hasPlainUVs(m *Material) bool {
 	s := &m.SlotUVs
 	return m.UVTexCoord != 1 && m.UVTransform.Center == (math3d.Vec2{}) &&
-		s.BaseColor.IsIdentity() && s.MetallicRoughness.IsIdentity() && s.Normal.IsIdentity() && s.Occlusion.IsIdentity() && s.Emissive.IsIdentity()
+		readsPlainUVs(&s.BaseColor) && readsPlainUVs(&s.MetallicRoughness) && readsPlainUVs(&s.Normal) && readsPlainUVs(&s.Occlusion) && readsPlainUVs(&s.Emissive)
+}
+
+// readsPlainUVs is uv.IsIdentity, which every frame asks of each part's maps, with a short way for the zero value nearly all of them have.
+func readsPlainUVs(uv *render3d.TextureUV) bool {
+	return *uv == (render3d.TextureUV{}) || uv.IsIdentity()
 }
 
 // vertexTextureUV returns the UV set the vertex UVs of the parts drawing m hold and the transform, without a Center, the standard pipelines put them through: the base color map's, or without one those the other core maps share. ok is false for a material whose parts carry set 0 and take UVTransform and UVRotation: one with nothing else set, one with a custom shader or triplanar projection, and one the surface-map pipeline draws from set 0 whose base color map reads set 1.
