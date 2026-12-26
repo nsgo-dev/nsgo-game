@@ -417,6 +417,7 @@ func simplifySinglePassBaseline(m Mesh, opts SimplifyOptions) simplifyOutput {
 	}
 	state.buildAdjacency()
 	state.accumulateQuadricsAndClassify(1, true, true)
+	state.strips = state.markStrips()
 	h := state.populateInitialHeap(1)
 	state.decimate(targetTris, h)
 	return state.compactOutput(in, simplifyCustom{})

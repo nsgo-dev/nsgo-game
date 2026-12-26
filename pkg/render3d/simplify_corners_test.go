@@ -3,6 +3,7 @@ package render3d
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -109,6 +110,17 @@ func makeBandedCylinder(flat, closed bool) Mesh {
 	}
 	addRevolved(&m, profile, 32, flat, 8)
 	return m
+}
+
+// splitWrap moves the end of every strip addRevolved closed a hair off its start, as sin(2 Pi) does in a mesh that does not reuse the first column, so that each strip is a sheet with two more open borders.
+func splitWrap(m *Mesh) {
+	for q := 0; q+3 < len(m.Positions); q += 4 {
+		for _, k := range [2]int{2, 3} {
+			if p := &m.Positions[q+k]; p.Z == 0 && p.X > 0 {
+				p.Z = -1e-16
+			}
+		}
+	}
 }
 
 // makeChartedTorus builds a smooth torus of 48 by 24 quads unwrapped into charts of 2 by 2, so that four charts meet at every other vertex.
@@ -286,43 +298,50 @@ func TestSimplifyMeshHardCorners(t *testing.T) {
 }
 
 func TestSimplifyMeshHardEdgedBand(t *testing.T) {
-	for _, flat := range []bool{false, true} {
-		for _, closed := range []bool{false, true} {
-			src := makeBandedCylinder(flat, closed)
-			for _, ratio := range []float32{0.5, 0.25} {
-				t.Run(fmt.Sprintf("flat=%v/closed=%v/%v", flat, closed, ratio), func(t *testing.T) {
-					out, err := SimplifyMesh(src, SimplifyOptions{Ratio: ratio})
-					if err != nil {
-						t.Fatal(err)
+	for _, tc := range []struct{ flat, closed, split bool }{
+		{flat: false}, {flat: true}, {closed: true}, {flat: true, closed: true}, {split: true}, {flat: true, split: true},
+	} {
+		flat, closed := tc.flat, tc.closed
+		src := makeBandedCylinder(flat, closed)
+		if tc.split {
+			splitWrap(&src)
+		}
+		for _, ratio := range []float32{0.5, 0.25} {
+			t.Run(fmt.Sprintf("flat=%v/closed=%v/split=%v/%v", flat, closed, tc.split, ratio), func(t *testing.T) {
+				out, err := SimplifyMesh(src, SimplifyOptions{Ratio: ratio})
+				if err != nil {
+					t.Fatal(err)
+				}
+				srcTris := len(src.Indices) / 3
+				want := int(math.Round(float64(srcTris) * float64(ratio)))
+				if got := len(out.Indices) / 3; got > want || got < want-1 {
+					t.Errorf("%d of %d triangles, want %d", got, srcTris, want)
+				}
+				assertConsistentWinding(t, out)
+				for deg := range 360 {
+					if tc.split && deg == 0 {
+						continue // the two borders meet here
 					}
-					srcTris := len(src.Indices) / 3
-					want := int(math.Round(float64(srcTris) * float64(ratio)))
-					if got := len(out.Indices) / 3; got > want || got < want-1 {
-						t.Errorf("%d of %d triangles, want %d", got, srcTris, want)
-					}
-					assertConsistentWinding(t, out)
-					for deg := range 360 {
-						a := float64(deg) * math.Pi / 180
-						for _, y := range []float64{bandHeight - 0.02, bandHeight, bandHeight + 0.02} {
-							band := outerRadius(out, y, a, func(p float32) bool { return p >= 8 })
-							body := outerRadius(out, y, a, func(p float32) bool { return p < 8 })
-							if band < 0 || body < 0 {
-								t.Fatalf("gap at %d degrees, height %v: band %v, cylinder %v", deg, y, band, body)
-							}
-							if band <= body {
-								t.Fatalf("band at %v lies inside the cylinder at %v, %d degrees, height %v", band, body, deg, y)
-							}
+					a := float64(deg) * math.Pi / 180
+					for _, y := range []float64{bandHeight - 0.02, bandHeight, bandHeight + 0.02} {
+						band := outerRadius(out, y, a, func(p float32) bool { return p >= 8 })
+						body := outerRadius(out, y, a, func(p float32) bool { return p < 8 })
+						if band < 0 || body < 0 {
+							t.Fatalf("gap at %d degrees, height %v: band %v, cylinder %v", deg, y, band, body)
+						}
+						if band <= body {
+							t.Fatalf("band at %v lies inside the cylinder at %v, %d degrees, height %v", band, body, deg, y)
 						}
 					}
-					for i, n := range out.Normals {
-						// The sides of the band face along the axis and everything else away from it.
-						part := out.Custom["_PART"].Data[i]
-						if side := part == 8 || part == 10; side && math.Abs(float64(n.Y)) < 0.999 || !side && math.Abs(float64(n.Y)) > 0.001 {
-							t.Fatalf("vertex %d of part %v has normal %v, averaged across a hard edge", i, part, n)
-						}
+				}
+				for i, n := range out.Normals {
+					// The sides of the band face along the axis and everything else away from it.
+					part := out.Custom["_PART"].Data[i]
+					if side := part == 8 || part == 10; side && math.Abs(float64(n.Y)) < 0.999 || !side && math.Abs(float64(n.Y)) > 0.001 {
+						t.Fatalf("vertex %d of part %v has normal %v, averaged across a hard edge", i, part, n)
 					}
-				})
-			}
+				}
+			})
 		}
 	}
 }
@@ -526,5 +545,132 @@ func TestSimplifyMeshParallelHardCorners(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// makeSheet builds an open sheet of n by n cells over [0, n] x [0, n] with waves of the given amplitude, either faceted, with one normal per triangle, or welded without normals.
+func makeSheet(n int, amp float64, faceted bool) Mesh {
+	at := func(i, j int) math3d.Vec3 {
+		x, z := float64(i), float64(j)
+		return math3d.Vec3{X: float32(x), Y: float32(amp * (math.Sin(0.9*x)*math.Cos(0.7*z) + 0.5*math.Sin(0.37*x+0.53*z))), Z: float32(z)}
+	}
+	var m Mesh
+	if !faceted {
+		for i := range n + 1 {
+			for j := range n + 1 {
+				m.Positions = append(m.Positions, at(i, j))
+			}
+		}
+	}
+	for i := range n {
+		for j := range n {
+			for _, t := range [2][3][2]int{{{i, j}, {i, j + 1}, {i + 1, j + 1}}, {{i, j}, {i + 1, j + 1}, {i + 1, j}}} {
+				if !faceted {
+					for _, c := range t {
+						m.Indices = append(m.Indices, uint32(c[0]*(n+1)+c[1]))
+					}
+					continue
+				}
+				a, b, c := at(t[0][0], t[0][1]), at(t[1][0], t[1][1]), at(t[2][0], t[2][1])
+				addHardTriangle(&m, a, b, c)
+			}
+		}
+	}
+	return m
+}
+
+// addHardTriangle appends the triangle a, b, c with vertices and a normal of its own.
+func addHardTriangle(m *Mesh, a, b, c math3d.Vec3) {
+	base := uint32(len(m.Positions))
+	normal := b.Sub(a).Cross(c.Sub(a)).Norm()
+	m.Positions = append(m.Positions, a, b, c)
+	m.Normals = append(m.Normals, normal, normal, normal)
+	m.Indices = append(m.Indices, base, base+1, base+2)
+}
+
+// TestSimplifyMeshKeepsSheetOutline checks that an open sheet covers the same ground at every ratio, although each of its cells looks like the side of a band where every edge is hard, and that it does so without normals.
+func TestSimplifyMeshKeepsSheetOutline(t *testing.T) {
+	for _, faceted := range []bool{true, false} {
+		for _, n := range []int{40, 100} {
+			for _, amp := range []float64{0.5, 1.5} {
+				src := makeSheet(n, amp, faceted)
+				if clustered := len(src.Indices)/3 >= simplifyParallelMinTris; clustered != (n == 100) {
+					t.Fatalf("setup: %d triangles, clustered %v", len(src.Indices)/3, clustered)
+				}
+				for _, ratio := range []float32{0.9, 0.5, 0.25, 0.1} {
+					t.Run(fmt.Sprintf("faceted=%v/%d/%v/%v", faceted, n, amp, ratio), func(t *testing.T) {
+						out, err := SimplifyMesh(src, SimplifyOptions{Ratio: ratio})
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got, want := len(out.Indices)/3, int(math.Round(float64(len(src.Indices)/3)*float64(ratio))); got > want+want/50 {
+							t.Errorf("%d triangles, want about %d", got, want)
+						}
+						area := 0.0
+						corners := make(map[[2]float32]bool)
+						for i := 0; i+2 < len(out.Indices); i += 3 {
+							a, b, c := out.Positions[out.Indices[i]], out.Positions[out.Indices[i+1]], out.Positions[out.Indices[i+2]]
+							area += float64(b.Sub(a).Cross(c.Sub(a)).Y) / 2
+							for _, p := range [3]math3d.Vec3{a, b, c} {
+								if (p.X == 0 || p.X == float32(n)) && (p.Z == 0 || p.Z == float32(n)) {
+									corners[[2]float32{p.X, p.Z}] = true
+								}
+							}
+						}
+						if want := float64(n * n); math.Abs(area-want) > 1e-4*want {
+							t.Errorf("covers %.2f%% of its ground", 100*area/want)
+						}
+						if len(corners) != 4 {
+							t.Errorf("%d of its 4 corners left", len(corners))
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// makeCone builds a closed cone with one normal per triangle: two fans of segs triangles, around the apex and around the middle of the base.
+func makeCone(segs int, shuffled bool) Mesh {
+	at := func(i int) math3d.Vec3 {
+		sin, cos := math.Sincos(2 * math.Pi * float64(i%segs) / float64(segs))
+		return math3d.Vec3{X: float32(cos), Z: float32(sin)}
+	}
+	var tris [][3]math3d.Vec3
+	for i := range segs {
+		tris = append(tris, [3]math3d.Vec3{{Y: 1}, at(i + 1), at(i)}, [3]math3d.Vec3{{}, at(i), at(i + 1)})
+	}
+	if shuffled {
+		rand.New(rand.NewPCG(1, 2)).Shuffle(len(tris), func(i, j int) { tris[i], tris[j] = tris[j], tris[i] })
+	}
+	var m Mesh
+	for _, t := range tris {
+		addHardTriangle(&m, t[0], t[1], t[2])
+	}
+	return m
+}
+
+// TestSimplifyMeshLargeFan checks how the work grows with the size of a fan. Every collapse at its rim looks at all of it a few times, so twice the fan is four times the work; searching the fan for each of its triangles would make that eight times.
+func TestSimplifyMeshLargeFan(t *testing.T) {
+	visits := func(segs int, shuffled bool) float64 {
+		m := makeCone(segs, shuffled)
+		out, err := simplifyCoreWithWorkers(simplifyInput{positions: m.Positions, normals: m.Normals, indices: m.Indices}, SimplifyOptions{Ratio: 0.25}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(out.indices) / 3; got > segs/2 {
+			t.Errorf("%d segments: %d of %d triangles left, want %d", segs, got, 2*segs, segs/2)
+		}
+		return float64(out.visits)
+	}
+	ordered := visits(256, false)
+	for _, shuffled := range []bool{false, true} {
+		small, large := visits(256, shuffled), visits(512, shuffled)
+		if large > 5*small {
+			t.Errorf("shuffled %v: %.0f visits for 256 segments and %.0f for 512, %.1f times as many", shuffled, small, large, large/small)
+		}
+		if small > 1.5*ordered {
+			t.Errorf("shuffled %v: %.0f visits against %.0f in order", shuffled, small, ordered)
+		}
 	}
 }
