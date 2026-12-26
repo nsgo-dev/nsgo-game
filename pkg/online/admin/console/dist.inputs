@@ -1,7 +1,7 @@
 # The inputs of the embedded console build in dist/, written by internal/consolebuild.
 go 1.27.5
 module github.com/clipperhouse/uax29/v2 v2.7.0
-module github.com/nsgo-dev/nsgo v0.7.1-nightly.20261225.0.20261226025136-53314df32b6c
+module github.com/nsgo-dev/nsgo v0.7.1-nightly.20261226.0.20261226064942-88a1c46d78d2
 module golang.org/x/net v0.64.0
 file pkg/online/admin/console/internal/web/api.go 5ae2add7f16f30669523dbb1d91bf56d8f022bcabae94356f6e5f273fb78bf2a
 file pkg/online/admin/console/internal/web/boards.go e94bf58848c66c062f8a4bbb57bf330e0533b76c62773ab7e392577695c54d7b
@@ -17,14 +17,14 @@ file pkg/online/admin/console/internal/web/signin.go df8fc318a971cd3d4fdb7360bae
 file pkg/online/admin/console/internal/web/transport_js.go ce46d11ae096c4fa1900d7c9b01f3e81b981e33c69ce087e352f84753dea775f
 file pkg/online/admin/console/internal/web/transport_other.go a3e0b0bf51f2618e153bb739c11ac359d8810864236f6fbb3fb7fcf0f98ad44d
 file pkg/online/admin/console/internal/web/widgets.go 667c969fce3a9025963f3d2223e9c18a9dfb95cc2598b438ee3f01a2d01f3bb2
-built THIRD_PARTY_NOTICES.7e75a9c36f.txt 7e75a9c36f1e98552ff7f2bb7db315f149fbf78036258937721295a4b8375dba
-built app.f44ac72ffa.wasm.gz f67ca69fa55e09884d0ec651c58ecb95b3add5acbcc3482fc11460fdb8c80d1b
-built index.html b33cc88ae424e59f19998714c787516a829d88a1fcefd913d3640287435443a7
+built THIRD_PARTY_NOTICES.0c4c1a574f.txt 0c4c1a574f98a63b4aae8e81f25482b4372ff492096d6061421a2078b310a678
+built app.fdebe93300.wasm.gz 3cc0bad1a1e44f3321e0d7d42afe09d335c17285df8a7c2560f0687b76c15f4f
+built index.html 66848cf77f149e1da5eda5831077d975f3eac4bcfe0c36a895c24ce0c31c4978
 built manifest.webmanifest db8af99013d48a4bc628050cea4c9e7c38e9a41a4423543eff1407b235e227a3
-built mount.d11b3f86ed.js d11b3f86ed67cb593455cd0b026980583450ad4c461bbeda6810386f7136c9c1
+built mount.902f4e939f.js 902f4e939fa6bde6bd423fc0a87fa2c82fc90255b331c3e61efd9c3004c65116
 built nsgo-sw.js a677b31e04298e8cfda8bba8adf0cf49cfec956e95cc5b2f25fc0c21f6cdea75
 built nsgo-worker.5e998f04e4.js 5e998f04e4d22e9cacf8b42f402d86e814e7e3ea0353c21caf9fe837fb5ed711
 built nsgo.9b530be140.js 9b530be1408715ddfd4d76414c11c177ac44819a011feb65179285ff92614a79
-built nsgo.json 94f5bfbfa435dea384603b939d30bd05c7fdbc3297eca20e8d5694674f73e094
+built nsgo.json 147b651f98fc0508e774c560a65f9d18dae8fcde0b335ed2c6ba9864f7b88deb
 built page.a9dfe41e16.css a9dfe41e16269eb9f165be9cf0e5e1f24e6c3e1f582b3bdc4705b03beb8394f3
 built wasm_exec.0c949f4996.js 0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14
