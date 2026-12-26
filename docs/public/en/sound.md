@@ -47,7 +47,7 @@ core.Text{
 
 ### How volume changes take effect
 
-- **Effects**: each playback uses `voice.Volume * mixer.Volume(group) * mixer.Master()`. Volume changes apply at once to effects already playing, through each playback's `audio.Playback`, and to those started afterwards. A playback whose group or master volume reaches `0` plays on in silence and is heard again when the volume comes back.
+- **Effects**: each playback uses `voice.Volume * mixer.Volume(group) * mixer.Master()`. A voice's own volume runs up to `4`, so a cue can stand out of its group; group and master volumes stay within `0`–`1`. Volume changes apply at once to effects already playing, through each playback's `audio.Playback`, and to those started afterwards. A playback whose group or master volume reaches `0` plays on in silence and is heard again when the volume comes back.
 - **Music**: active tracks update live at `mixer.Volume(group) * mixer.Master()`, pausing when the effective gain reaches `0` and resuming from the same position when raised above `0`.
 
 ## Effect and voice limits
