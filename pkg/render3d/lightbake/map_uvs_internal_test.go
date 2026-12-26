@@ -147,7 +147,7 @@ func TestRenderCameraMixesUVSets(t *testing.T) {
 			t.Fatalf("pixel %d is %v, want %v + %v", i, got.Pix[i], a.Pix[i], b.Pix[i])
 		}
 	}
-	if meanDifference(a, b) < 0.05 {
+	if !(meanDifference(a, b) >= 0.05) {
 		t.Error("the two UV sets show the same picture, so the test shows nothing")
 	}
 }

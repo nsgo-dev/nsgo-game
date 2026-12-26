@@ -13929,7 +13929,7 @@
 		"SurfaceMapDraw.Mesh": "Mesh is the base geometry (used when ColoredMesh is nil).",
 		"SurfaceMapDraw.Mirrored": "Mirrored flips triangle front-face winding to CW for negative-determinant transforms.",
 		"SurfaceMapDraw.Model": "Model is the object-to-world transform (zero defaults to identity).",
-		"SurfaceMapDraw.TangentBuffer": "TangentBuffer is an optional vec4 tangent vertex buffer.",
+		"SurfaceMapDraw.TangentBuffer": "TangentBuffer is an optional vec4 tangent vertex buffer, for the mesh's first UV set. A normal map on TEXCOORD_1, or without the buffer, takes its tangents from the screen-space derivatives of its UV set. In either case a transform's rotation does not turn them.",
 		"SurfaceMapDraw.UV2Buffer": "UV2Buffer is an optional vertex buffer uploaded with [UploadUV2Buffer] for TEXCOORD_1.",
 		"SurfaceMapFeatureFlags": "SurfaceMapFeatureFlags selects which optional surface-map bindings and shader stages are compiled into a [SurfaceMapWGSL] variant so unused maps incur zero texture slots and zero shader cost.",
 		"SurfaceMapRenderer": "SurfaceMapRenderer is an opt-in GPU PBR renderer that supports per-slot UV transforms and UV channels (TEXCOORD_0 / TEXCOORD_1), AlphaMap, BumpMap, vertex DisplacementMap, DetailFeature, AnisotropyFeature.FlowMap, and per-material EnvMap override.\n\nPipelines are compiled lazily per active [SurfaceMapFeatureFlags] bitmask so unused maps incur zero texture slots and zero shader cost. Per-draw uniforms use a bounded dynamic-offset ring buffer that grows safely without closing active resources mid-encoder; call [SurfaceMapRenderer.BeginFrame] once per submitted frame/encoder to reset the ring cursor and release retired buffers.",
