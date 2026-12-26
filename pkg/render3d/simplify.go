@@ -50,6 +50,8 @@ func (opts SimplifyOptions) Validate() error {
 
 // SimplifyMesh simplifies m using deterministic Garland-Heckbert quadric error metric edge collapse.
 //
+// Vertices whose positions differ by no more than float32 rounding, as those of faces placed by separate arithmetic do, count as one position, so such faces share their edge instead of leaving a slit there.
+//
 // Attribute seams (UV, UV2, normal, color, linear color, tangent, and [Mesh.Custom] attribute splits) stay split: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull (or stay locked in place when [SimplifyOptions.LockBorder] is true). UVs, UV2s, vertex colors, linear vertex colors, and every custom attribute whatever its [VertexAttributeFormat] (the last two interpolated directly in floating-point space without 8-bit quantization) are interpolated along collapsed edges, values that agree at both ends of a collapse being kept exactly, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
 //
 // Corners where several seams meet, as on a hard-edged box or between UV charts, collapse as well once that costs less surface error than what is left around them. A side of the removed corner that the remaining vertex has no match for moves there with its own attributes, so a hard edge stays hard and no chart samples another. A strip between an open border and a hard edge that runs along it, such as the side of a band lying on a surface, dissolves into that edge in the same way; every other open border, that of a faceted sheet included, keeps its outline. The triangle count can still stay above the target: a separate closed part keeps at least 4 triangles, and an open border the vertices it turns sharply at.
@@ -344,8 +346,71 @@ func makePosKey(p math3d.Vec3) posKey {
 	return posKey{normFloat32Bits(p.X), normFloat32Bits(p.Y), normFloat32Bits(p.Z)}
 }
 
+// positionWelder gives positions that differ by no more than float32 rounding one ID. Neighboring faces placed by separate arithmetic, as -0.5+1.0/6 and 0.5-5.0/6 are, often disagree in the last bits of a shared vertex, and taking those for two would leave a slit along the edge: neither side of a slit can collapse, so everything else gives way in their place.
+type positionWelder struct {
+	tolerance, cell float64
+	// exact holds the ID of every position seen, first the first ID in each grid cell and next the one after each ID in its cell, or -1.
+	exact map[posKey]int32
+	first map[[3]int32]int32
+	next  []int32
+}
+
+func newPositionWelder(positions []math3d.Vec3) *positionWelder {
+	extent := 0.0
+	for _, p := range positions {
+		extent = max(extent, math.Abs(float64(p.X)), math.Abs(float64(p.Y)), math.Abs(float64(p.Z)))
+	}
+	tolerance := extent * simplifyWeldTolerance
+	return &positionWelder{
+		tolerance: tolerance,
+		cell:      8 * tolerance,
+		exact:     make(map[posKey]int32, len(positions)),
+		first:     make(map[[3]int32]int32, len(positions)),
+	}
+}
+
+// find returns the ID of p, the first of welded it lies on. When there is none it returns len(welded), the ID the caller gives p by appending it to welded.
+func (w *positionWelder) find(p math3d.Vec3, welded []vec3d) int32 {
+	key := makePosKey(p)
+	if id, ok := w.exact[key]; ok {
+		return id
+	}
+	id := int32(len(welded))
+	pd := vec3ToD(p)
+	if w.tolerance > 0 {
+		cellOf := func(offset float64) [3]int32 {
+			return [3]int32{int32(math.Floor((pd.x + offset) / w.cell)), int32(math.Floor((pd.y + offset) / w.cell)), int32(math.Floor((pd.z + offset) / w.cell))}
+		}
+		// The tolerance is a small part of a cell, so nearly every position looks at its own cell alone.
+		lo, hi := cellOf(-w.tolerance), cellOf(w.tolerance)
+		for x := lo[0]; x <= hi[0]; x++ {
+			for y := lo[1]; y <= hi[1]; y++ {
+				for z := lo[2]; z <= hi[2]; z++ {
+					q, ok := w.first[[3]int32{x, y, z}]
+					for ; ok && q >= 0; q = w.next[q] {
+						if q < id && welded[q].sub(pd).lenSq() <= w.tolerance*w.tolerance {
+							id = q
+						}
+					}
+				}
+			}
+		}
+		if int(id) == len(welded) {
+			cell := cellOf(0)
+			after := int32(-1)
+			if q, ok := w.first[cell]; ok {
+				after = q
+			}
+			w.first[cell] = id
+			w.next = append(w.next, after)
+		}
+	}
+	w.exact[key] = id
+	return id
+}
+
 type wedgeKey struct {
-	px, py, pz         uint32
+	posID              int32
 	nx, ny, nz         uint32
 	ux, uy             uint32
 	u2x, u2y           uint32
@@ -793,7 +858,7 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 
 	// Step 1: Deduplicate identical attribute wedges and group spatial positions in deterministic scan order.
 	wedgeMap := make(map[wedgeKey]int32, len(in.positions))
-	posMap := make(map[posKey]int32, len(in.positions))
+	welder := newPositionWelder(in.positions)
 	srcToWedge := make([]int32, len(in.positions))
 	wedges := make([]simpWedge, 0, len(in.positions))
 	positions := make([]vec3d, 0, len(in.positions))
@@ -808,18 +873,15 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 	maxB := vec3d{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 
 	for i, p := range in.positions {
-		pk := makePosKey(p)
-		pid, ok := posMap[pk]
-		if !ok {
-			pid = int32(len(positions))
-			posMap[pk] = pid
+		pid := welder.find(p, positions)
+		if int(pid) == len(positions) {
 			pd := vec3ToD(p)
 			positions = append(positions, pd)
 			positions32 = append(positions32, pd.toVec3())
 			minB.x, minB.y, minB.z = min(minB.x, pd.x), min(minB.y, pd.y), min(minB.z, pd.z)
 			maxB.x, maxB.y, maxB.z = max(maxB.x, pd.x), max(maxB.y, pd.y), max(maxB.z, pd.z)
 		}
-		wk := wedgeKey{px: pk.x, py: pk.y, pz: pk.z}
+		wk := wedgeKey{posID: pid}
 		if hasNormals {
 			n := in.normals[i]
 			wk.nx, wk.ny, wk.nz = normFloat32Bits(n.X), normFloat32Bits(n.Y), normFloat32Bits(n.Z)
@@ -1157,11 +1219,12 @@ func (s *simplifyMeshState) appendPosTri(v, ti int32) {
 const (
 	simplifyBorderPlaneWeight = 100.0
 	simplifySeamPlaneWeight   = 16.0
-	simplifyCornerCosLimit    = -0.85 // lock open-border or seam corners sharper than ~32 degrees
-	simplifyStripCosLimit     = 0.85  // the triangles around a vertex that lie within ~32 degrees of one another form a strip
-	simplifyHardEdgeCosLimit  = 0.97  // attribute sides whose normals differ by more than ~14 degrees meet at a hard edge
-	simplifyOneNormalCosLimit = 0.999 // normals within ~2.5 degrees of one another are one normal
-	simplifyLargeFan          = 32    // triangles around a vertex above which classifyVertex indexes its neighbors
+	simplifyCornerCosLimit    = -0.85           // lock open-border or seam corners sharper than ~32 degrees
+	simplifyStripCosLimit     = 0.85            // the triangles around a vertex that lie within ~32 degrees of one another form a strip
+	simplifyHardEdgeCosLimit  = 0.97            // attribute sides whose normals differ by more than ~14 degrees meet at a hard edge
+	simplifyOneNormalCosLimit = 0.999           // normals within ~2.5 degrees of one another are one normal
+	simplifyLargeFan          = 32              // triangles around a vertex above which classifyVertex indexes its neighbors
+	simplifyWeldTolerance     = 1.0 / (1 << 21) // positions within a few float32 roundings of the largest coordinate are one
 )
 
 // classifyVertex classifies spatial vertex p and, when addBorderQuadrics is true, returns
