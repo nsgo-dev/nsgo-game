@@ -949,8 +949,9 @@ export function onEvent(ctx, name, payload) {
 func TestScriptHostDeterministicStepBudgetOverrunOrder(t *testing.T) {
 	slow := `
 export function onStep(ctx, dt) {
+  // Milliseconds of work, as a shorter step can measure 0 on Windows' coarse clock.
   let s = 0;
-  for (let i = 0; i < 50000; i++) s += i;
+  for (let i = 0; i < 1000000; i++) s += i;
   ctx.state.s = s;
 }
 `
@@ -1069,8 +1070,9 @@ export function onSpawn(ctx) {
   ctx.setPosition(11, 0);
 }
 export function onStep(ctx, dt) {
+  // Milliseconds of work, as a shorter step can measure 0 on Windows' coarse clock.
   let s = 0;
-  for (let i = 0; i < 50000; i++) s += i;
+  for (let i = 0; i < 1000000; i++) s += i;
   ctx.state.s = s;
 }
 `
@@ -1088,10 +1090,10 @@ export function onSpawn(ctx) {
 }
 `
 	var (
-		host              *modding.ScriptHost
-		world             *entities.World
-		eFirst, eSecond   entities.Entity
-		eSelf             entities.Entity
+		host            *modding.ScriptHost
+		world           *entities.World
+		eFirst, eSecond entities.Entity
+		eSelf           entities.Entity
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		world = entities.NewWorld()

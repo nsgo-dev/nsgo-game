@@ -79,13 +79,15 @@ let steps = 0;
 onStep(() => {
 	steps++;
 	setState("siblingSteps", steps);
+	// Work well inside the step budget that still measures more than 0 on Windows' coarse clock.
+	for (let i = 0; i < 300000; i++) {}
 });`,
 	})
 
 	var mgr *modding.Manager
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		mgr = modding.NewManager(cx, modding.ManagerOptions{
-			StepBudget: 10 * time.Millisecond,
+			StepBudget: 50 * time.Millisecond,
 		})
 		if _, err := mgr.DiscoverFS(fsys); err != nil {
 			t.Fatalf("DiscoverFS: %v", err)
