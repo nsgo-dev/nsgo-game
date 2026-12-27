@@ -17,8 +17,9 @@ import (
 
 func TestSettingsMenuGamepadAloneChangesSavesAndReloads(t *testing.T) {
 	app, g := startCaveRun(t, nsgotest.Environment(core.Environment{
-		OS:    core.OSMacOS,
-		Idiom: core.IdiomDesktop,
+		OS:            core.OSMacOS,
+		Idiom:         core.IdiomDesktop,
+		CanFullScreen: true,
 		Displays: []core.DisplayInfo{
 			{ID: "main", Main: true, Frame: core.Bounds{Size: core.Size{Width: 1920, Height: 1080}}},
 		},
@@ -288,8 +289,9 @@ func TestSavedSettingsRestoreOnStartup(t *testing.T) {
 		}
 		return rootWithHook(cx, func(c *caveRun) { g = c })
 	}, nsgotest.Size(960, 540), nsgotest.ManualFrames(), caveRunTestMediaOptions(), nsgotest.Environment(core.Environment{
-		OS:    core.OSMacOS,
-		Idiom: core.IdiomDesktop,
+		OS:            core.OSMacOS,
+		Idiom:         core.IdiomDesktop,
+		CanFullScreen: true,
 		Displays: []core.DisplayInfo{
 			{ID: "main", Main: true, Frame: core.Bounds{Size: core.Size{Width: 2560, Height: 1440}}},
 		},
@@ -325,9 +327,10 @@ func TestSavedSettingsRestoreOnStartup(t *testing.T) {
 
 func TestSettingsMenuVideoResolutionWindowFrame(t *testing.T) {
 	desktopEnv := core.Environment{
-		OS:        core.OSMacOS,
-		Idiom:     core.IdiomDesktop,
-		DisplayID: "main",
+		OS:            core.OSMacOS,
+		Idiom:         core.IdiomDesktop,
+		CanFullScreen: true,
+		DisplayID:     "main",
 		Displays: []core.DisplayInfo{
 			{
 				ID:           "main",
@@ -395,7 +398,7 @@ func TestSettingsMenuHidesResolutionOnPhoneAndWeb(t *testing.T) {
 	}{
 		{"ios_phone", core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}, 4},
 		{"android_phone", core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}, 4},
-		{"web", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop}, 5},
+		{"web", core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop, CanFullScreen: true}, 5},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
