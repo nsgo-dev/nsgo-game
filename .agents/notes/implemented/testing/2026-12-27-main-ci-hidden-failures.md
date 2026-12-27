@@ -14,7 +14,7 @@ The Windows job also ran out of disk space, failing whichever tests wrote next. 
 
 Two tests of script reloading gave scripts the default 10 ms of wall-clock time a call. A process that waits longer than that for a processor in the middle of a call loses the call, and the host faults the script. This is most likely right after a compile, when the process has used up its share: under load, a step failed as often after 3 ms of plain computation as after a failed reload, and never with a 500 ms limit.
 
-Test (Linux) ran out of its 90 minutes. Its commands' tests compiled the same packages four times at once from an empty cache, `internal/gamecli` alone took 28 to over 40 minutes against a 40-minute `-timeout`, and `tools/gameschema` 7 to 10 against the default 10.
+Test (Linux) ran out of its 90 minutes. Its commands' tests compiled the same packages four times at once from an empty cache, `internal/gamecli` alone took 28 to over 40 minutes against a 40-minute `-timeout`, and `tools/gameschema` 7 to 10 against the default 10. Check and examples (Linux) ran out of its 120 minutes on three pushes to main and one pull request in two days, and used 117 of them on another: vetting the targets took 59 to 98, the examples up to 29 and staticcheck, nilness and govulncheck up to 16.
 
 ## Decision
 
@@ -25,6 +25,7 @@ Test (Linux) ran out of its 90 minutes. Its commands' tests compiled the same pa
 - The modding tests' scripts run long enough to measure on Windows, with the step budget of the interrupted one raised to 50 ms to keep its sibling well inside it. The two reload tests give a call 500 ms, as the other script host tests do, and log what faults a script.
 - On Windows, `setup-go` puts the build cache and Go's work directory in `RUNNER_TEMP`, on the checkout's drive, and Test (Windows) prints each drive's free space before and after its tests.
 - Test (Linux) builds the commands before its tests and may take 150 minutes, `internal/gamecli` 60 and the tools module's packages 20.
+- Check and examples (Linux) may take 180 minutes for every event; the slowest run of each step adds up to about 155.
 
 ## Alternatives considered
 
@@ -43,6 +44,10 @@ The linked binaries never took more than 1.1 GB. The archives in the build cache
 ### Split Test (Linux)
 
 `pkg/scenemodel` starts last and runs mostly alone for the final 10 to 17 minutes, so a job of its own, or an earlier start, would save about that. The limit is the smaller change.
+
+### Give Check and examples (Linux) a warm Go cache
+
+GitHub's Linux runners restore none, and the vet would not use it: each target gets an empty build cache, removed after it, because one cache for all of them ran the filesystem out of inodes.
 
 ## Consequences
 

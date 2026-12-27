@@ -352,8 +352,8 @@ jobs:
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
-    # Pull requests and pushes took at most 61 and 93 minutes (88 runs, 2026-12-17 to 12-19); nightly.yml's call checks every example and took up to 131.
-    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 120 || 150 }}
+    # On GitHub's runner pull requests took 74 to 119 minutes from 2026-12-26 to 12-27, one more and three pushes to main ran out of 120, and a nightly run ran out of 150 on 12-24. Each step's slowest run adds up to about 155 minutes. A Go cache would not save the longest step, which vets each target from an empty one.
+    timeout-minutes: 180
     permissions:
       contents: read
       issues: write
