@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -809,5 +810,36 @@ func TestLoadModelFSMTLAndOBJSmoothingEdgeCases(t *testing.T) {
 	}
 	if !(abs32(n1.Y-0.70710678) <= 1e-4) || !(abs32(n1.Z-0.70710678) <= 1e-4) {
 		t.Fatalf("UV seam vertex copy 1 normal = %+v, want (0, 0.7071, 0.7071)", n1)
+	}
+}
+
+// OBJ and STL cannot hold attachment sockets, so geometry named like one keeps its name and is no socket, which would not be drawn.
+func TestLoadModelFSNamesNoSockets(t *testing.T) {
+	const tri = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+	const solid = "solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid a\n"
+	fsys := fstest.MapFS{
+		"named.obj":        {Data: []byte("o socket_plate\n" + tri + "g wall-socket\nf 1 2 3\no plate\nf 1 2 3\n")},
+		"Socket_Box.obj":   {Data: []byte(tri)},
+		"SOCKET_Blade.stl": {Data: []byte(solid)},
+	}
+	for file, want := range map[string][]string{
+		"named.obj":        {"socket_plate", "wall-socket", "plate"},
+		"Socket_Box.obj":   {"Socket_Box"},
+		"SOCKET_Blade.stl": {"SOCKET_Blade"},
+	} {
+		doc, err := LoadModelFS(fsys, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for i, n := range doc.Nodes {
+			names = append(names, n.Name)
+			if doc.IsSocketNode(i) || !n.IsDrawable() {
+				t.Errorf("%s: node %q is a socket or not drawable", file, n.Name)
+			}
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("%s: nodes %q, want %q", file, names, want)
+		}
 	}
 }

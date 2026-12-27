@@ -1150,7 +1150,12 @@ func (m *importedModel) encode(name string) (*Document, error) {
 		}
 		meshes = append(meshes, map[string]any{"name": mesh.name, "primitives": prims})
 		sceneNodes = append(sceneNodes, len(nodes))
-		nodes = append(nodes, map[string]any{"name": mesh.name, "mesh": len(meshes) - 1})
+		node := map[string]any{"name": mesh.name, "mesh": len(meshes) - 1}
+		if (Node{Name: mesh.name}).IsSocket() {
+			// OBJ and STL have no sockets, so a name such as socket_plate is only a name, and the geometry must be drawn.
+			node["extras"] = map[string]any{"socket": false}
+		}
+		nodes = append(nodes, node)
 	}
 	root := map[string]any{
 		"asset":       map[string]any{"version": "2.0", "generator": "nsgo-dev/game OBJ/STL importer"},
