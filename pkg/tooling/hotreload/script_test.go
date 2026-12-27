@@ -101,8 +101,16 @@ layers:
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		engineSig = core.NewSignal(cx, 0)
 		world = entities.NewWorld()
+		// The default 10 ms a call are wall-clock time, which a loaded machine can spend without running the script.
+		limits := modding.DefaultModLimits
+		limits.Call = 500 * time.Millisecond
+		limits.CallTotal = 2 * time.Second
 		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
-			Dir: dir,
+			Dir:    dir,
+			Limits: &limits,
+			OnError: func(scriptPath string, _ entities.Entity, err error) {
+				t.Logf("%s: %v", scriptPath, err)
+			},
 		})
 		spawned, err := sceneformat.SpawnEntitiesWith(sceneDoc, world, sceneformat.SpawnOptions{
 			Scripts: host,

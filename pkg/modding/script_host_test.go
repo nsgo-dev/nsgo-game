@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+// testScriptLimits gives a call 500 ms rather than the 10 ms of wall-clock time [modding.DefaultModLimits] does: a loaded machine can keep the process waiting longer than that in the middle of a call, which faults the script. Only the tests of the budget itself should run into it.
 func testScriptLimits() *tsx.Limits {
 	l := modding.DefaultModLimits
 	l.Call = 500 * time.Millisecond
@@ -135,8 +136,12 @@ layers:
 			FS: modFS(map[string]string{
 				"scripts/mover.tsx": scriptV1,
 			}),
+			Limits: testScriptLimits(),
 			OnEvent: func(ev modding.ScriptEvent) {
 				events = append(events, ev)
+			},
+			OnError: func(scriptPath string, _ entities.Entity, err error) {
+				t.Logf("%s: %v", scriptPath, err)
 			},
 		})
 		var err error
