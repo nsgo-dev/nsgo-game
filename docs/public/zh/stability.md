@@ -105,6 +105,7 @@ order: 204
 | `game/pkg/animclip` | 实验性 | [animclip](animclip.md) |
 | `game/pkg/assets` | 实验性 | [assets](assets.md) |
 | `game/pkg/assets/remote` | 实验性 | [assets](assets.md) |
+| `game/pkg/assets/remotefile` | 实验性 | [assets](assets.md) |
 | `game/pkg/battle` | 实验性 | [battle](battle.md) |
 | `game/pkg/bullets` | 实验性 | [bullets](bullets.md) |
 | `game/pkg/camera` | 实验性 | [scene3d](scene3d.md) |

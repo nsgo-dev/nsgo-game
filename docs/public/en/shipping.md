@@ -416,7 +416,7 @@ bridge := hostbridge.Attach(cx, &loop, mixer)
 bridge.WatchGroup(manager.Group("first"))
 ```
 
-`WatchGroup` posts the group's starting counts, every change while it loads, and then `loaded`; it keeps a portal's loading bar moving after the module download ends. Call `GameplayStarted` and `GameplayStopped` around play, as `examples/caverun` does when it enters play, pauses, resumes, wins or loses.
+`WatchGroup` takes an `*assets.Group`, or anything else with its `Loaded`, `Total` and `Done` methods for a game that loads without an `assets.Manager`. It posts the group's starting counts, every change while it loads, and then `loaded`; it keeps a portal's loading bar moving after the module download ends. Call `GameplayStarted` and `GameplayStopped` around play, as `examples/caverun` does when it enters play, pauses, resumes, wins or loses.
 
 Pause and mute are host-owned holds on top of the game's own state. A `pause` hold composes with `Loop.SetPaused`, so a game paused before or during a host pause stays paused after `resume`, and unpausing the game while a host hold is active waits until `resume`. Two `mute` events hold one mixer suspension and one `unmute` releases it, so another part of the game suspending sound (a cutscene, for example) keeps its own hold. Everything is a no-op on a target without a host, so the same code runs in a desktop build and in tests.
 

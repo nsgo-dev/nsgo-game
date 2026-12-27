@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/internal/remotecore"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -56,10 +57,10 @@ type DLCOptions struct {
 }
 
 // get returns how the manager sends its GETs: through HTTPClient, or http.DefaultClient when it is nil.
-func (o DLCOptions) get() getFunc {
+func (o DLCOptions) get() remotecore.GetFunc {
 	c := o.HTTPClient
 	if c == nil {
 		c = http.DefaultClient
 	}
-	return clientGet(c)
+	return remotecore.ClientGet(c)
 }

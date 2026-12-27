@@ -1,4 +1,4 @@
-package remote
+package remotefile
 
 import (
 	"bytes"
@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/internal/remotecore"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
@@ -194,7 +195,7 @@ func validateManifest(m *Manifest) error {
 		}
 	}
 	if strings.TrimSpace(m.Signature) != "" {
-		if _, err := decodeSignature(m.Signature); err != nil {
+		if _, err := remotecore.DecodeSignature(m.Signature); err != nil {
 			return loaderr.Errorf("signature", "set signature to a hex- or base64-encoded 64-byte Ed25519 signature", "assets: remote manifest: signature: %v", err)
 		}
 	}
@@ -379,7 +380,7 @@ func VerifyManifest(pub ed25519.PublicKey, m *Manifest) error {
 	if err != nil {
 		return err
 	}
-	sigBytes, err := decodeSignature(m.Signature)
+	sigBytes, err := remotecore.DecodeSignature(m.Signature)
 	if err != nil {
 		return fmt.Errorf("%w: remote manifest signature: %v", ErrInvalidSignature, err)
 	}

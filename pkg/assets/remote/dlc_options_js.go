@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/internal/remotecore"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -53,6 +54,6 @@ type DLCOptions struct {
 }
 
 // get returns how the manager sends its GETs: through the browser's fetch API.
-func (DLCOptions) get() getFunc {
-	return defaultGet
+func (DLCOptions) get() remotecore.GetFunc {
+	return remotecore.DefaultGet
 }

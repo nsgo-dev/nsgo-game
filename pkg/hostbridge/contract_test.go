@@ -238,6 +238,24 @@ func TestPostsArriveInOrder(t *testing.T) {
 	}
 }
 
+// A nil group, whether a nil *assets.Group or a nil interface, is ignored rather than followed.
+func TestWatchGroupIgnoresANilGroup(t *testing.T) {
+	host := core.NewHost()
+	posts := &postLog{}
+	host.HandleDefault(posts.handle)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		bridge := hostbridge.Attach(cx, &gameloop.Loop{}, nil)
+		var group *assets.Group
+		bridge.WatchGroup(group)
+		bridge.WatchGroup(nil)
+		return core.View{}
+	}, nsgotest.Host(host))
+	app.Settle()
+	if names, _ := posts.snapshot(); len(names) != 0 {
+		t.Fatalf("posts = %v for a nil group, want none", names)
+	}
+}
+
 func TestBridgeWithoutHostIsInert(t *testing.T) {
 	log := &eventLog{}
 	var (

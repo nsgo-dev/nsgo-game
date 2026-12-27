@@ -395,7 +395,7 @@ plugin:
 
 ## 远程资源
 
-对于托管在 CDN 上的散装资源文件（例如为了留在小游戏或 Web 包体上限内而移出主包的音乐或关卡美术），可在 `game.yaml` 中配置 [`assets.remote`](cli.md#assets)，让 `go tool game assets` 将文件复制为内容哈希路径（`<name>.<hash8>.<ext>`）并写出带版本号且按 URI 排序的 `remote.yaml` 清单，然后导入 `github.com/nsgo-dev/nsgo-game/pkg/assets/remote` 并在创建 `Manager` 时传入 `remote.With`（不导入 `pkg/assets/remote` 的游戏不会链接 `net/http` 与 `crypto/tls`）：
+对于托管在 CDN 上的散装资源文件（例如为了留在小游戏或 Web 包体上限内而移出主包的音乐或关卡美术），可在 `game.yaml` 中配置 [`assets.remote`](cli.md#assets)，让 `go tool game assets` 将文件复制为内容哈希路径（`<name>.<hash8>.<ext>`）并写出带版本号且按 URI 排序的 `remote.yaml` 清单，然后导入 `github.com/nsgo-dev/nsgo-game/pkg/assets/remote` 并在创建 `Manager` 时传入 `remote.With`（既不导入 `pkg/assets/remote` 也不导入 `pkg/assets/remotefile` 的游戏不会链接 `net/http` 与 `crypto/tls`）：
 
 ```go
 manifest, err := remote.ParseManifest(remoteManifestYAML)
@@ -415,6 +415,24 @@ mgr := assets.NewManager(cx, remote.With(remote.Options{
 - `remote.Options.Fetch`（`func(ctx context.Context, url string) (io.ReadCloser, int64, error)`）是传输扩展点，原生目标默认使用 `net/http`，Web 上默认使用浏览器的 `fetch`，小游戏等不使用 `net/http` 的目标可直接接入宿主请求接口。
 - 设置 `remote.Options.BytesPerSecond` 可通过共享令牌桶限制下载速率。使用 `remote.SignManifest` 为 `remote.yaml` 签名，并传入 `Options.PublicKey`、`Options.MinSerial` 与 `Options.ManifestStore`（或 `Options.Storage`）以拒绝被篡改或回滚的清单（`ErrInvalidSignature` / `ErrManifestRollback`）。
 - `remote.DirCache` 按 `Quota`（默认 200 MiB，对齐小游戏本地文件系统上限）执行最近最少使用（LRU）淘汰，且绝不移除正在加载或已加载的 `Group` 所固定的文件；它通过临时文件原子写入，将访问时间持久化在紧凑的 `index.yaml` 文本索引中，并提供 `Usage()`（`Bytes`、`Quota`、`Files`、`PinnedBytes`）与 `Clear()` 供设置界面展示与清理（可通过 `remote.CacheOf(mgr)` 获取已挂载的缓存）。在没有本地磁盘的目标（如 Web）上可使用 `remote.MemoryCache`。
+
+### 不经 Manager 下载
+
+自行解码和显示文件的程序（例如下载体积必须很小的网页游戏）可以不创建 `Manager` 而使用同一个加载器。`pkg/assets/remotefile` 包含清单、缓存和下载，不会链接 `pkg/assets` 以及它加载的场景、瓦片地图和粒子代码：
+
+```go
+manifest, err := remotefile.ParseManifest(remoteManifestYAML)
+if err != nil {
+	return err
+}
+loader := remotefile.NewLoader(ctx, remotefile.Options{Manifest: manifest})
+if err := loader.InitErr(); err != nil {
+	return err
+}
+data, err := loader.Fetch(ctx, "asset:music/theme.m4a", nil)
+```
+
+`remote.Options`、`remote.Manifest`、各缓存与各错误在两个包中是相同的类型和值，因此使用 `pkg/assets/remote` 的代码无需改动。
 
 ### 内存预算
 

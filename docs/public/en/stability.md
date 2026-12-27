@@ -105,6 +105,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/animclip` | Experimental | [animclip](animclip.md) |
 | `game/pkg/assets` | Experimental | [assets](assets.md) |
 | `game/pkg/assets/remote` | Experimental | [assets](assets.md) |
+| `game/pkg/assets/remotefile` | Experimental | [assets](assets.md) |
 | `game/pkg/battle` | Experimental | [battle](battle.md) |
 | `game/pkg/bullets` | Experimental | [bullets](bullets.md) |
 | `game/pkg/camera` | Experimental | [scene3d](scene3d.md) |

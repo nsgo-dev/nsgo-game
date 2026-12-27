@@ -1,4 +1,4 @@
-package remote
+package remotecore
 
 import (
 	"net/http"
@@ -32,14 +32,14 @@ func TestParseRetryAfterAndDelayCapping(t *testing.T) {
 	}
 
 	// Huge attempt count must cap at maxRetryBackoff without overflowing int64.
-	if got := retryDelay(100*time.Millisecond, 100, 0); got != maxRetryBackoff {
-		t.Fatalf("retryDelay(100ms, 100, 0) = %v, want %v", got, maxRetryBackoff)
+	if got := RetryDelay(100*time.Millisecond, 100, 0); got != maxRetryBackoff {
+		t.Fatalf("RetryDelay(100ms, 100, 0) = %v, want %v", got, maxRetryBackoff)
 	}
-	if got := retryDelay(10*time.Millisecond, 1, 2*time.Second); got != 2*time.Second {
-		t.Fatalf("retryDelay(10ms, 1, 2s) = %v, want 2s", got)
+	if got := RetryDelay(10*time.Millisecond, 1, 2*time.Second); got != 2*time.Second {
+		t.Fatalf("RetryDelay(10ms, 1, 2s) = %v, want 2s", got)
 	}
-	if got := retryDelay(10*time.Millisecond, 1, 10*time.Hour); got != maxRetryBackoff {
-		t.Fatalf("retryDelay(10ms, 1, 10h) = %v, want %v", got, maxRetryBackoff)
+	if got := RetryDelay(10*time.Millisecond, 1, 10*time.Hour); got != maxRetryBackoff {
+		t.Fatalf("RetryDelay(10ms, 1, 10h) = %v, want %v", got, maxRetryBackoff)
 	}
 }
 

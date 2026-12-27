@@ -7,7 +7,6 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,6 +24,8 @@ import (
 	"unicode"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/assets"
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/internal/remotecore"
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/remotefile"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -33,29 +34,22 @@ import (
 // by DLCManager when DLCOptions.ChunkSize is zero or negative.
 const DefaultDLCChunkSize = 32 * 1024
 
-// nonRetryableError marks sentinel integrity errors so pkg/assets's per-item
-// retry loop never retries hash or size mismatches.
-type nonRetryableError string
-
-func (e nonRetryableError) Error() string   { return string(e) }
-func (e nonRetryableError) Retryable() bool { return false }
-
 var (
 	// ErrIncompatibleBuild reports that a pack's MinBuild/MaxBuild range does
 	// not include the running application's AppBuild.
 	ErrIncompatibleBuild = errors.New("assets: pack incompatible with app build")
 	// ErrHashMismatch reports that a pack's or remote file's SHA-256 digest
 	// does not match the manifest or PackSpec.SHA256.
-	ErrHashMismatch error = nonRetryableError("assets: pack sha256 mismatch")
+	ErrHashMismatch = remotefile.ErrHashMismatch
 	// ErrInvalidSignature reports that a pack's Ed25519 signature failed
 	// verification against DLCOptions.PublicKey.
-	ErrInvalidSignature = errors.New("assets: pack signature invalid")
+	ErrInvalidSignature = remotefile.ErrInvalidSignature
 	// ErrCorruptPack reports that a pack archive is unreadable or not a valid
 	// ZIP archive.
 	ErrCorruptPack = errors.New("assets: pack archive corrupt")
 	// ErrSizeMismatch reports that a pack's or remote file's byte length does
 	// not match the manifest or PackSpec.Size.
-	ErrSizeMismatch error = nonRetryableError("assets: pack size mismatch")
+	ErrSizeMismatch = remotefile.ErrSizeMismatch
 	// ErrPackTooLarge reports that a pack archive, or a file read from a mounted pack, would exceed PackLimits: a download without a PackSpec.Size that grows past MaxPackBytes, or an entry that decompresses past MaxFileBytes.
 	ErrPackTooLarge = errors.New("assets: pack exceeds its size limit")
 )
@@ -755,10 +749,10 @@ type DLCManager struct {
 	allowUnsigned bool
 	cache         PackCache
 	catalogStore  CatalogStore
-	get           getFunc
+	get           remotecore.GetFunc
 	chunkSize     int
 	limits        PackLimits
-	limiter       *rateLimiter
+	limiter       *remotecore.RateLimiter
 	retries       int
 	retryBackoff  time.Duration
 
@@ -818,7 +812,7 @@ func NewDLCManager(opts DLCOptions) *DLCManager {
 		get:                  opts.get(),
 		chunkSize:            chunkSize,
 		limits:               opts.Limits.withDefaults(),
-		limiter:              newRateLimiter(opts.BytesPerSecond),
+		limiter:              remotecore.NewRateLimiter(opts.BytesPerSecond),
 		retries:              retries,
 		retryBackoff:         retryBackoff,
 		verifiedCatalogPacks: map[string]canonicalPack{},
@@ -877,7 +871,7 @@ func (d *DLCManager) checkSpec(spec PackSpec) error {
 		return fmt.Errorf("%w: pack %q: %v", ErrHashMismatch, spec.ID, err)
 	}
 	if strings.TrimSpace(spec.Signature) != "" {
-		if _, err := decodeSignature(spec.Signature); err != nil {
+		if _, err := remotecore.DecodeSignature(spec.Signature); err != nil {
 			return fmt.Errorf("%w: pack %q: %v", ErrInvalidSignature, spec.ID, err)
 		}
 	}
@@ -1205,8 +1199,8 @@ func (d *DLCManager) downloadToPart(
 	var lastErr error
 	for transientAttempt := 0; transientAttempt <= d.retries; transientAttempt++ {
 		if transientAttempt > 0 {
-			delay := retryDelay(d.retryBackoff, transientAttempt, retryAfterFromError(lastErr))
-			if err := sleepWithContext(ctx, delay); err != nil {
+			delay := remotecore.RetryDelay(d.retryBackoff, transientAttempt, remotecore.RetryAfterFromError(lastErr))
+			if err := remotecore.SleepWithContext(ctx, delay); err != nil {
 				return err
 			}
 			// Re-read .part size so retries after mid-stream disconnects resume
@@ -1225,8 +1219,8 @@ func (d *DLCManager) downloadToPart(
 		for rangeAttempt := 0; rangeAttempt < 2; rangeAttempt++ {
 			resp, err := d.get(ctx, rawURL, offset)
 			if err != nil {
-				if reqErr := (*requestError)(nil); errors.As(err, &reqErr) {
-					return fmt.Errorf("assets: dlc %q: build request: %w", label, reqErr.err)
+				if reqErr := (*remotecore.RequestError)(nil); errors.As(err, &reqErr) {
+					return fmt.Errorf("assets: dlc %q: build request: %w", label, reqErr.Err)
 				}
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -1236,7 +1230,7 @@ func (d *DLCManager) downloadToPart(
 			}
 
 			retryFromZero, err := d.handleDownloadResponse(ctx, key, label, expectedSize, limit, offset, resp, verifyCompleteOn416, onProgress)
-			_ = resp.body.Close()
+			_ = resp.Body.Close()
 			if retryFromZero && rangeAttempt == 0 {
 				_ = d.cache.RemovePart(key)
 				offset = 0
@@ -1250,7 +1244,7 @@ func (d *DLCManager) downloadToPart(
 			return nil
 		}
 		lastErr = attemptErr
-		if !isRetryableRemoteError(attemptErr) || transientAttempt == d.retries {
+		if !isTransientDownloadError(attemptErr) || transientAttempt == d.retries {
 			return attemptErr
 		}
 	}
@@ -1264,7 +1258,7 @@ func (d *DLCManager) handleDownloadResponse(
 	expectedSize int64,
 	limit int64,
 	offset int64,
-	resp *response,
+	resp *remotecore.Response,
 	verifyCompleteOn416 func() bool,
 	onProgress func(downloaded, total int64),
 ) (retryFromZero bool, err error) {
@@ -1277,13 +1271,13 @@ func (d *DLCManager) handleDownloadResponse(
 		totalSize = expectedSize
 	}
 
-	switch resp.statusCode {
-	case statusPartialContent:
+	switch resp.StatusCode {
+	case remotecore.StatusPartialContent:
 		if offset == 0 {
 			return false, fmt.Errorf("assets: dlc %q: unexpected 206 Partial Content without Range request", label)
 		}
 		// Appending a body whose range the server does not state could splice the wrong bytes onto the partial download, so a 206 without Content-Range starts over (#546).
-		cr := resp.contentRange
+		cr := resp.ContentRange
 		if cr == "" {
 			return true, nil
 		}
@@ -1310,32 +1304,32 @@ func (d *DLCManager) handleDownloadResponse(
 		appendMode = true
 		downloaded = offset
 
-	case statusOK:
-		if expectedSize > 0 && resp.contentLength >= 0 && resp.contentLength != expectedSize {
+	case remotecore.StatusOK:
+		if expectedSize > 0 && resp.ContentLength >= 0 && resp.ContentLength != expectedSize {
 			_ = d.cache.RemovePart(key)
-			return false, fmt.Errorf("%w: server content-length %d != spec size %d", ErrSizeMismatch, resp.contentLength, expectedSize)
+			return false, fmt.Errorf("%w: server content-length %d != spec size %d", ErrSizeMismatch, resp.ContentLength, expectedSize)
 		}
-		if resp.contentLength > limit {
+		if resp.ContentLength > limit {
 			_ = d.cache.RemovePart(key)
-			return false, fmt.Errorf("%w: server content-length %d is more than %d", ErrPackTooLarge, resp.contentLength, limit)
+			return false, fmt.Errorf("%w: server content-length %d is more than %d", ErrPackTooLarge, resp.ContentLength, limit)
 		}
-		if totalSize < 0 && resp.contentLength >= 0 {
-			totalSize = resp.contentLength
+		if totalSize < 0 && resp.ContentLength >= 0 {
+			totalSize = resp.ContentLength
 		}
 		appendMode = false
 		downloaded = 0
 
-	case statusRequestedRangeNotSatisfiable:
+	case remotecore.StatusRequestedRangeNotSatisfiable:
 		if offset > 0 {
 			if verifyCompleteOn416 != nil && verifyCompleteOn416() {
 				return false, nil
 			}
 			return true, nil
 		}
-		return false, fmt.Errorf("assets: dlc %q: %w", label, newHTTPStatusError(resp))
+		return false, fmt.Errorf("assets: dlc %q: %w", label, remotecore.NewHTTPStatusError(resp))
 
 	default:
-		return false, fmt.Errorf("assets: dlc %q: %w", label, newHTTPStatusError(resp))
+		return false, fmt.Errorf("assets: dlc %q: %w", label, remotecore.NewHTTPStatusError(resp))
 	}
 
 	w, err := d.cache.OpenPartWriter(key, appendMode)
@@ -1352,8 +1346,8 @@ func (d *DLCManager) handleDownloadResponse(
 			_ = w.Close()
 			return false, ctxErr
 		}
-		readCap := d.limiter.readChunkSize(len(buf))
-		n, readErr := resp.body.Read(buf[:readCap])
+		readCap := d.limiter.ReadChunkSize(len(buf))
+		n, readErr := resp.Body.Read(buf[:readCap])
 		if n > 0 {
 			if downloaded+int64(n) > limit {
 				_ = w.Close()
@@ -1371,7 +1365,7 @@ func (d *DLCManager) handleDownloadResponse(
 			if onProgress != nil {
 				onProgress(downloaded, totalSize)
 			}
-			if waitErr := d.limiter.wait(ctx, n); waitErr != nil {
+			if waitErr := d.limiter.Wait(ctx, n); waitErr != nil {
 				_ = w.Close()
 				return false, waitErr
 			}
@@ -1610,7 +1604,7 @@ func (d *DLCManager) verifyPack(r io.ReaderAt, size int64, spec PackSpec) (zr *z
 			return nil, false, fmt.Errorf("%w: public key missing or invalid length (set DLCOptions.AllowUnsigned to accept unsigned packs)", ErrInvalidSignature)
 		}
 		if strings.TrimSpace(spec.Signature) != "" {
-			sigBytes, err := decodeSignature(spec.Signature)
+			sigBytes, err := remotecore.DecodeSignature(spec.Signature)
 			if err != nil {
 				return nil, false, fmt.Errorf("%w: %v", ErrInvalidSignature, err)
 			}
@@ -1701,31 +1695,6 @@ func decodeSHA256(s string) ([]byte, error) {
 	return b, nil
 }
 
-func decodeSignature(s string) ([]byte, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil, errors.New("missing signature")
-	}
-	if len(s) == ed25519.SignatureSize*2 {
-		b, err := hex.DecodeString(s)
-		if err == nil && len(b) == ed25519.SignatureSize {
-			return b, nil
-		}
-	}
-	for _, enc := range []*base64.Encoding{
-		base64.StdEncoding,
-		base64.RawStdEncoding,
-		base64.URLEncoding,
-		base64.RawURLEncoding,
-	} {
-		b, err := enc.DecodeString(s)
-		if err == nil && len(b) == ed25519.SignatureSize {
-			return b, nil
-		}
-	}
-	return nil, errors.New("invalid ed25519 signature encoding")
-}
-
 func parseContentRange(header string) (start, end, total int64, ok bool) {
 	h := strings.TrimSpace(header)
 	if len(h) < 6 || !strings.EqualFold(h[:6], "bytes ") {
@@ -1757,4 +1726,9 @@ func parseContentRange(header string) (start, end, total int64, ok bool) {
 		return 0, 0, 0, false
 	}
 	return start, end, total, true
+}
+
+// isTransientDownloadError reports whether downloading a pack again can help after err.
+func isTransientDownloadError(err error) bool {
+	return remotecore.IsTransient(err, ErrHashMismatch, ErrSizeMismatch, ErrPackTooLarge, ErrInvalidSignature, ErrCorruptPack, ErrIncompatibleBuild)
 }

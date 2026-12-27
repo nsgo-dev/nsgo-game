@@ -6155,7 +6155,7 @@ include: [levels/forest/**, music/forest*.m4a]
 exclude: ['**/*.psd']
 ```
 
-<!-- format: assets/remote#manifest -->
+<!-- format: assets/remotefile#manifest -->
 ### Remote asset manifest
 
 | Files | Version | Read and written by | Fields |
@@ -6178,7 +6178,7 @@ files:
     sha256: 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752
 ```
 
-<!-- format: assets/remote#cache -->
+<!-- format: assets/remotefile#cache -->
 ### Remote asset cache index
 
 | Files | Version | Read and written by | Fields |

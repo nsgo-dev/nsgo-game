@@ -126,7 +126,7 @@ var programWrittenDocs = map[string]string{
 	"tooling/playtest#report":           programWrittenFile,
 	"tooling/storecapture":              programWrittenFile,
 	"undo":                              programWrittenFile,
-	"assets/remote#cache":               programWrittenFile,
+	"assets/remotefile#cache":           programWrittenFile,
 	"mergegame#board":                   programWrittenFile,
 }
 
@@ -136,7 +136,7 @@ var authoredSchemaDebt = []string{
 	"ai",
 	"ai#goap",
 	"anim3d#bonemap",
-	"assets/remote#manifest",
+	"assets/remotefile#manifest",
 	"bullets",
 	"cards",
 	"cues",

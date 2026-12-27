@@ -1,4 +1,4 @@
-package remote
+package remotefile
 
 import (
 	"testing"
@@ -11,7 +11,7 @@ func TestManifestFormatConformance(t *testing.T) {
 		Decode: ParseManifest,
 		Encode: EncodeManifest,
 		Files:  []string{"testdata/remote.yaml", "testdata/remote-signed.yaml"},
-		Doc:    "assets/remote#manifest",
+		Doc:    "assets/remotefile#manifest",
 	})
 }
 
@@ -20,6 +20,6 @@ func TestCacheIndexFormatConformance(t *testing.T) {
 		Decode: parseCacheIndex,
 		Encode: encodeCacheIndex,
 		Files:  []string{"testdata/remote-cache-index.yaml"},
-		Doc:    "assets/remote#cache",
+		Doc:    "assets/remotefile#cache",
 	})
 }

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/internal/remotecore"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -261,7 +262,7 @@ func VerifyCatalog(pub ed25519.PublicKey, c *Catalog) error {
 	if err != nil {
 		return err
 	}
-	sigBytes, err := decodeSignature(c.Signature)
+	sigBytes, err := remotecore.DecodeSignature(c.Signature)
 	if err != nil {
 		return fmt.Errorf("%w: catalog signature: %v", ErrInvalidSignature, err)
 	}
@@ -282,7 +283,7 @@ func validateCatalog(c *Catalog) error {
 		return loaderr.Errorf("serial", "set serial to a positive integer that increases on every update", "assets: dlc catalog: serial must be greater than 0")
 	}
 	if strings.TrimSpace(c.Signature) != "" {
-		if _, err := decodeSignature(c.Signature); err != nil {
+		if _, err := remotecore.DecodeSignature(c.Signature); err != nil {
 			return loaderr.Errorf("signature", "set signature to a hex- or base64-encoded 64-byte Ed25519 signature", "assets: dlc catalog: signature: %v", err)
 		}
 	}
@@ -312,7 +313,7 @@ func validateCatalog(c *Catalog) error {
 			return loaderr.Errorf(prefix+".sha256", "set sha256 to the 64-character hex SHA-256 digest of the pack archive", "assets: dlc catalog: %s (%s): %v", prefix, p.ID, err)
 		}
 		if strings.TrimSpace(p.Signature) != "" {
-			if _, err := decodeSignature(p.Signature); err != nil {
+			if _, err := remotecore.DecodeSignature(p.Signature); err != nil {
 				return loaderr.Errorf(prefix+".signature", "set signature to a hex- or base64-encoded 64-byte Ed25519 signature", "assets: dlc catalog: %s (%s): %v", prefix, p.ID, err)
 			}
 		}
@@ -541,15 +542,15 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 	)
 	for attempt := 0; attempt <= d.retries; attempt++ {
 		if attempt > 0 {
-			delay := retryDelay(d.retryBackoff, attempt, retryAfterFromError(lastErr))
-			if err := sleepWithContext(ctx, delay); err != nil {
+			delay := remotecore.RetryDelay(d.retryBackoff, attempt, remotecore.RetryAfterFromError(lastErr))
+			if err := remotecore.SleepWithContext(ctx, delay); err != nil {
 				return nil, err
 			}
 		}
 		resp, err := d.get(ctx, catalogURL, 0)
 		if err != nil {
-			if reqErr := (*requestError)(nil); errors.As(err, &reqErr) {
-				return nil, fmt.Errorf("assets: dlc: build catalog request: %w", reqErr.err)
+			if reqErr := (*remotecore.RequestError)(nil); errors.As(err, &reqErr) {
+				return nil, fmt.Errorf("assets: dlc: build catalog request: %w", reqErr.Err)
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -560,17 +561,17 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 			}
 			return d.offlineCatalogFallback(lastErr)
 		}
-		if resp.statusCode != statusOK {
-			statusErr := newHTTPStatusError(resp)
-			_ = resp.body.Close()
+		if resp.StatusCode != remotecore.StatusOK {
+			statusErr := remotecore.NewHTTPStatusError(resp)
+			_ = resp.Body.Close()
 			lastErr = fmt.Errorf("assets: dlc: fetch catalog: %w", statusErr)
-			if statusErr.retryable() && attempt < d.retries {
+			if statusErr.Transient() && attempt < d.retries {
 				continue
 			}
 			return nil, lastErr
 		}
-		body, err = io.ReadAll(io.LimitReader(resp.body, maxCatalogBytes+1))
-		_ = resp.body.Close()
+		body, err = io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
+		_ = resp.Body.Close()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

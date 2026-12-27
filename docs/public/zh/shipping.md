@@ -416,7 +416,7 @@ bridge := hostbridge.Attach(cx, &loop, mixer)
 bridge.WatchGroup(manager.Group("first"))
 ```
 
-`WatchGroup` 会发送资源组的初始计数、加载过程中的每次变化，最后发送 `loaded`；模块下载结束后，门户的加载条因此仍能继续前进。围绕游戏过程调用 `GameplayStarted` 和 `GameplayStopped`，`examples/caverun` 在进入游戏、暂停、恢复、胜利或失败时就是这样做的。
+`WatchGroup` 接受 `*assets.Group`，不使用 `assets.Manager` 加载的游戏也可传入任何具有 `Loaded`、`Total` 和 `Done` 方法的值。它会发送资源组的初始计数、加载过程中的每次变化，最后发送 `loaded`；模块下载结束后，门户的加载条因此仍能继续前进。围绕游戏过程调用 `GameplayStarted` 和 `GameplayStopped`，`examples/caverun` 在进入游戏、暂停、恢复、胜利或失败时就是这样做的。
 
 暂停和静音是宿主在游戏自身状态之上持有的控制。宿主 `pause` 保持与 `Loop.SetPaused` 组合生效：在宿主暂停之前或期间由游戏设置的暂停在 `resume` 后仍保持暂停，而在宿主保持生效期间游戏取消暂停则会等到 `resume` 后恢复。两次 `mute` 只持有一个混音器挂起，一次 `unmute` 即释放它，因此游戏中其他来源的挂起（例如过场动画）仍保留自己的控制。在没有宿主的目标上一切都是空操作，因此同一份代码可以运行在桌面构建和测试中。
 

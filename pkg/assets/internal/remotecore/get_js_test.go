@@ -1,6 +1,6 @@
 //go:build js && wasm
 
-package remote
+package remotecore
 
 import (
 	"context"
@@ -46,18 +46,18 @@ func TestDefaultGetSendsARangeRequestAndStreamsTheBody(t *testing.T) {
 		}});
 		return Promise.resolve(new Response(body, {status: 206, statusText: "Partial Content", headers: {"Content-Length": "4", "Content-Range": "bytes 6-9/10", "Retry-After": "7"}}));`)
 
-	resp, err := defaultGet(context.Background(), "https://cdn.example.com/dlc/pack.zip", 6)
+	resp, err := DefaultGet(context.Background(), "https://cdn.example.com/dlc/pack.zip", 6)
 	if err != nil {
-		t.Fatalf("defaultGet: %v", err)
+		t.Fatalf("DefaultGet: %v", err)
 	}
-	if resp.statusCode != 206 || resp.status != "206 Partial Content" || resp.contentLength != 4 || resp.contentRange != "bytes 6-9/10" || resp.retryAfter != "7" {
+	if resp.StatusCode != 206 || resp.Status != "206 Partial Content" || resp.ContentLength != 4 || resp.ContentRange != "bytes 6-9/10" || resp.RetryAfter != "7" {
 		t.Fatalf("response = %+v", resp)
 	}
 	// A one-byte buffer reads across the chunk boundaries and the empty chunk.
 	var got []byte
 	buf := make([]byte, 1)
 	for {
-		n, err := resp.body.Read(buf)
+		n, err := resp.Body.Read(buf)
 		got = append(got, buf[:n]...)
 		if err == io.EOF {
 			break
@@ -69,10 +69,10 @@ func TestDefaultGetSendsARangeRequestAndStreamsTheBody(t *testing.T) {
 	if string(got) != "pack" {
 		t.Fatalf("body = %q, want pack", got)
 	}
-	if err := resp.body.Close(); err != nil {
+	if err := resp.Body.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := resp.body.Read(buf); !errors.Is(err, errBodyClosed) {
+	if _, err := resp.Body.Read(buf); !errors.Is(err, errBodyClosed) {
 		t.Fatalf("Read after Close = %v, want errBodyClosed", err)
 	}
 
@@ -95,53 +95,53 @@ func TestDefaultGetSendsARangeRequestAndStreamsTheBody(t *testing.T) {
 
 func TestDefaultGetSendsNoRangeFromTheStart(t *testing.T) {
 	installFetch(t, `return Promise.resolve(new Response("x"));`)
-	resp, err := defaultGet(context.Background(), "/assets/a.png", 0)
+	resp, err := DefaultGet(context.Background(), "/assets/a.png", 0)
 	if err != nil {
-		t.Fatalf("defaultGet: %v", err)
+		t.Fatalf("DefaultGet: %v", err)
 	}
-	_ = resp.body.Close()
+	_ = resp.Body.Close()
 	if _, init := lastCall(t); !init.Get("headers").IsUndefined() {
 		t.Errorf("init.headers = %v, want none", init.Get("headers"))
 	}
-	if resp.contentLength != -1 {
-		t.Errorf("contentLength = %d without a Content-Length header, want -1", resp.contentLength)
+	if resp.ContentLength != -1 {
+		t.Errorf("contentLength = %d without a Content-Length header, want -1", resp.ContentLength)
 	}
 }
 
 func TestDefaultGetForgetsTheLengthOfAnEncodedBody(t *testing.T) {
 	// The stream yields the decoded bytes, so the encoded length would fail the size checks.
 	installFetch(t, `return Promise.resolve(new Response("decoded body", {headers: {"Content-Length": "5", "Content-Encoding": "br"}}));`)
-	resp, err := defaultGet(context.Background(), "/assets/a.json", 0)
+	resp, err := DefaultGet(context.Background(), "/assets/a.json", 0)
 	if err != nil {
-		t.Fatalf("defaultGet: %v", err)
+		t.Fatalf("DefaultGet: %v", err)
 	}
-	_ = resp.body.Close()
-	if resp.contentLength != -1 {
-		t.Fatalf("contentLength = %d, want -1", resp.contentLength)
+	_ = resp.Body.Close()
+	if resp.ContentLength != -1 {
+		t.Fatalf("contentLength = %d, want -1", resp.ContentLength)
 	}
 }
 
 func TestDefaultGetReadsABodyWithoutAStream(t *testing.T) {
 	installFetch(t, `return Promise.resolve({status: 200, statusText: "", headers: new Headers(), body: null, arrayBuffer: () => Promise.resolve(new TextEncoder().encode("whole").buffer)});`)
-	resp, err := defaultGet(context.Background(), "/assets/a.txt", 0)
+	resp, err := DefaultGet(context.Background(), "/assets/a.txt", 0)
 	if err != nil {
-		t.Fatalf("defaultGet: %v", err)
+		t.Fatalf("DefaultGet: %v", err)
 	}
-	got, err := io.ReadAll(resp.body)
+	got, err := io.ReadAll(resp.Body)
 	if err != nil || string(got) != "whole" {
 		t.Fatalf("ReadAll = %q, %v; want whole", got, err)
 	}
-	if resp.status != "200" {
-		t.Errorf("status = %q without a status text, want 200", resp.status)
+	if resp.Status != "200" {
+		t.Errorf("status = %q without a status text, want 200", resp.Status)
 	}
 }
 
 func TestDefaultGetRefusesAMalformedURLWithoutFetching(t *testing.T) {
 	installFetch(t, `return Promise.resolve(new Response(""));`)
-	_, err := defaultGet(context.Background(), "http://[::1", 0)
-	var reqErr *requestError
+	_, err := DefaultGet(context.Background(), "http://[::1", 0)
+	var reqErr *RequestError
 	if !errors.As(err, &reqErr) {
-		t.Fatalf("err = %v, want a *requestError", err)
+		t.Fatalf("err = %v, want a *RequestError", err)
 	}
 	if n := js.Global().Get("__fetchCalls").Length(); n != 0 {
 		t.Fatalf("fetch called %d times, want 0", n)
@@ -150,7 +150,7 @@ func TestDefaultGetRefusesAMalformedURLWithoutFetching(t *testing.T) {
 
 func TestDefaultGetReportsAFetchFailure(t *testing.T) {
 	installFetch(t, `return Promise.reject(new TypeError("Failed to fetch", {cause: "connection refused"}));`)
-	_, err := defaultGet(context.Background(), "/assets/a.png", 0)
+	_, err := DefaultGet(context.Background(), "/assets/a.png", 0)
 	if err == nil || !strings.Contains(err.Error(), "Failed to fetch: connection refused") {
 		t.Fatalf("err = %v, want the rejection and its cause", err)
 	}
@@ -160,7 +160,7 @@ func TestDefaultGetAbortsTheFetchWhenTheContextEnds(t *testing.T) {
 	installFetch(t, `return new Promise((resolve, reject) => init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));`)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(10*time.Millisecond, cancel)
-	if _, err := defaultGet(ctx, "/assets/a.png", 0); !errors.Is(err, context.Canceled) {
+	if _, err := DefaultGet(ctx, "/assets/a.png", 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if _, init := lastCall(t); !init.Get("signal").Get("aborted").Bool() {
@@ -178,17 +178,17 @@ func TestDefaultGetEndsABodyReadWhenTheContextEnds(t *testing.T) {
 		return Promise.resolve(new Response(body));`)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	resp, err := defaultGet(ctx, "/dlc/pack.zip", 0)
+	resp, err := DefaultGet(ctx, "/dlc/pack.zip", 0)
 	if err != nil {
-		t.Fatalf("defaultGet: %v", err)
+		t.Fatalf("DefaultGet: %v", err)
 	}
-	defer func() { _ = resp.body.Close() }()
+	defer func() { _ = resp.Body.Close() }()
 	buf := make([]byte, 8)
-	if n, err := resp.body.Read(buf); n != 1 || err != nil {
+	if n, err := resp.Body.Read(buf); n != 1 || err != nil {
 		t.Fatalf("first Read = %d, %v; want 1, nil", n, err)
 	}
 	time.AfterFunc(10*time.Millisecond, cancel)
-	if _, err := resp.body.Read(buf); !errors.Is(err, context.Canceled) {
+	if _, err := resp.Body.Read(buf); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stalled Read = %v, want context.Canceled", err)
 	}
 	if _, init := lastCall(t); !init.Get("signal").Get("aborted").Bool() {
@@ -198,27 +198,15 @@ func TestDefaultGetEndsABodyReadWhenTheContextEnds(t *testing.T) {
 
 func TestDefaultRemoteFetchReturnsARetryableStatusError(t *testing.T) {
 	installFetch(t, `return Promise.resolve(new Response("busy", {status: 429, statusText: "Too Many Requests", headers: {"Retry-After": "3"}}));`)
-	_, _, err := defaultRemoteFetch(context.Background(), "/assets/a.png")
-	var statusErr *remoteHTTPStatusError
+	_, _, err := DefaultFetch(context.Background(), "/assets/a.png")
+	var statusErr *HTTPStatusError
 	if !errors.As(err, &statusErr) {
-		t.Fatalf("err = %v, want a *remoteHTTPStatusError", err)
+		t.Fatalf("err = %v, want a *HTTPStatusError", err)
 	}
-	if statusErr.HTTPStatus() != 429 || !statusErr.retryable() || statusErr.retryAfter != 3*time.Second {
+	if statusErr.HTTPStatus() != 429 || !statusErr.Transient() || statusErr.RetryAfter != 3*time.Second {
 		t.Fatalf("status error = %+v, want a retryable 429 after 3s", statusErr)
 	}
 	if got := err.Error(); got != "unexpected HTTP status 429 Too Many Requests" {
 		t.Errorf("Error() = %q", got)
-	}
-}
-
-func TestDLCManagerFetchesItsCatalogThroughTheBrowser(t *testing.T) {
-	installFetch(t, `return Promise.resolve(new Response("gone", {status: 404, statusText: "Not Found"}));`)
-	d := NewDLCManager(DLCOptions{})
-	_, err := d.FetchCatalog(context.Background(), "https://cdn.example.com/dlc/catalog.json")
-	if err == nil || !strings.Contains(err.Error(), "404 Not Found") {
-		t.Fatalf("FetchCatalog err = %v, want the 404 from fetch", err)
-	}
-	if url, _ := lastCall(t); url != "https://cdn.example.com/dlc/catalog.json" {
-		t.Errorf("url = %q", url)
 	}
 }

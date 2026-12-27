@@ -395,7 +395,7 @@ Plugin importers cannot claim a built-in image, audio, font, or model extension 
 
 ## Remote assets
 
-For loose files hosted on a CDN (such as music tracks or per-level art kept out of mini-game or web bundles), configure [`assets.remote`](cli.md#assets) in `game.yaml` so `go tool game assets` copies them to content-hashed paths (`<name>.<hash8>.<ext>`) and writes a sorted, versioned `remote.yaml` manifest, then import `github.com/nsgo-dev/nsgo-game/pkg/assets/remote` and pass `remote.With` when creating the `Manager` (games that do not import `pkg/assets/remote` never link `net/http` or `crypto/tls`):
+For loose files hosted on a CDN (such as music tracks or per-level art kept out of mini-game or web bundles), configure [`assets.remote`](cli.md#assets) in `game.yaml` so `go tool game assets` copies them to content-hashed paths (`<name>.<hash8>.<ext>`) and writes a sorted, versioned `remote.yaml` manifest, then import `github.com/nsgo-dev/nsgo-game/pkg/assets/remote` and pass `remote.With` when creating the `Manager` (games that import neither `pkg/assets/remote` nor `pkg/assets/remotefile` never link `net/http` or `crypto/tls`):
 
 ```go
 manifest, err := remote.ParseManifest(remoteManifestYAML)
@@ -415,6 +415,24 @@ mgr := assets.NewManager(cx, remote.With(remote.Options{
 - `remote.Options.Fetch` (`func(ctx context.Context, url string) (io.ReadCloser, int64, error)`) is the transport seam, defaulting to `net/http` on native targets and the browser's `fetch` on the web. Targets without `net/http` (such as mini-program runtimes) can plug in their host request API directly.
 - Set `remote.Options.BytesPerSecond` to bound download throughput with a shared token bucket. Sign `remote.yaml` with `remote.SignManifest` and pass `Options.PublicKey`, `Options.MinSerial`, and `Options.ManifestStore` (or `Options.Storage`) to reject tampered or rolled-back manifests (`ErrInvalidSignature` / `ErrManifestRollback`).
 - `remote.DirCache` enforces `Quota` (200 MiB by default, matching mini-game filesystem caps) with least-recently-used eviction that never removes files pinned by a loaded or loading `Group`, writes files atomically via temporary files, persists access times in a small `index.yaml` text index, and exposes `Usage()` (`Bytes`, `Quota`, `Files`, `PinnedBytes`) and `Clear()` for a settings screen (retrieve an attached cache with `remote.CacheOf(mgr)`). Use `remote.MemoryCache` on targets without local disk storage (such as the web).
+
+### Downloading without a Manager
+
+A program that decodes and shows the files its own way, such as a web game whose download has to stay small, can use the same loader without a `Manager`. `pkg/assets/remotefile` has the manifest, the caches and the downloads, and does not link `pkg/assets` or the scene, tilemap and particle code it loads:
+
+```go
+manifest, err := remotefile.ParseManifest(remoteManifestYAML)
+if err != nil {
+	return err
+}
+loader := remotefile.NewLoader(ctx, remotefile.Options{Manifest: manifest})
+if err := loader.InitErr(); err != nil {
+	return err
+}
+data, err := loader.Fetch(ctx, "asset:music/theme.m4a", nil)
+```
+
+`remote.Options`, `remote.Manifest`, the caches and the errors are the same types and values in both packages, so code that uses `pkg/assets/remote` needs no change.
 
 ### Memory budgets
 

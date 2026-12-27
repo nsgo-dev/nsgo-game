@@ -1,4 +1,4 @@
-package remote
+package remotefile
 
 import (
 	"bytes"

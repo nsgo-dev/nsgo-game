@@ -4,9 +4,9 @@
 package hostbridge
 
 import (
+	"reflect"
 	"sync"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/assets"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
@@ -198,11 +198,24 @@ func (b *Bridge) notify(event string) {
 	}
 }
 
+// LoadingGroup is what WatchGroup follows. *assets.Group is one; a game that loads its files without pkg/assets can pass its own, whose methods read signals so the bridge hears of each change.
+type LoadingGroup interface {
+	// Loaded and Total are how many of the group's items have loaded, and how many it has.
+	Loaded() int
+	Total() int
+	// Done reports whether every item loaded.
+	Done() bool
+}
+
 // WatchGroup reports g's loading progress to the host and posts EventLoaded once g finishes.
 //
 // It posts EventLoadingProgress whenever the group's loaded or total count changes, including the counts it starts with, and follows the group until the bridge's owner is disposed. Call it once with the first group the game loads, so a page's loader can show the game's asset loading after the module download. It does nothing without a scope or with a nil group; without an embedding host the posts are dropped.
-func (b *Bridge) WatchGroup(g *assets.Group) {
+func (b *Bridge) WatchGroup(g LoadingGroup) {
 	if b == nil || b.cx == nil || g == nil {
+		return
+	}
+	// A nil *assets.Group in the interface is not a nil interface.
+	if v := reflect.ValueOf(g); v.Kind() == reflect.Pointer && v.IsNil() {
 		return
 	}
 	var (

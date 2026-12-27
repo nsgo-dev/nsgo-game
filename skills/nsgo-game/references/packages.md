@@ -34,6 +34,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/expr` | Stable | Deterministic expression language with typed game functions, parse-time type checking and node and depth cost limits |
 | `game/pkg/assets` | Experimental | Async per-scene asset groups, `Manager`, reactive loading progress, `LoadingScreen`, subpackage hooks (no `net/http` dependency) |
 | `game/pkg/assets/remote` | Experimental | Remote loose assets (`remote.yaml`, quota-bounded `DirCache`/`MemoryCache`, `With`) and signed DLC packs (`DLCManager`, `Catalog`, HTTP Range resume) |
+| `game/pkg/assets/remotefile` | Experimental | The download, verification and cache half of `pkg/assets/remote` (`NewLoader`, `Manifest`, `DirCache`/`MemoryCache`) for programs that show the files without an `assets.Manager` and must not link it |
 | `game/pkg/resource` | Experimental | Shared YAML resources (materials, curves, gradients, clips, UI themes, physics materials) and `Library` |
 | `game/pkg/resource/interp` | Experimental | Standard-library-only named easings (`Interp`, `Interps`, `Eval`) that `resource.Interp` aliases, for runtime packages such as `camera` |
 | `game/pkg/proctex` | Experimental | Checker, gradient and tileable noise base color textures from a material file's `procedural` spec, byte-identical on every platform |

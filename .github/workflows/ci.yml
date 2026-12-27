@@ -211,7 +211,7 @@ jobs:
         run: |
           set -euo pipefail
           env -i PATH="$PATH" HOME="$HOME" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" GOOS=js GOARCH=wasm \
-            go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./pkg/online/httpfetch ./pkg/assets/remote
+            go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./pkg/online/httpfetch ./pkg/assets/remote ./pkg/assets/internal/remotecore
       - name: Play the input recordings headless
         if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         run: go tool game replay ./pkg/replay

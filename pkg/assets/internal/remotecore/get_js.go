@@ -1,6 +1,6 @@
 //go:build js && wasm
 
-package remote
+package remotecore
 
 import (
 	"context"
@@ -17,12 +17,12 @@ import (
 // errBodyClosed is what reading a response body after Close returns.
 var errBodyClosed = errors.New("assets: remote: read on closed response body")
 
-// defaultGet sends through the browser's fetch API rather than net/http, so a web build of a game that loads remote assets or DLC does not link Go's HTTP and TLS stack (#4637). It asks for what net/http's js/wasm transport asked for (credentials "same-origin", redirects followed, the request aborted when ctx ends) and streams the body instead of buffering it.
-func defaultGet(ctx context.Context, rawURL string, offset int64) (*response, error) {
+// DefaultGet sends through the browser's fetch API rather than net/http, so a web build of a game that loads remote assets or DLC does not link Go's HTTP and TLS stack (#4637). It asks for what net/http's js/wasm transport asked for (credentials "same-origin", redirects followed, the request aborted when ctx ends) and streams the body instead of buffering it.
+func DefaultGet(ctx context.Context, rawURL string, offset int64) (*Response, error) {
 	// net/http parses the URL before sending, so a malformed one is refused the same way on every target.
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, &requestError{err: err}
+		return nil, &RequestError{Err: err}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -91,13 +91,13 @@ func defaultGet(ctx context.Context, rawURL string, offset int64) (*response, er
 	if b := respVal.Get("body"); b.Type() == js.TypeObject && !b.IsNull() && b.Get("getReader").Type() == js.TypeFunction {
 		body.reader = b.Call("getReader")
 	}
-	return &response{
-		statusCode:    code,
-		status:        status,
-		contentLength: contentLength,
-		contentRange:  header("Content-Range"),
-		retryAfter:    header("Retry-After"),
-		body:          body,
+	return &Response{
+		StatusCode:    code,
+		Status:        status,
+		ContentLength: contentLength,
+		ContentRange:  header("Content-Range"),
+		RetryAfter:    header("Retry-After"),
+		Body:          body,
 	}, nil
 }
 

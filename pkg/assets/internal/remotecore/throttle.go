@@ -1,4 +1,4 @@
-package remote
+package remotecore
 
 import (
 	"context"
@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// DefaultRetryBackoff is the wait before the first retry when none is configured.
+const DefaultRetryBackoff = 100 * time.Millisecond
+
 const (
 	// maxRetryBackoff caps exponential retry backoff so large retry counts do
 	// not overflow time.Duration or stall indefinitely.
@@ -19,38 +22,42 @@ const (
 	maxThrottleBurst = 16 * 1024
 )
 
-type remoteHTTPStatusError struct {
-	statusCode int
-	status     string
-	retryAfter time.Duration
+// HTTPStatusError is the error for a response whose status is not the one asked for.
+type HTTPStatusError struct {
+	StatusCode int
+	Status     string
+	RetryAfter time.Duration
 }
 
-func (e *remoteHTTPStatusError) Error() string {
-	return fmt.Sprintf("unexpected HTTP status %s", e.status)
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("unexpected HTTP status %s", e.Status)
 }
 
 // HTTPStatus implements pkg/assets's structural HTTP status check for
 // player-facing error classification and per-item retry decisions.
-func (e *remoteHTTPStatusError) HTTPStatus() int {
-	return e.statusCode
+func (e *HTTPStatusError) HTTPStatus() int {
+	return e.StatusCode
 }
 
-func (e *remoteHTTPStatusError) retryable() bool {
-	return e.statusCode == statusTooManyRequests || e.statusCode >= 500
+// Transient reports whether the same request can succeed later.
+func (e *HTTPStatusError) Transient() bool {
+	return e.StatusCode == StatusTooManyRequests || e.StatusCode >= 500
 }
 
-func newHTTPStatusError(resp *response) *remoteHTTPStatusError {
-	return &remoteHTTPStatusError{
-		statusCode: resp.statusCode,
-		status:     resp.status,
-		retryAfter: parseRetryAfter(resp.retryAfter, time.Now()),
+// NewHTTPStatusError makes the error for resp, with the wait its Retry-After asks for.
+func NewHTTPStatusError(resp *Response) *HTTPStatusError {
+	return &HTTPStatusError{
+		StatusCode: resp.StatusCode,
+		Status:     resp.Status,
+		RetryAfter: parseRetryAfter(resp.RetryAfter, time.Now()),
 	}
 }
 
-func retryAfterFromError(err error) time.Duration {
-	var statusErr *remoteHTTPStatusError
+// RetryAfterFromError returns the wait an HTTPStatusError in err's chain asks for, or 0.
+func RetryAfterFromError(err error) time.Duration {
+	var statusErr *HTTPStatusError
 	if errors.As(err, &statusErr) {
-		return statusErr.retryAfter
+		return statusErr.RetryAfter
 	}
 	return 0
 }
@@ -82,7 +89,8 @@ func parseRetryAfter(header string, now time.Time) time.Duration {
 	return 0
 }
 
-func retryDelay(base time.Duration, attempt int, retryAfter time.Duration) time.Duration {
+// RetryDelay is the wait before the given attempt: base doubled for each attempt after the first, at least retryAfter, and never more than maxRetryBackoff.
+func RetryDelay(base time.Duration, attempt int, retryAfter time.Duration) time.Duration {
 	if base <= 0 {
 		base = DefaultRetryBackoff
 	}
@@ -100,7 +108,8 @@ func retryDelay(base time.Duration, attempt int, retryAfter time.Duration) time.
 	return delay
 }
 
-func sleepWithContext(ctx context.Context, d time.Duration) error {
+// SleepWithContext waits for d and returns early with ctx's error when it ends.
+func SleepWithContext(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return ctx.Err()
 	}
@@ -114,31 +123,29 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func isRetryableRemoteError(err error) bool {
+// IsTransient reports whether sending a request again can help after err: not once its context ended, not for an error matching one of permanent, and for an HTTP status only when it is 429 or 5xx.
+func IsTransient(err error, permanent ...error) bool {
 	if err == nil {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if errors.Is(err, ErrHashMismatch) ||
-		errors.Is(err, ErrSizeMismatch) ||
-		errors.Is(err, ErrPackTooLarge) ||
-		errors.Is(err, ErrInvalidSignature) ||
-		errors.Is(err, ErrCorruptPack) ||
-		errors.Is(err, ErrIncompatibleBuild) {
-		return false
+	for _, p := range permanent {
+		if errors.Is(err, p) {
+			return false
+		}
 	}
-	var statusErr *remoteHTTPStatusError
+	var statusErr *HTTPStatusError
 	if errors.As(err, &statusErr) {
-		return statusErr.retryable()
+		return statusErr.Transient()
 	}
 	return true
 }
 
-// rateLimiter enforces a shared bytes-per-second token bucket cap across
+// RateLimiter enforces a shared bytes-per-second token bucket cap across
 // concurrent downloads.
-type rateLimiter struct {
+type RateLimiter struct {
 	mu     sync.Mutex
 	rate   int64
 	burst  int64
@@ -146,7 +153,8 @@ type rateLimiter struct {
 	last   time.Time
 }
 
-func newRateLimiter(bytesPerSecond int64) *rateLimiter {
+// NewRateLimiter returns a limiter for bytesPerSecond, or nil, which never waits, when that is not positive.
+func NewRateLimiter(bytesPerSecond int64) *RateLimiter {
 	if bytesPerSecond <= 0 {
 		return nil
 	}
@@ -157,15 +165,15 @@ func newRateLimiter(bytesPerSecond int64) *rateLimiter {
 	if burst > maxThrottleBurst {
 		burst = maxThrottleBurst
 	}
-	return &rateLimiter{
+	return &RateLimiter{
 		rate:  bytesPerSecond,
 		burst: burst,
 	}
 }
 
-// readChunkSize caps a single Read call so low byte-rate caps pace smoothly
+// ReadChunkSize caps a single Read call so low byte-rate caps pace smoothly
 // and notice context cancellation promptly.
-func (l *rateLimiter) readChunkSize(bufLen int) int {
+func (l *RateLimiter) ReadChunkSize(bufLen int) int {
 	if l == nil || bufLen <= 0 {
 		return bufLen
 	}
@@ -175,8 +183,8 @@ func (l *rateLimiter) readChunkSize(bufLen int) int {
 	return bufLen
 }
 
-// wait blocks until n bytes are permitted by the token bucket or ctx is done.
-func (l *rateLimiter) wait(ctx context.Context, n int) error {
+// Wait blocks until n bytes are permitted by the token bucket or ctx is done.
+func (l *RateLimiter) Wait(ctx context.Context, n int) error {
 	if l == nil || n <= 0 {
 		return ctx.Err()
 	}
@@ -199,5 +207,5 @@ func (l *rateLimiter) wait(ctx context.Context, n int) error {
 	waitSecs := -l.tokens / float64(l.rate)
 	waitDur := max(time.Duration(waitSecs*float64(time.Second)), time.Nanosecond)
 	l.mu.Unlock()
-	return sleepWithContext(ctx, waitDur)
+	return SleepWithContext(ctx, waitDur)
 }

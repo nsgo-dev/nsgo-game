@@ -6155,7 +6155,7 @@ include: [levels/forest/**, music/forest*.m4a]
 exclude: ['**/*.psd']
 ```
 
-<!-- format: assets/remote#manifest -->
+<!-- format: assets/remotefile#manifest -->
 ### 远程资源清单
 
 | 文件 | 版本 | 读写函数 | 字段 |
@@ -6178,7 +6178,7 @@ files:
     sha256: 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752
 ```
 
-<!-- format: assets/remote#cache -->
+<!-- format: assets/remotefile#cache -->
 ### 远程资源缓存索引
 
 | 文件 | 版本 | 读写函数 | 字段 |
