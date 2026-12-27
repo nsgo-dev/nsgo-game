@@ -1173,27 +1173,49 @@ func (p *Player) computeSkinMatrices(skinIndex, meshNode int) ([]math3d.Mat4, er
 		return nil, nil
 	}
 
+	world := p.world
+	ident := math3d.Mat4Identity()
 	var invMesh math3d.Mat4
 	hasInvMesh := false
-	if meshNode >= 0 && meshNode < len(p.world) {
-		if inv, ok := p.world[meshNode].Inverse(); ok {
-			invMesh = inv
-			hasInvMesh = true
+	if meshNode >= 0 && meshNode < len(world) {
+		mw := world[meshNode]
+		if mw != ident {
+			if inv, ok := mw.Inverse(); ok {
+				invMesh = inv
+				hasInvMesh = true
+			}
 		}
 	}
 
+	joints := skin.Joints
+	ibms := skin.InverseBindMatrices
 	out := make([]math3d.Mat4, jointCount)
-	for i, jointNode := range skin.Joints {
-		if jointNode < 0 || jointNode >= len(p.world) {
+	nWorld := uint(len(world))
+	invMeshAffine := hasInvMesh && isAffineMat4(invMesh)
+	for i, jointNode := range joints {
+		if uint(jointNode) >= nWorld {
 			return nil, fmt.Errorf("anim3d: skin %d joint %d references out-of-range node %d", skinIndex, i, jointNode)
 		}
-		ibm := math3d.Mat4Identity()
-		if i < len(skin.InverseBindMatrices) {
-			ibm = skin.InverseBindMatrices[i]
+		jw := world[jointNode]
+		var jm math3d.Mat4
+		if i < len(ibms) {
+			ibm := ibms[i]
+			if ibm == ident {
+				jm = jw
+			} else if isAffineMat4(jw) && isAffineMat4(ibm) {
+				jm = mulAffineMat4(jw, ibm)
+			} else {
+				jm = jw.Mul(ibm)
+			}
+		} else {
+			jm = jw
 		}
-		jm := p.world[jointNode].Mul(ibm)
 		if hasInvMesh {
-			jm = invMesh.Mul(jm)
+			if invMeshAffine && isAffineMat4(jm) {
+				jm = mulAffineMat4(invMesh, jm)
+			} else {
+				jm = invMesh.Mul(jm)
+			}
 		}
 		out[i] = jm
 	}
@@ -1485,21 +1507,34 @@ func (p *Player) sampleAnimationInto(
 	tSec := t.Seconds()
 	hasMatrices := p.hasMatrices
 	hasWeights := p.hasWeights
-	for ci := range anim.Channels {
-		ch := &anim.Channels[ci]
-		nodeIdx := ch.TargetNode
-		if nodeIdx < 0 || nodeIdx >= len(dstLocal) {
-			continue
+	if !hasMatrices && !hasWeights {
+		nLocal := uint(len(dstLocal))
+		for ci := range anim.Channels {
+			ch := &anim.Channels[ci]
+			nodeIdx := ch.TargetNode
+			if uint(nodeIdx) >= nLocal {
+				continue
+			}
+			applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], nil, nil)
 		}
-		var hm *bool
-		if hasMatrices {
-			hm = &dstHasMatrix[nodeIdx]
+	} else {
+		nLocal := uint(len(dstLocal))
+		for ci := range anim.Channels {
+			ch := &anim.Channels[ci]
+			nodeIdx := ch.TargetNode
+			if uint(nodeIdx) >= nLocal {
+				continue
+			}
+			var hm *bool
+			if hasMatrices {
+				hm = &dstHasMatrix[nodeIdx]
+			}
+			var w *[]float32
+			if hasWeights {
+				w = &dstWeights[nodeIdx]
+			}
+			applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], hm, w)
 		}
-		var w *[]float32
-		if hasWeights {
-			w = &dstWeights[nodeIdx]
-		}
-		applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], hm, w)
 	}
 	// Mirror Channels-animated node TRS/weights into any pointer slot targeting
 	// the same node property before evaluating anim.Pointers, so PointerPose()
@@ -1564,31 +1599,178 @@ func (p *Player) sampleAnimationInto(
 	}
 }
 
+func isAffineMat4(m math3d.Mat4) bool {
+	return m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1
+}
+
+// mulAffineMat4 multiplies two column-major 4x4 affine matrices whose bottom
+// row is (0, 0, 0, 1).
+func mulAffineMat4(a, b math3d.Mat4) math3d.Mat4 {
+	a0, a1, a2 := a[0], a[1], a[2]
+	a4, a5, a6 := a[4], a[5], a[6]
+	a8, a9, a10 := a[8], a[9], a[10]
+	a12, a13, a14 := a[12], a[13], a[14]
+
+	b0, b1, b2 := b[0], b[1], b[2]
+	b4, b5, b6 := b[4], b[5], b[6]
+	b8, b9, b10 := b[8], b[9], b[10]
+	b12, b13, b14 := b[12], b[13], b[14]
+
+	return math3d.Mat4{
+		a0*b0 + a4*b1 + a8*b2,
+		a1*b0 + a5*b1 + a9*b2,
+		a2*b0 + a6*b1 + a10*b2,
+		0,
+
+		a0*b4 + a4*b5 + a8*b6,
+		a1*b4 + a5*b5 + a9*b6,
+		a2*b4 + a6*b5 + a10*b6,
+		0,
+
+		a0*b8 + a4*b9 + a8*b10,
+		a1*b8 + a5*b9 + a9*b10,
+		a2*b8 + a6*b9 + a10*b10,
+		0,
+
+		a0*b12 + a4*b13 + a8*b14 + a12,
+		a1*b12 + a5*b13 + a9*b14 + a13,
+		a2*b12 + a6*b13 + a10*b14 + a14,
+		1,
+	}
+}
+
+// trsToMat4Fast converts a Transform whose Rot is typically already unit-length
+// into a column-major 4x4 TRS matrix without redundant sqrt or unit-scale muls.
+func trsToMat4Fast(t math3d.Transform) math3d.Mat4 {
+	q := t.Rot
+	x, y, z, w := q.X, q.Y, q.Z, q.W
+	lenSq := x*x + y*y + z*z + w*w
+	if lenSq == 0 {
+		return math3d.Mat4{
+			t.Scale.X, 0, 0, 0,
+			0, t.Scale.Y, 0, 0,
+			0, 0, t.Scale.Z, 0,
+			t.Pos.X, t.Pos.Y, t.Pos.Z, 1,
+		}
+	}
+	diff := lenSq - 1
+	if diff < -1e-5 || diff > 1e-5 {
+		inv := float32(1 / math.Sqrt(float64(lenSq)))
+		x *= inv
+		y *= inv
+		z *= inv
+		w *= inv
+	}
+	xx, yy, zz := x*x, y*y, z*z
+	xy, xz, yz := x*y, x*z, y*z
+	wx, wy, wz := w*x, w*y, w*z
+
+	r00, r10, r20 := 1-2*(yy+zz), 2*(xy+wz), 2*(xz-wy)
+	r01, r11, r21 := 2*(xy-wz), 1-2*(xx+zz), 2*(yz+wx)
+	r02, r12, r22 := 2*(xz+wy), 2*(yz-wx), 1-2*(xx+yy)
+
+	sx, sy, sz := t.Scale.X, t.Scale.Y, t.Scale.Z
+	if sx == 1 && sy == 1 && sz == 1 {
+		return math3d.Mat4{
+			r00, r10, r20, 0,
+			r01, r11, r21, 0,
+			r02, r12, r22, 0,
+			t.Pos.X, t.Pos.Y, t.Pos.Z, 1,
+		}
+	}
+	return math3d.Mat4{
+		r00 * sx, r10 * sx, r20 * sx, 0,
+		r01 * sy, r11 * sy, r21 * sy, 0,
+		r02 * sz, r12 * sz, r22 * sz, 0,
+		t.Pos.X, t.Pos.Y, t.Pos.Z, 1,
+	}
+}
+
+// fastSlerp computes shortest-path quaternion Slerp matching math3d.Quat.Slerp
+// while avoiding redundant sqrt normalizations on already-unit keyframes and
+// replacing math.Sin(theta) with math.Sqrt(1 - dot*dot).
+func fastSlerp(a, b math3d.Quat, t float32) math3d.Quat {
+	ax, ay, az, aw := a.X, a.Y, a.Z, a.W
+	al2 := ax*ax + ay*ay + az*az + aw*aw
+	if al2 == 0 {
+		ax, ay, az, aw = 0, 0, 0, 1
+	} else if d := al2 - 1; d < -1e-5 || d > 1e-5 {
+		inv := float32(1 / math.Sqrt(float64(al2)))
+		ax, ay, az, aw = ax*inv, ay*inv, az*inv, aw*inv
+	}
+
+	cx, cy, cz, cw := b.X, b.Y, b.Z, b.W
+	cl2 := cx*cx + cy*cy + cz*cz + cw*cw
+	if cl2 == 0 {
+		cx, cy, cz, cw = 0, 0, 0, 1
+	} else if d := cl2 - 1; d < -1e-5 || d > 1e-5 {
+		inv := float32(1 / math.Sqrt(float64(cl2)))
+		cx, cy, cz, cw = cx*inv, cy*inv, cz*inv, cw*inv
+	}
+
+	dot := ax*cx + ay*cy + az*cz + aw*cw
+	if dot < 0 {
+		cx, cy, cz, cw = -cx, -cy, -cz, -cw
+		dot = -dot
+	}
+	if dot > 0.9995 {
+		rx := ax + (cx-ax)*t
+		ry := ay + (cy-ay)*t
+		rz := az + (cz-az)*t
+		rw := aw + (cw-aw)*t
+		inv := float32(1 / math.Sqrt(float64(rx*rx+ry*ry+rz*rz+rw*rw)))
+		return math3d.Quat{X: rx * inv, Y: ry * inv, Z: rz * inv, W: rw * inv}
+	}
+	if dot > 1 {
+		dot = 1
+	}
+	dot64 := float64(dot)
+	theta := math.Acos(dot64)
+	invSinTheta := 1.0 / math.Sqrt(1.0-dot64*dot64)
+	t64 := float64(t)
+	s0 := float32(math.Sin((1.0-t64)*theta) * invSinTheta)
+	s1 := float32(math.Sin(t64*theta) * invSinTheta)
+	return math3d.Quat{
+		X: s0*ax + s1*cx,
+		Y: s0*ay + s1*cy,
+		Z: s0*az + s1*cz,
+		W: s0*aw + s1*cw,
+	}
+}
+
 func (p *Player) computeWorldMatrices() {
+	local := p.local
+	world := p.world
+	parents := p.parents
+	evalOrder := p.evalOrder
 	if !p.hasMatrices {
-		for _, idx := range p.evalOrder {
-			localMat := p.local[idx].ToMat4()
-			parent := p.parents[idx]
+		for _, idx := range evalOrder {
+			localMat := trsToMat4Fast(local[idx])
+			parent := parents[idx]
 			if parent < 0 {
-				p.world[idx] = localMat
+				world[idx] = localMat
 			} else {
-				p.world[idx] = p.world[parent].Mul(localMat)
+				world[idx] = mulAffineMat4(world[parent], localMat)
 			}
 		}
 		return
 	}
-	for _, idx := range p.evalOrder {
+	localHasMatrix := p.localHasMatrix
+	localMatrix := p.localMatrix
+	for _, idx := range evalOrder {
 		var localMat math3d.Mat4
-		if p.localHasMatrix[idx] {
-			localMat = p.localMatrix[idx]
+		if localHasMatrix[idx] {
+			localMat = localMatrix[idx]
 		} else {
-			localMat = p.local[idx].ToMat4()
+			localMat = trsToMat4Fast(local[idx])
 		}
-		parent := p.parents[idx]
+		parent := parents[idx]
 		if parent < 0 {
-			p.world[idx] = localMat
+			world[idx] = localMat
+		} else if isAffineMat4(world[parent]) && isAffineMat4(localMat) {
+			world[idx] = mulAffineMat4(world[parent], localMat)
 		} else {
-			p.world[idx] = p.world[parent].Mul(localMat)
+			world[idx] = world[parent].Mul(localMat)
 		}
 	}
 }
@@ -1791,9 +1973,7 @@ func applyChannelSample(
 		if stride >= 4 {
 			a := math3d.Quat{X: v0[0], Y: v0[1], Z: v0[2], W: v0[3]}
 			b := math3d.Quat{X: v1[0], Y: v1[1], Z: v1[2], W: v1[3]}
-			// Quat.Slerp normalizes both inputs and performs shortest-path
-			// hemisphere alignment when a.Dot(b) < 0.
-			dstLocal.Rot = a.Slerp(b, s)
+			dstLocal.Rot = fastSlerp(a, b, s)
 			if dstHasMatrix != nil {
 				*dstHasMatrix = false
 			}

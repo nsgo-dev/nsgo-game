@@ -763,8 +763,11 @@ func (p *Player) Update(dt time.Duration) {
 			consumed = step
 		}
 
-		prevActive := make([]*subPlayerEntry, len(p.activeSubs))
-		copy(prevActive, p.activeSubs)
+		var prevActive []*subPlayerEntry
+		if len(p.activeSubs) > 0 {
+			prevActive = make([]*subPlayerEntry, len(p.activeSubs))
+			copy(prevActive, p.activeSubs)
+		}
 		p.pendingSubs = nil
 
 		prevPos := p.tl.Time()
@@ -856,7 +859,9 @@ func (p *Player) Update(dt time.Duration) {
 			p.pendingSubs = nil
 		}
 
-		p.pruneSubs()
+		if len(p.activeSubs) > 0 {
+			p.pruneSubs()
+		}
 
 		rem -= consumed
 		if p.tl.Done() {

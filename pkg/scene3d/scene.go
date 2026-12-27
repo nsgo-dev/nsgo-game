@@ -137,9 +137,12 @@ func (s *Scene) queueBVH(n *Node) {
 }
 
 func (s *Scene) syncNodeBVH(n *Node) {
-	s.syncSkipCull(n)
+	if n.SkipFrustumCull != (n.skipCullSlot != 0) {
+		s.syncSkipCull(n)
+	}
 	bvh := s.ensureBVH()
 	bounds := n.WorldBounds()
+	n.hadCollider = n.Collider != nil
 	if bounds.Empty() {
 		if n.hasBVH {
 			bvh.Remove(n.bvhHandle)
@@ -241,21 +244,23 @@ func updateNodeTransforms(n *Node, parentUpdated bool) int {
 	need := parentUpdated || n.dirty || !n.initialized || n.Local != n.cachedLocal
 	if need {
 		if n.parent != nil {
-			n.worldTransform = n.parent.worldTransform.Mul(n.Local)
-			n.worldMat = n.parent.worldMat.Mul(n.Local.ToMat4())
+			n.worldMat = mulAffineMat4(n.parent.worldMat, localToMat4Fast(n.Local))
 		} else {
-			n.worldTransform = n.Local
-			n.worldMat = n.Local.ToMat4()
+			n.worldMat = localToMat4Fast(n.Local)
 		}
 		n.cachedLocal = n.Local
 		n.initialized = true
 		n.dirty = false
+		n.subtreeDirty = false
+		n.worldTransformDirty = true
 		n.boundsDirty = true
 		n.dirtyUpdates++
-		if n.scene != nil {
+		if n.scene != nil && !n.bvhQueued && (n.hasBVH || !n.LocalBounds.Empty() || n.Collider != nil) {
 			n.scene.queueBVH(n)
 		}
 		updated = 1
+	} else {
+		n.subtreeDirty = false
 	}
 	for _, c := range n.children {
 		updated += updateNodeTransforms(c, need)

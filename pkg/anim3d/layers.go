@@ -203,7 +203,9 @@ func ApplyAdditivePose(base Pose, additive Pose, strength float32, mask *BoneMas
 // multiplied per joint by mask (if non-nil). A joint that overlay does not have (past len(overlay.Joints)) keeps the base transform rather than blending toward identity.
 func BlendPosesMasked(base, overlay Pose, weight float32, mask *BoneMask) Pose {
 	n := max(len(base.Joints), len(overlay.Joints))
-	if n == 0 && len(base.Morphs) == 0 && len(overlay.Morphs) == 0 && len(base.Pointers) == 0 && len(overlay.Pointers) == 0 {
+	hasMorphs := len(base.Morphs) > 0 || len(overlay.Morphs) > 0
+	hasPointers := len(base.Pointers) > 0 || len(overlay.Pointers) > 0
+	if n == 0 && !hasMorphs && !hasPointers {
 		return Pose{}
 	}
 	baseW := math3d.Clamp(weight, 0, 1)
@@ -231,14 +233,29 @@ func BlendPosesMasked(base, overlay Pose, weight float32, mask *BoneMask) Pose {
 			case w >= 1:
 				out[i] = oj
 			default:
-				out[i] = bj.Lerp(oj, w)
+				out[i] = math3d.Transform{
+					Pos:   bj.Pos.Lerp(oj.Pos, w),
+					Rot:   fastSlerp(bj.Rot, oj.Rot, w),
+					Scale: bj.Scale.Lerp(oj.Scale, w),
+				}
 			}
 		}
 	}
+	if !hasMorphs && !hasPointers {
+		return Pose{Joints: out}
+	}
+	var morphs map[int]MorphPose
+	if hasMorphs {
+		morphs = layerMorphs(base, overlay, baseW, mask, false)
+	}
+	var pointers map[string]PointerPose
+	if hasPointers {
+		pointers = layerPointers(base, overlay, baseW, mask, false)
+	}
 	return Pose{
 		Joints:   out,
-		Morphs:   layerMorphs(base, overlay, baseW, mask, false),
-		Pointers: layerPointers(base, overlay, baseW, mask, false),
+		Morphs:   morphs,
+		Pointers: pointers,
 	}
 }
 
@@ -431,11 +448,13 @@ func (ls *LayerStack) Evaluate() Pose {
 			if layer.ReferencePose != nil {
 				addPose = MakeAdditivePose(layerPose, *layer.ReferencePose)
 			}
-			if clip != nil {
+			if clip != nil && len(addPose.Joints) > 0 {
 				// A joint without a track samples as identity, which against a reference pose is the negated reference; it must add nothing (#546).
+				var stackMask [128]bool
+				tracked := clip.trackedJoints(len(addPose.Joints), stackMask[:])
 				id := math3d.TransformIdentity()
 				for j := range addPose.Joints {
-					if !clip.hasTrack(j) {
+					if !tracked[j] {
 						addPose.Joints[j] = id
 					}
 				}
@@ -445,10 +464,15 @@ func (ls *LayerStack) Evaluate() Pose {
 			below := pose
 			pose = BlendPosesMasked(pose, layerPose, w, layer.Mask)
 			if clip != nil {
-				// A joint without a track would otherwise snap to identity (#546).
-				for j := range min(len(pose.Joints), len(below.Joints)) {
-					if !clip.hasTrack(j) {
-						pose.Joints[j] = below.Joints[j]
+				limit := min(len(pose.Joints), len(below.Joints))
+				if limit > 0 {
+					// A joint without a track would otherwise snap to identity (#546).
+					var stackMask [128]bool
+					tracked := clip.trackedJoints(limit, stackMask[:])
+					for j := range limit {
+						if !tracked[j] {
+							pose.Joints[j] = below.Joints[j]
+						}
 					}
 				}
 			}
@@ -492,6 +516,25 @@ func sampleLayerClip(clip *Clip, tSec float32, mode LoopMode) Pose {
 		}
 	}
 	return clip.sampleClamped(time.Duration(t * float64(time.Second)))
+}
+
+// trackedJoints returns a bool slice of length n where entry j is true iff c
+// animates joint j with at least one channel, using stackBuf when n <= len(stackBuf).
+func (c *Clip) trackedJoints(n int, stackBuf []bool) []bool {
+	var tracked []bool
+	if n <= len(stackBuf) {
+		tracked = stackBuf[:n]
+		clear(tracked)
+	} else {
+		tracked = make([]bool, n)
+	}
+	for i := range c.Tracks {
+		tr := &c.Tracks[i]
+		if tr.JointIndex >= 0 && tr.JointIndex < n && (len(tr.Translations) > 0 || len(tr.Rotations) > 0 || len(tr.Scales) > 0) {
+			tracked[tr.JointIndex] = true
+		}
+	}
+	return tracked
 }
 
 // hasTrack reports whether the clip animates joint j with at least one channel.

@@ -1735,6 +1735,9 @@ func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opt
 	)
 	if mipLevels > 1 {
 		cov, coverage = newAlphaCoverage(cur, w, h, bpp, opts.AlphaCoverageCutoff)
+		if coverage {
+			defer cov.release()
+		}
 	}
 	for lvl := range mipLevels {
 		if err := ctx.Err(); err != nil {

@@ -71,18 +71,21 @@ type Node struct {
 	id           uint64
 	skipCullSlot int
 
-	initialized       bool
-	dirty             bool
-	boundsDirty       bool
-	hasBVH            bool
-	bvhQueued         bool
-	bvhHandle         BVHHandle
-	dirtyUpdates      uint64
-	cachedLocal       math3d.Transform
-	cachedLocalBounds math3d.AABB
-	worldTransform    math3d.Transform
-	worldMat          math3d.Mat4
-	worldBounds       math3d.AABB
+	initialized         bool
+	dirty               bool
+	subtreeDirty        bool
+	worldTransformDirty bool
+	boundsDirty         bool
+	hadCollider         bool
+	hasBVH              bool
+	bvhQueued           bool
+	bvhHandle           BVHHandle
+	dirtyUpdates        uint64
+	cachedLocal         math3d.Transform
+	cachedLocalBounds   math3d.AABB
+	worldTransform      math3d.Transform
+	worldMat            math3d.Mat4
+	worldBounds         math3d.AABB
 	// visGen and visOK memoize Scene.activeVisible for one scene query (Scene.visGen), so hits under a deep chain do not each walk every ancestor (#546).
 	visGen uint64
 	visOK  bool
@@ -92,14 +95,15 @@ type Node struct {
 // LayerDefault, and an empty local bounding box.
 func NewNode(name string) *Node {
 	return &Node{
-		Name:        name,
-		Local:       math3d.TransformIdentity(),
-		Visible:     true,
-		Enabled:     true,
-		Layer:       LayerDefault,
-		LocalBounds: math3d.AABBEmpty(),
-		dirty:       true,
-		boundsDirty: true,
+		Name:                name,
+		Local:               math3d.TransformIdentity(),
+		Visible:             true,
+		Enabled:             true,
+		Layer:               LayerDefault,
+		LocalBounds:         math3d.AABBEmpty(),
+		dirty:               true,
+		worldTransformDirty: true,
+		boundsDirty:         true,
 	}
 }
 
@@ -381,21 +385,22 @@ func (n *Node) Clone(recursive bool) *Node {
 		return nil
 	}
 	clone := &Node{
-		Name:            n.Name,
-		Local:           n.Local,
-		Visible:         n.Visible,
-		Enabled:         n.Enabled,
-		Layer:           n.Layer,
-		LocalBounds:     n.LocalBounds,
-		Tags:            slices.Clone(n.Tags),
-		UserData:        n.UserData,
-		Attachments:     maps.Clone(n.Attachments),
-		Collider:        n.Collider,
-		SkipFrustumCull: n.SkipFrustumCull,
-		OnBeforeRender:  n.OnBeforeRender,
-		RenderOrder:     n.RenderOrder,
-		dirty:           true,
-		boundsDirty:     true,
+		Name:                n.Name,
+		Local:               n.Local,
+		Visible:             n.Visible,
+		Enabled:             n.Enabled,
+		Layer:               n.Layer,
+		LocalBounds:         n.LocalBounds,
+		Tags:                slices.Clone(n.Tags),
+		UserData:            n.UserData,
+		Attachments:         maps.Clone(n.Attachments),
+		Collider:            n.Collider,
+		SkipFrustumCull:     n.SkipFrustumCull,
+		OnBeforeRender:      n.OnBeforeRender,
+		RenderOrder:         n.RenderOrder,
+		dirty:               true,
+		worldTransformDirty: true,
+		boundsDirty:         true,
 	}
 	if !recursive || len(n.children) == 0 {
 		return clone
@@ -659,12 +664,28 @@ func (n *Node) SetLocal(t math3d.Transform) {
 	unchanged := n.Local == t && (!n.initialized || n.dirty || n.Local == n.cachedLocal)
 	n.Local = t
 	if !unchanged {
+		if n.dirty && n.boundsDirty && n.subtreeDirty {
+			n.worldTransformDirty = true
+			if s := n.scene; s != nil {
+				if n.SkipFrustumCull != (n.skipCullSlot != 0) {
+					s.syncSkipCull(n)
+				}
+				if !n.bvhQueued && (n.hasBVH || !n.LocalBounds.Empty() || n.Collider != nil) {
+					s.queueBVH(n)
+				}
+			}
+			return
+		}
 		n.MarkDirty()
 		return
 	}
-	if n.scene != nil {
-		n.scene.syncSkipCull(n)
-		n.scene.queueBVH(n)
+	if s := n.scene; s != nil {
+		if n.SkipFrustumCull != (n.skipCullSlot != 0) {
+			s.syncSkipCull(n)
+		}
+		if !n.bvhQueued && (n.boundsDirty || n.LocalBounds != n.cachedLocalBounds || n.Collider != nil || n.hadCollider || (n.hasBVH != !n.LocalBounds.Empty())) {
+			s.queueBVH(n)
+		}
 	}
 }
 
@@ -723,17 +744,23 @@ func (n *Node) MarkDirty() {
 		return
 	}
 	n.dirty = true
+	n.worldTransformDirty = true
 	n.boundsDirty = true
-	if n.scene != nil {
-		n.scene.syncSkipCull(n)
-		n.scene.queueBVH(n)
+	if s := n.scene; s != nil {
+		if n.SkipFrustumCull != (n.skipCullSlot != 0) {
+			s.syncSkipCull(n)
+		}
+		if !n.bvhQueued && (n.hasBVH || !n.LocalBounds.Empty() || n.Collider != nil) {
+			s.queueBVH(n)
+		}
 	}
 	for _, c := range n.children {
 		needQueue := c.scene != nil && !c.bvhQueued && (c.hasBVH || !c.LocalBounds.Empty() || c.Collider != nil)
-		if !c.dirty || !c.boundsDirty || needQueue {
+		if !c.dirty || !c.boundsDirty || !c.subtreeDirty || needQueue {
 			c.MarkDirty()
 		}
 	}
+	n.subtreeDirty = true
 }
 
 // IsDirty reports whether n's cached world transform needs recomputation.
@@ -767,24 +794,104 @@ func (n *Node) syncDirtyAncestors() {
 	}
 }
 
+// localToMat4Fast computes t.ToMat4() with an identity-rotation fast path.
+func localToMat4Fast(t math3d.Transform) math3d.Mat4 {
+	q := t.Rot
+	if q.X == 0 && q.Y == 0 && q.Z == 0 && (q.W == 1 || q.W == -1 || q.W == 0) {
+		return math3d.Mat4{
+			t.Scale.X, 0, 0, 0,
+			0, t.Scale.Y, 0, 0,
+			0, 0, t.Scale.Z, 0,
+			t.Pos.X, t.Pos.Y, t.Pos.Z, 1,
+		}
+	}
+	return t.ToMat4()
+}
+
+// mulAffineMat4 multiplies two column-major 4x4 affine matrices whose bottom
+// row is (0, 0, 0, 1), performing 36 multiplies instead of 64.
+func mulAffineMat4(a, b math3d.Mat4) math3d.Mat4 {
+	a0, a1, a2 := a[0], a[1], a[2]
+	a4, a5, a6 := a[4], a[5], a[6]
+	a8, a9, a10 := a[8], a[9], a[10]
+	a12, a13, a14 := a[12], a[13], a[14]
+
+	b0, b1, b2 := b[0], b[1], b[2]
+	b4, b5, b6 := b[4], b[5], b[6]
+	b8, b9, b10 := b[8], b[9], b[10]
+	b12, b13, b14 := b[12], b[13], b[14]
+
+	return math3d.Mat4{
+		a0*b0 + a4*b1 + a8*b2,
+		a1*b0 + a5*b1 + a9*b2,
+		a2*b0 + a6*b1 + a10*b2,
+		0,
+
+		a0*b4 + a4*b5 + a8*b6,
+		a1*b4 + a5*b5 + a9*b6,
+		a2*b4 + a6*b5 + a10*b6,
+		0,
+
+		a0*b8 + a4*b9 + a8*b10,
+		a1*b8 + a5*b9 + a9*b10,
+		a2*b8 + a6*b9 + a10*b10,
+		0,
+
+		a0*b12 + a4*b13 + a8*b14 + a12,
+		a1*b12 + a5*b13 + a9*b14 + a13,
+		a2*b12 + a6*b13 + a10*b14 + a14,
+		1,
+	}
+}
+
 func (n *Node) ensureWorld() {
+	if n.parent == nil {
+		if !n.dirty && n.initialized && n.Local == n.cachedLocal {
+			return
+		}
+		if !n.dirty && n.initialized {
+			n.MarkDirty()
+		}
+		n.ensureWorldChecked()
+		return
+	}
 	n.syncDirtyAncestors()
 	if !n.dirty && n.initialized {
 		return
 	}
+	n.ensureWorldChecked()
+}
+
+func (n *Node) ensureWorldChecked() {
+	if !n.dirty && n.initialized {
+		return
+	}
 	if n.parent != nil {
-		n.parent.ensureWorld()
-		n.worldTransform = n.parent.worldTransform.Mul(n.Local)
-		n.worldMat = n.parent.worldMat.Mul(n.Local.ToMat4())
+		n.parent.ensureWorldChecked()
+		n.worldMat = mulAffineMat4(n.parent.worldMat, localToMat4Fast(n.Local))
 	} else {
-		n.worldTransform = n.Local
-		n.worldMat = n.Local.ToMat4()
+		n.worldMat = localToMat4Fast(n.Local)
 	}
 	n.cachedLocal = n.Local
 	n.initialized = true
 	n.dirty = false
+	n.subtreeDirty = false
+	n.worldTransformDirty = true
 	n.boundsDirty = true
 	n.dirtyUpdates++
+}
+
+func (n *Node) ensureWorldTransform() {
+	if !n.worldTransformDirty {
+		return
+	}
+	if n.parent != nil {
+		n.parent.ensureWorldTransform()
+		n.worldTransform = n.parent.worldTransform.Mul(n.Local)
+	} else {
+		n.worldTransform = n.Local
+	}
+	n.worldTransformDirty = false
 }
 
 // WorldTransform returns n's composed world-space TRS transform, recomputing
@@ -794,6 +901,7 @@ func (n *Node) WorldTransform() math3d.Transform {
 		return math3d.TransformIdentity()
 	}
 	n.ensureWorld()
+	n.ensureWorldTransform()
 	return n.worldTransform
 }
 
@@ -844,6 +952,7 @@ func (n *Node) WorldBounds() math3d.AABB {
 	}
 	n.worldBounds = bounds.Transform(n.worldMat)
 	n.cachedLocalBounds = bounds
+	n.hadCollider = n.Collider != nil
 	n.boundsDirty = false
 	return n.worldBounds
 }

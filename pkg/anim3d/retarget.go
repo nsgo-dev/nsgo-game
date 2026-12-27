@@ -209,7 +209,8 @@ func RetargetWithReport(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap,
 		if opts.Sampler != nil {
 			opts.Sampler.SampleLocal(t, srcLocal)
 		} else {
-			for _, tr := range src.Tracks {
+			for i := range src.Tracks {
+				tr := &src.Tracks[i]
 				srcLocal[tr.JointIndex] = src.sampleTrack(tr, t)
 			}
 		}

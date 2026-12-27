@@ -4,7 +4,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -57,31 +56,60 @@ func (p Pose) Clone() Pose {
 func BlendPoses(a, b Pose, t float32) Pose {
 	alpha := math3d.Clamp(t, 0, 1)
 	n := max(len(a.Joints), len(b.Joints))
-	if n == 0 && len(a.Morphs) == 0 && len(b.Morphs) == 0 && len(a.Pointers) == 0 && len(b.Pointers) == 0 {
+	hasMorphs := len(a.Morphs) > 0 || len(b.Morphs) > 0
+	hasPointers := len(a.Pointers) > 0 || len(b.Pointers) > 0
+	if n == 0 && !hasMorphs && !hasPointers {
 		return Pose{}
 	}
 	var out []math3d.Transform
 	if n > 0 {
 		id := math3d.TransformIdentity()
 		out = make([]math3d.Transform, n)
-		for i := range n {
+		aJoints := a.Joints
+		bJoints := b.Joints
+		common := min(len(aJoints), len(bJoints))
+		for i := range common {
+			ja := aJoints[i]
+			jb := bJoints[i]
+			out[i] = math3d.Transform{
+				Pos:   ja.Pos.Lerp(jb.Pos, alpha),
+				Rot:   fastSlerp(ja.Rot, jb.Rot, alpha),
+				Scale: ja.Scale.Lerp(jb.Scale, alpha),
+			}
+		}
+		for i := common; i < n; i++ {
 			ja := id
-			if i < len(a.Joints) {
-				ja = a.Joints[i]
+			if i < len(aJoints) {
+				ja = aJoints[i]
 			}
 			jb := id
-			if i < len(b.Joints) {
-				jb = b.Joints[i]
+			if i < len(bJoints) {
+				jb = bJoints[i]
 			}
-			out[i] = ja.Lerp(jb, alpha)
+			out[i] = math3d.Transform{
+				Pos:   ja.Pos.Lerp(jb.Pos, alpha),
+				Rot:   fastSlerp(ja.Rot, jb.Rot, alpha),
+				Scale: ja.Scale.Lerp(jb.Scale, alpha),
+			}
 		}
+	}
+	if !hasMorphs && !hasPointers {
+		return Pose{Joints: out}
 	}
 	poses := []Pose{a, b}
 	weights := []float32{1 - alpha, alpha}
+	var morphs map[int]MorphPose
+	if hasMorphs {
+		morphs = blendMorphs(poses, weights, 1)
+	}
+	var pointers map[string]PointerPose
+	if hasPointers {
+		pointers = blendPointers(poses, weights, 1)
+	}
 	return Pose{
 		Joints:   out,
-		Morphs:   blendMorphs(poses, weights, 1),
-		Pointers: blendPointers(poses, weights, 1),
+		Morphs:   morphs,
+		Pointers: pointers,
 	}
 }
 
@@ -198,7 +226,8 @@ func (c *Clip) sampleClamped(t time.Duration) Pose {
 		t = c.Duration
 	}
 	if n > 0 {
-		for _, tr := range c.Tracks {
+		for i := range c.Tracks {
+			tr := &c.Tracks[i]
 			if tr.JointIndex < 0 || tr.JointIndex >= n {
 				continue
 			}
@@ -232,7 +261,8 @@ func (c *Clip) sampleJointClamped(jointIndex int, t time.Duration) math3d.Transf
 	if c.Duration > 0 && t > c.Duration {
 		t = c.Duration
 	}
-	for _, tr := range c.Tracks {
+	for i := range c.Tracks {
+		tr := &c.Tracks[i]
 		if tr.JointIndex == jointIndex {
 			return c.sampleTrack(tr, t)
 		}
@@ -240,7 +270,7 @@ func (c *Clip) sampleJointClamped(jointIndex int, t time.Duration) math3d.Transf
 	return math3d.TransformIdentity()
 }
 
-func (c *Clip) sampleTrack(tr JointTrack, t time.Duration) math3d.Transform {
+func (c *Clip) sampleTrack(tr *JointTrack, t time.Duration) math3d.Transform {
 	out := math3d.TransformIdentity()
 	if len(tr.Translations) > 0 {
 		out.Pos = sampleVec3Track(tr.Translations, t)
@@ -251,10 +281,12 @@ func (c *Clip) sampleTrack(tr JointTrack, t time.Duration) math3d.Transform {
 	if len(tr.Scales) > 0 {
 		out.Scale = sampleVec3Track(tr.Scales, t)
 	}
-	curves := c.curves[tr.JointIndex]
-	for i := range curves {
-		cursor := 0
-		applyChannelSample(&curves[i], t.Seconds(), &cursor, &out, nil, nil)
+	if c.curves != nil {
+		curves := c.curves[tr.JointIndex]
+		for i := range curves {
+			cursor := 0
+			applyChannelSample(&curves[i], t.Seconds(), &cursor, &out, nil, nil)
+		}
 	}
 	return out
 }
@@ -267,7 +299,16 @@ func sampleVec3Track(kfs []Vec3Keyframe, t time.Duration) math3d.Vec3 {
 	if t >= kfs[n-1].Time {
 		return kfs[n-1].Value
 	}
-	idx := sort.Search(n, func(i int) bool { return kfs[i].Time >= t })
+	lo, hi := 0, n
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if kfs[mid].Time < t {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	idx := lo
 	if kfs[idx].Time == t {
 		return kfs[idx].Value
 	}
@@ -289,7 +330,16 @@ func sampleQuatTrack(kfs []QuatKeyframe, t time.Duration) math3d.Quat {
 	if t >= kfs[n-1].Time {
 		return kfs[n-1].Value.Norm()
 	}
-	idx := sort.Search(n, func(i int) bool { return kfs[i].Time >= t })
+	lo, hi := 0, n
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if kfs[mid].Time < t {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	idx := lo
 	if kfs[idx].Time == t {
 		return kfs[idx].Value.Norm()
 	}
@@ -300,7 +350,7 @@ func sampleQuatTrack(kfs []QuatKeyframe, t time.Duration) math3d.Quat {
 		return next.Value.Norm()
 	}
 	alpha := float32(t-prev.Time) / float32(span)
-	return prev.Value.Slerp(next.Value, alpha)
+	return fastSlerp(prev.Value, next.Value, alpha)
 }
 
 func modDuration(d, period time.Duration) time.Duration {

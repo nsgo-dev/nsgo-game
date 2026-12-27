@@ -7,7 +7,6 @@ import (
 	"image"
 	"image/color"
 	"math"
-	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -657,10 +656,14 @@ func (m SkinnedMesh) FullVertexDataSize() int {
 
 // AppendFullVertexData appends m's vertices in the little-endian interleaved layout of [FullSkinnedVertexLayout] (104 bytes/vertex): positions, normals, UVs, uint32x4 joints, normalized weights, tangents (defaulting to (1,0,0,1)), linear RGBA vertex colors (from LinearColors, or sRGB-decoded Colors, or opaque white), and UV2s (defaulting to zeros).
 func (m SkinnedMesh) AppendFullVertexData(dst []byte) []byte {
+	n := len(m.Positions)
+	if n == 0 {
+		return dst
+	}
 	start := len(dst)
 	dst = grow(dst, m.FullVertexDataSize())
 	out := dst[start:]
-	n := len(m.Positions)
+	pos := m.Positions
 	hasNormals := len(m.Normals) == n
 	hasUVs := len(m.UVs) == n
 	hasJoints := len(m.Joints) == n
@@ -669,26 +672,100 @@ func (m SkinnedMesh) AppendFullVertexData(dst []byte) []byte {
 	hasLinearColors := len(m.LinearColors) == n
 	hasColors := !hasLinearColors && len(m.Colors) == n
 	hasUV2s := len(m.UV2s) == n
-	for i, p := range m.Positions {
-		v := out[i*FullSkinnedVertexStride : (i+1)*FullSkinnedVertexStride]
-		putVec3(v[FullSkinnedPositionOffset:], p)
+
+	if hasColors {
+		ensureSRGBLUTs()
+	}
+
+	// BCE-free fast path when core attributes (normals, UVs, joints, weights, tangents) are all present.
+	if hasNormals && hasUVs && hasJoints && hasWeights && hasTangents && !hasColors {
+		nrms := m.Normals[:n]
+		uvs := m.UVs[:n]
+		joints := m.Joints[:n]
+		weights := m.Weights[:n]
+		tans := m.Tangents[:n]
+		_ = out[n*FullSkinnedVertexStride-1]
+		oneBits := math.Float32bits(1)
+		for i, p := range pos {
+			v := out[:FullSkinnedVertexStride:FullSkinnedVertexStride]
+			_ = v[103]
+			nr := nrms[i]
+			uv := uvs[i]
+			j := joints[i]
+			w := NormalizeSkinWeights(weights[i])
+			tan := tans[i]
+			binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+			binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+			binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
+			binary.LittleEndian.PutUint32(v[12:16], math.Float32bits(nr.X))
+			binary.LittleEndian.PutUint32(v[16:20], math.Float32bits(nr.Y))
+			binary.LittleEndian.PutUint32(v[20:24], math.Float32bits(nr.Z))
+			binary.LittleEndian.PutUint32(v[24:28], math.Float32bits(uv.X))
+			binary.LittleEndian.PutUint32(v[28:32], math.Float32bits(uv.Y))
+			binary.LittleEndian.PutUint32(v[32:36], uint32(j[0]))
+			binary.LittleEndian.PutUint32(v[36:40], uint32(j[1]))
+			binary.LittleEndian.PutUint32(v[40:44], uint32(j[2]))
+			binary.LittleEndian.PutUint32(v[44:48], uint32(j[3]))
+			binary.LittleEndian.PutUint32(v[48:52], math.Float32bits(w.X))
+			binary.LittleEndian.PutUint32(v[52:56], math.Float32bits(w.Y))
+			binary.LittleEndian.PutUint32(v[56:60], math.Float32bits(w.Z))
+			binary.LittleEndian.PutUint32(v[60:64], math.Float32bits(w.W))
+			binary.LittleEndian.PutUint32(v[64:68], math.Float32bits(tan.X))
+			binary.LittleEndian.PutUint32(v[68:72], math.Float32bits(tan.Y))
+			binary.LittleEndian.PutUint32(v[72:76], math.Float32bits(tan.Z))
+			binary.LittleEndian.PutUint32(v[76:80], math.Float32bits(tan.W))
+			if hasLinearColors {
+				col := m.LinearColors[i]
+				binary.LittleEndian.PutUint32(v[80:84], math.Float32bits(col.X))
+				binary.LittleEndian.PutUint32(v[84:88], math.Float32bits(col.Y))
+				binary.LittleEndian.PutUint32(v[88:92], math.Float32bits(col.Z))
+				binary.LittleEndian.PutUint32(v[92:96], math.Float32bits(col.W))
+			} else {
+				binary.LittleEndian.PutUint32(v[80:84], oneBits)
+				binary.LittleEndian.PutUint32(v[84:88], oneBits)
+				binary.LittleEndian.PutUint32(v[88:92], oneBits)
+				binary.LittleEndian.PutUint32(v[92:96], oneBits)
+			}
+			if hasUV2s {
+				uv2 := m.UV2s[i]
+				binary.LittleEndian.PutUint32(v[96:100], math.Float32bits(uv2.X))
+				binary.LittleEndian.PutUint32(v[100:104], math.Float32bits(uv2.Y))
+			} else {
+				binary.LittleEndian.PutUint64(v[96:104], 0)
+			}
+			out = out[FullSkinnedVertexStride:]
+		}
+		return dst
+	}
+
+	_ = out[n*FullSkinnedVertexStride-1]
+	for i, p := range pos {
+		v := out[:FullSkinnedVertexStride:FullSkinnedVertexStride]
+		_ = v[103]
+		binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+		binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+		binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
 		if hasNormals {
-			putVec3(v[FullSkinnedNormalOffset:], m.Normals[i])
+			nr := m.Normals[i]
+			binary.LittleEndian.PutUint32(v[12:16], math.Float32bits(nr.X))
+			binary.LittleEndian.PutUint32(v[16:20], math.Float32bits(nr.Y))
+			binary.LittleEndian.PutUint32(v[20:24], math.Float32bits(nr.Z))
 		} else {
 			clear(v[FullSkinnedNormalOffset:FullSkinnedUVOffset])
 		}
 		if hasUVs {
-			binary.LittleEndian.PutUint32(v[FullSkinnedUVOffset:], math.Float32bits(m.UVs[i].X))
-			binary.LittleEndian.PutUint32(v[FullSkinnedUVOffset+4:], math.Float32bits(m.UVs[i].Y))
+			uv := m.UVs[i]
+			binary.LittleEndian.PutUint32(v[24:28], math.Float32bits(uv.X))
+			binary.LittleEndian.PutUint32(v[28:32], math.Float32bits(uv.Y))
 		} else {
 			clear(v[FullSkinnedUVOffset:FullSkinnedJointsOffset])
 		}
 		if hasJoints {
 			j := m.Joints[i]
-			binary.LittleEndian.PutUint32(v[FullSkinnedJointsOffset+0:], uint32(j[0]))
-			binary.LittleEndian.PutUint32(v[FullSkinnedJointsOffset+4:], uint32(j[1]))
-			binary.LittleEndian.PutUint32(v[FullSkinnedJointsOffset+8:], uint32(j[2]))
-			binary.LittleEndian.PutUint32(v[FullSkinnedJointsOffset+12:], uint32(j[3]))
+			binary.LittleEndian.PutUint32(v[32:36], uint32(j[0]))
+			binary.LittleEndian.PutUint32(v[36:40], uint32(j[1]))
+			binary.LittleEndian.PutUint32(v[40:44], uint32(j[2]))
+			binary.LittleEndian.PutUint32(v[44:48], uint32(j[3]))
 		} else {
 			clear(v[FullSkinnedJointsOffset:FullSkinnedWeightsOffset])
 		}
@@ -696,19 +773,19 @@ func (m SkinnedMesh) AppendFullVertexData(dst []byte) []byte {
 		if hasWeights {
 			w = NormalizeSkinWeights(m.Weights[i])
 		}
-		binary.LittleEndian.PutUint32(v[FullSkinnedWeightsOffset+0:], math.Float32bits(w.X))
-		binary.LittleEndian.PutUint32(v[FullSkinnedWeightsOffset+4:], math.Float32bits(w.Y))
-		binary.LittleEndian.PutUint32(v[FullSkinnedWeightsOffset+8:], math.Float32bits(w.Z))
-		binary.LittleEndian.PutUint32(v[FullSkinnedWeightsOffset+12:], math.Float32bits(w.W))
+		binary.LittleEndian.PutUint32(v[48:52], math.Float32bits(w.X))
+		binary.LittleEndian.PutUint32(v[52:56], math.Float32bits(w.Y))
+		binary.LittleEndian.PutUint32(v[56:60], math.Float32bits(w.Z))
+		binary.LittleEndian.PutUint32(v[60:64], math.Float32bits(w.W))
 
 		tan := math3d.Vec4{X: 1, W: 1}
 		if hasTangents {
 			tan = m.Tangents[i]
 		}
-		binary.LittleEndian.PutUint32(v[FullSkinnedTangentOffset+0:], math.Float32bits(tan.X))
-		binary.LittleEndian.PutUint32(v[FullSkinnedTangentOffset+4:], math.Float32bits(tan.Y))
-		binary.LittleEndian.PutUint32(v[FullSkinnedTangentOffset+8:], math.Float32bits(tan.Z))
-		binary.LittleEndian.PutUint32(v[FullSkinnedTangentOffset+12:], math.Float32bits(tan.W))
+		binary.LittleEndian.PutUint32(v[64:68], math.Float32bits(tan.X))
+		binary.LittleEndian.PutUint32(v[68:72], math.Float32bits(tan.Y))
+		binary.LittleEndian.PutUint32(v[72:76], math.Float32bits(tan.Z))
+		binary.LittleEndian.PutUint32(v[76:80], math.Float32bits(tan.W))
 
 		col := math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
 		if hasLinearColors {
@@ -716,23 +793,25 @@ func (m SkinnedMesh) AppendFullVertexData(dst []byte) []byte {
 		} else if hasColors {
 			c := uint32(m.Colors[i])
 			col = math3d.Vec4{
-				X: SRGBToLinearChannel(float32(byte(c>>24)) / 255.0),
-				Y: SRGBToLinearChannel(float32(byte(c>>16)) / 255.0),
-				Z: SRGBToLinearChannel(float32(byte(c>>8)) / 255.0),
+				X: srgbByteToLinearF32LUT[byte(c>>24)],
+				Y: srgbByteToLinearF32LUT[byte(c>>16)],
+				Z: srgbByteToLinearF32LUT[byte(c>>8)],
 				W: float32(byte(c)) / 255.0,
 			}
 		}
-		binary.LittleEndian.PutUint32(v[FullSkinnedColorOffset+0:], math.Float32bits(col.X))
-		binary.LittleEndian.PutUint32(v[FullSkinnedColorOffset+4:], math.Float32bits(col.Y))
-		binary.LittleEndian.PutUint32(v[FullSkinnedColorOffset+8:], math.Float32bits(col.Z))
-		binary.LittleEndian.PutUint32(v[FullSkinnedColorOffset+12:], math.Float32bits(col.W))
+		binary.LittleEndian.PutUint32(v[80:84], math.Float32bits(col.X))
+		binary.LittleEndian.PutUint32(v[84:88], math.Float32bits(col.Y))
+		binary.LittleEndian.PutUint32(v[88:92], math.Float32bits(col.Z))
+		binary.LittleEndian.PutUint32(v[92:96], math.Float32bits(col.W))
 
 		if hasUV2s {
-			binary.LittleEndian.PutUint32(v[FullSkinnedUV2Offset+0:], math.Float32bits(m.UV2s[i].X))
-			binary.LittleEndian.PutUint32(v[FullSkinnedUV2Offset+4:], math.Float32bits(m.UV2s[i].Y))
+			uv2 := m.UV2s[i]
+			binary.LittleEndian.PutUint32(v[96:100], math.Float32bits(uv2.X))
+			binary.LittleEndian.PutUint32(v[100:104], math.Float32bits(uv2.Y))
 		} else {
-			clear(v[FullSkinnedUV2Offset : FullSkinnedUV2Offset+8])
+			binary.LittleEndian.PutUint64(v[96:104], 0)
 		}
+		out = out[FullSkinnedVertexStride:]
 	}
 	return dst
 }
@@ -795,11 +874,19 @@ func UploadFullSkinnedMesh(cx *core.Scope, dev *gpu.Device, m SkinnedMesh, opts 
 		}
 	}()
 	var err error
+	bp := meshStagingPool.Get().(*[]byte)
+	staging := m.AppendFullVertexData((*bp)[:0])
+	defer func() {
+		if cap(staging) <= maxPooledStagingBytes {
+			*bp = staging[:0]
+			meshStagingPool.Put(bp)
+		}
+	}()
 	skinRunInScope(g.baseScope, func() {
 		g.vertices, err = dev.CreateBuffer(g.baseScope, gpu.BufferDesc{
 			Label:    label + " vertices",
 			Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
-			Data:     m.AppendFullVertexData(nil),
+			Data:     staging,
 			Retained: opts.Retained,
 		})
 	})
@@ -813,11 +900,12 @@ func UploadFullSkinnedMesh(cx *core.Scope, dev *gpu.Device, m SkinnedMesh, opts 
 		Owner: "skin_scalable",
 	})
 	if m.Indexed() {
+		staging = m.AppendIndexData(staging[:0])
 		skinRunInScope(g.baseScope, func() {
 			g.indices, err = dev.CreateBuffer(g.baseScope, gpu.BufferDesc{
 				Label:    label + " indices",
 				Usage:    gpu.UsageIndex | gpu.UsageCopyDst,
-				Data:     m.AppendIndexData(nil),
+				Data:     staging,
 				Retained: opts.Retained,
 			})
 		})
@@ -1148,7 +1236,6 @@ type GPUBoneTexture struct {
 	frameSeq uint64
 
 	uScratch   [BoneTextureUniformSize]byte
-	texScratch []byte
 	matScratch []math3d.Mat4
 	retired    []retiredBoneObj
 }
@@ -1517,7 +1604,8 @@ func (b *GPUBoneTexture) updateMatrices(dev *gpu.Device, jointCount int, matrice
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: bone texture resources are not valid"}
 	}
 	for i := range matrices {
-		for k, f := range matrices[i] {
+		m := &matrices[i]
+		for k, f := range m {
 			if !finite(f) {
 				return fmt.Errorf("%w: bone matrix %d element %d is not finite", ErrInvalidSkin, i, k)
 			}
@@ -1649,23 +1737,29 @@ func (b *GPUBoneTexture) updateMatrices(dev *gpu.Device, jointCount int, matrice
 	}
 
 	if len(matrices) > 0 {
-		rowBytes := int(b.texW) * 16
-		totalBytes := int(rowsNeeded) * rowBytes
-		if cap(b.texScratch) < totalBytes {
-			b.texScratch = make([]byte, totalBytes)
+		// WriteTexture takes ownership of data until Submit; pack directly into the
+		// upload buffer once without an intermediate scratch copy. When all matrices
+		// fit on a single row, upload only the occupied texels instead of padding out
+		// to the full texture width.
+		var data []byte
+		var bytesPerRow uint32
+		if rowsNeeded == 1 {
+			totalBytes := len(matrices) * 64
+			data = make([]byte, totalBytes)
+			bytesPerRow = uint32(totalBytes)
 		} else {
-			b.texScratch = b.texScratch[:totalBytes]
-			clear(b.texScratch)
+			rowBytes := int(b.texW) * 16
+			data = make([]byte, int(rowsNeeded)*rowBytes)
+			bytesPerRow = b.texW * 16
 		}
 		for i := range matrices {
-			putMat4(b.texScratch[i*64:], &matrices[i])
+			putMat4(data[i*64:], &matrices[i])
 		}
-		// WriteTexture takes its bytes over, and the next call refills texScratch, so the upload gets its own copy.
 		dev.WriteTexture(b.tex, gpu.TextureCopy{
 			Texture: b.tex,
 			OriginY: uint32(rowStart),
-		}, slices.Clone(b.texScratch), gpu.DataLayout{
-			BytesPerRow:  b.texW * 16,
+		}, data, gpu.DataLayout{
+			BytesPerRow:  bytesPerRow,
 			RowsPerImage: uint32(rowsNeeded),
 		})
 		b.rowCursor = uint32(rowStart + rowsNeeded)

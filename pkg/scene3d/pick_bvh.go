@@ -303,9 +303,9 @@ func rayAABBSlab(orig, dir, minV, maxV math3d.Vec3, maxT float32) (tNear float32
 // This yields an exact upper bound on the world ray parameter t for any local
 // AABB even under arbitrary non-uniform scale or shear.
 type worldRayProj struct {
-	dir          math3d.Vec3 // M_3x3^T * worldRay.Dir
-	base         float32     // (M_trans - worldRay.Origin) · worldRay.Dir
-	invDirLenSq  float32     // 1 / worldRay.Dir.LenSq()
+	dir         math3d.Vec3 // M_3x3^T * worldRay.Dir
+	base        float32     // (M_trans - worldRay.Origin) · worldRay.Dir
+	invDirLenSq float32     // 1 / worldRay.Dir.LenSq()
 }
 
 func makeWorldRayProj(worldMat math3d.Mat4, worldRay math3d.Ray, worldDirLenSq float32) worldRayProj {
@@ -356,6 +356,102 @@ func rayAABBExpandedSlab(orig, dir, minV, maxV math3d.Vec3, r0, k float32, proj 
 	return rayAABBSlab(orig, dir, minV, maxV, maxT)
 }
 
+type pickFastRay struct {
+	ox, oy, oz       float32
+	dx, dy, dz       float32
+	invX, invY, invZ float32
+}
+
+func makePickFastRay(orig, dir math3d.Vec3) pickFastRay {
+	r := pickFastRay{
+		ox: orig.X, oy: orig.Y, oz: orig.Z,
+		dx: dir.X, dy: dir.Y, dz: dir.Z,
+	}
+	if dir.X != 0 {
+		r.invX = 1 / dir.X
+	}
+	if dir.Y != 0 {
+		r.invY = 1 / dir.Y
+	}
+	if dir.Z != 0 {
+		r.invZ = 1 / dir.Z
+	}
+	return r
+}
+
+func (r *pickFastRay) slab(minV, maxV math3d.Vec3, maxT float32) (tNear float32, hit bool) {
+	t0 := float32(0)
+	t1 := maxT
+
+	if r.dx == 0 {
+		if !(r.ox >= minV.X && r.ox <= maxV.X) {
+			return 0, false
+		}
+	} else {
+		near := (minV.X - r.ox) * r.invX
+		far := (maxV.X - r.ox) * r.invX
+		if near > far {
+			near, far = far, near
+		}
+		if near > t0 {
+			t0 = near
+		}
+		if far < t1 {
+			t1 = far
+		}
+		if !(t0 <= t1+1e-6*(1+abs32Pick(t1))) {
+			return 0, false
+		}
+	}
+
+	if r.dy == 0 {
+		if !(r.oy >= minV.Y && r.oy <= maxV.Y) {
+			return 0, false
+		}
+	} else {
+		near := (minV.Y - r.oy) * r.invY
+		far := (maxV.Y - r.oy) * r.invY
+		if near > far {
+			near, far = far, near
+		}
+		if near > t0 {
+			t0 = near
+		}
+		if far < t1 {
+			t1 = far
+		}
+		if !(t0 <= t1+1e-6*(1+abs32Pick(t1))) {
+			return 0, false
+		}
+	}
+
+	if r.dz == 0 {
+		if !(r.oz >= minV.Z && r.oz <= maxV.Z) {
+			return 0, false
+		}
+	} else {
+		near := (minV.Z - r.oz) * r.invZ
+		far := (maxV.Z - r.oz) * r.invZ
+		if near > far {
+			near, far = far, near
+		}
+		if near > t0 {
+			t0 = near
+		}
+		if far < t1 {
+			t1 = far
+		}
+		if !(t0 <= t1+1e-6*(1+abs32Pick(t1))) {
+			return 0, false
+		}
+	}
+
+	if !(t0 <= maxT) {
+		return 0, false
+	}
+	return t0, true
+}
+
 // traverseRay visits leaves of b intersecting ray (orig, dir) in near-to-far
 // order, dynamically pruning subtrees whose entry parameter exceeds the bestT
 // returned by visitLeaf. Returns the number of BVH nodes visited.
@@ -363,8 +459,9 @@ func (b *staticBVH) traverseRay(orig, dir math3d.Vec3, maxT float32, visitLeaf f
 	if b == nil || len(b.nodes) == 0 {
 		return 0
 	}
+	fr := makePickFastRay(orig, dir)
 	root := &b.nodes[0]
-	tRoot, ok := rayAABBSlab(orig, dir, root.min, root.max, maxT)
+	tRoot, ok := fr.slab(root.min, root.max, maxT)
 	if !ok {
 		return 1
 	}
@@ -389,8 +486,8 @@ func (b *staticBVH) traverseRay(orig, dir math3d.Vec3, maxT float32, visitLeaf f
 		}
 		l := &b.nodes[nd.left]
 		r := &b.nodes[nd.right]
-		tL, hitL := rayAABBSlab(orig, dir, l.min, l.max, bestT)
-		tR, hitR := rayAABBSlab(orig, dir, r.min, r.max, bestT)
+		tL, hitL := fr.slab(l.min, l.max, bestT)
+		tR, hitR := fr.slab(r.min, r.max, bestT)
 		if hitL && hitR {
 			if tL <= tR {
 				stack = append(stack, pickBVHStackEntry{node: nd.right, tNear: tR})
