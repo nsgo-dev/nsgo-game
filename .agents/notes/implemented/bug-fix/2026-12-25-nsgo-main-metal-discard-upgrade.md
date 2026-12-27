@@ -8,7 +8,7 @@ On Apple GPUs, `scenemodel.Renderer.SetClipPlanes` drew pixels it should cut awa
 
 ## Decision
 
-- **Versions.** The root, tools, example and template modules require NSGo main at 88a1c46 (v0.7.1-nightly.20261226.0.20261226064942-88a1c46d78d2), which contains the fix (nsgo-dev/nsgo#6052). The fix is made in NSGo's shader translator, not in the game's shaders.
+- **Versions.** The root, tools, example and template modules require NSGo main at b3e4bb2 (v0.7.1-nightly.20261227.0.20261227093425-b3e4bb20c7ce), which contains the fix (nsgo-dev/nsgo#6052). The fix is made in NSGo's shader translator, not in the game's shaders.
 - **Float textures.** `render3d` keeps a material's 32-bit float texture only where `SupportsFormatUsage` says the device samples and filters it, and otherwise stores RGBA16Float. `SupportsFormat` is now true on devices that only read such texels with `textureLoad`, which a material's sampler cannot use.
 - **Bone and morph textures.** They are read with `textureLoad`, so every native backend can use them, and skinning runs on the GPU there.
 - **Everything else read through a sampler.** Uploads and passes that sample a caller-chosen format ask `samplerReadsFormat` and return `gpu.ErrUnsupported` where the device only reads it with `textureLoad`. NSGo refused to create such textures before nsgo-dev/nsgo#5339, so without the check they would now sample black on WebGL 2 or fail bind group validation on WebGPU. A render texture may still be created in such a format, for shaders that load it.
@@ -29,7 +29,7 @@ On Apple GPUs, `scenemodel.Renderer.SetClipPlanes` drew pixels it should cut awa
 
 ## Consequences
 
-A project on this game layer needs NSGo at or after 88a1c46. On AMD GPUs under macOS a 16-bit image now reaches shaders as 32-bit floats instead of half floats rounded on the CPU. A GPU may round a value down when it writes a half-float target, so `TestSixteenBitGradientReachesShaderWithMoreThan256Levels` allows the 16-bit image's own rounding on top of one half-float step. Code outside this repository that reads `ClipStep.Op` from `gametest.ImageDraws` follows NSGo's new `DrawOp`.
+A project on this game layer needs NSGo at or after b3e4bb2. On AMD GPUs under macOS a 16-bit image now reaches shaders as 32-bit floats instead of half floats rounded on the CPU. A GPU may round a value down when it writes a half-float target, so `TestSixteenBitGradientReachesShaderWithMoreThan256Levels` allows the 16-bit image's own rounding on top of one half-float step. Code outside this repository that reads `ClipStep.Op` from `gametest.ImageDraws` follows NSGo's new `DrawOp`.
 
 ## Verification
 

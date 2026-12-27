@@ -82,29 +82,25 @@ var keyOfText = [numTexts]string{
 	"appName",
 }
 
-// textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("NSGo Launcher",
-	[]uint16{
-		13,
-	})
+// textsEn are the messages without arguments in en, one a line.
+var textsEn = i18n.NewTextLines(`
+NSGo Launcher
+`)
 
-// textsJa are the messages without arguments in ja.
-var textsJa = i18n.NewTexts("NSGo ランチャー",
-	[]uint16{
-		20,
-	})
+// textsJa are the messages without arguments in ja, one a line.
+var textsJa = i18n.NewTextLines(`
+NSGo ランチャー
+`)
 
-// textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("NSGo 启动器",
-	[]uint16{
-		14,
-	})
+// textsZhHans are the messages without arguments in zh-Hans, one a line.
+var textsZhHans = i18n.NewTextLines(`
+NSGo 启动器
+`)
 
-// textsZhHant are the messages without arguments in zh-Hant.
-var textsZhHant = i18n.NewTexts("NSGo 啟動器",
-	[]uint16{
-		14,
-	})
+// textsZhHant are the messages without arguments in zh-Hant, one a line.
+var textsZhHant = i18n.NewTextLines(`
+NSGo 啟動器
+`)
 
 // texts returns the messages without arguments in lang, nil for a
 // language the catalog lacks.

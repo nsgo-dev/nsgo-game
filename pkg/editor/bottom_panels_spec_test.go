@@ -215,6 +215,8 @@ func TestDataTablePanelSpecStatesAndKeyboardActivation(t *testing.T) {
 	if !app.Exists("id:datatable-error") || !app.Exists("id:datatable-error-dismiss") {
 		t.Fatal("expected datatable-error banner and dismiss button")
 	}
+	// From the filter above the banner: Tab would otherwise go on from the Clear Filter button that left, through the cells below, whose commits clear the error.
+	app.Focus("id:datatable-filter")
 	app.Focus("id:datatable-error-dismiss")
 	app.Key("Space")
 	app.Settle()

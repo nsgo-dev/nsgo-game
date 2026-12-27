@@ -1034,7 +1034,8 @@ func TestFocusSpecLightCaptureGuardsUnmountTypingAndScrub(t *testing.T) {
 	}
 
 	// Inspector scrub counts as IsDragging() and blocks F6 cycling.
-	ed.SelectObject("hero")
+	app.Post(func() { ed.SelectObject("hero") })
+	app.Settle()
 	app.Focus("id:toolbar-play")
 	app.Settle()
 	app.Post(func() {

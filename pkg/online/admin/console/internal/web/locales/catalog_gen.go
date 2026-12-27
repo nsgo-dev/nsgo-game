@@ -414,18 +414,134 @@ var keyOfText = [numTexts]string{
 	"rolesSection",
 }
 
-// textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("Operator ConsoleOperator consoleLoading…The session ended; sign in again.Your role does not allow this.Not found.DismissOperatorPasswordTOTP codeOnly if your operator requires oneSign inSigning in…Sign outServicesNot signed inAccountsCloud saveLeaderboardsGame serverDashboardPlayersCloud saveLeaderboardsLive serverAudit logOperatorsReasonWhy, for the audit logUntilRFC 3339 time such as 2026-12-31T00:00:00Z, or empty for no endCancelSearchAccountEmail prefix, provider:subject, or account ID prefixNo account matches.ResultsOpenBackActiveSuspendedAccountSuspensionIdentitiesSessionsSavesScoresAccountEmailCreatedStatusGuestSlotVersionSizeHashBoardRankScoreResetEntriesHiddenMatchTick rateTicksOverrunsRoomStateMembersPeerInboxTimeActorActionSubjectDetailsRolePermissionsTOTPYesNoExportDeleteDelete accountSuspendLift suspensionNo identities.UnlinkRevoke sessionsRevokeNo slots.Open in cloud saveAccount IDVersionsDownloadRestoreNo boards.BoardsEntriesResetCurrent periodNo entries.Delete entryHideUnhideHiddenReadyNot readyGoroutinesHeap in useGarbage collectionsTotal GC pauseRefreshRuntimeMatchesRoomsPeersFromToNo records.RecordsMoreRead-only. Operators and roles change in operators.yaml, through review.OperatorsRoles",
-	[]uint16{
-		16, 16, 10, 33, 30, 10, 7, 8, 8, 9, 34, 7, 13, 8, 8, 13,
-		8, 10, 12, 11, 9, 7, 10, 12, 11, 9, 9, 6, 22, 5, 63, 6,
-		6, 7, 52, 19, 7, 4, 4, 6, 9, 7, 10, 10, 8, 5, 6, 7,
-		5, 7, 6, 5, 4, 7, 4, 4, 5, 4, 5, 5, 7, 6, 5, 9,
-		5, 8, 4, 5, 7, 4, 5, 4, 5, 6, 7, 7, 4, 11, 4, 3,
-		2, 6, 6, 14, 7, 15, 14, 6, 15, 6, 9, 18, 10, 8, 8, 7,
-		10, 6, 7, 5, 14, 11, 12, 4, 6, 6, 5, 9, 10, 11, 19, 14,
-		7, 7, 7, 5, 5, 4, 2, 11, 7, 4, 72, 9, 5,
-	})
+// textsEn are the messages without arguments in en, one a line.
+var textsEn = i18n.NewTextLines(`
+Operator Console
+Operator console
+Loading…
+The session ended; sign in again.
+Your role does not allow this.
+Not found.
+Dismiss
+Operator
+Password
+TOTP code
+Only if your operator requires one
+Sign in
+Signing in…
+Sign out
+Services
+Not signed in
+Accounts
+Cloud save
+Leaderboards
+Game server
+Dashboard
+Players
+Cloud save
+Leaderboards
+Live server
+Audit log
+Operators
+Reason
+Why, for the audit log
+Until
+RFC 3339 time such as 2026-12-31T00:00:00Z, or empty for no end
+Cancel
+Search
+Account
+Email prefix, provider:subject, or account ID prefix
+No account matches.
+Results
+Open
+Back
+Active
+Suspended
+Account
+Suspension
+Identities
+Sessions
+Saves
+Scores
+Account
+Email
+Created
+Status
+Guest
+Slot
+Version
+Size
+Hash
+Board
+Rank
+Score
+Reset
+Entries
+Hidden
+Match
+Tick rate
+Ticks
+Overruns
+Room
+State
+Members
+Peer
+Inbox
+Time
+Actor
+Action
+Subject
+Details
+Role
+Permissions
+TOTP
+Yes
+No
+Export
+Delete
+Delete account
+Suspend
+Lift suspension
+No identities.
+Unlink
+Revoke sessions
+Revoke
+No slots.
+Open in cloud save
+Account ID
+Versions
+Download
+Restore
+No boards.
+Boards
+Entries
+Reset
+Current period
+No entries.
+Delete entry
+Hide
+Unhide
+Hidden
+Ready
+Not ready
+Goroutines
+Heap in use
+Garbage collections
+Total GC pause
+Refresh
+Runtime
+Matches
+Rooms
+Peers
+From
+To
+No records.
+Records
+More
+Read-only. Operators and roles change in operators.yaml, through review.
+Operators
+Roles
+`)
 
 // texts returns the messages without arguments in lang, nil for a
 // language the catalog lacks.
