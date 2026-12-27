@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -141,7 +142,7 @@ func TestPipelineManifestRoundTripAndDeterminism(t *testing.T) {
 	}
 	if info, err := os.Stat(outPath); err != nil {
 		t.Fatalf("Stat saved manifest: %v", err)
-	} else if perm := info.Mode().Perm(); perm != 0o644 {
+	} else if perm := info.Mode().Perm(); perm != 0o644 && runtime.GOOS != "windows" { // Windows has no Unix permission bits.
 		t.Fatalf("saved manifest mode = %#o, want 0644", perm)
 	}
 	loaded, err := render3d.LoadPipelineManifest(outPath)
@@ -272,10 +273,10 @@ func TestPipelineCacheVersionPrefixIsolationAndObsoletePruning(t *testing.T) {
 	// Create unrelated sibling directories containing only JSON/BIN files (saves/, config/, locales/)
 	// without the cache version marker: PruneObsoleteVersions MUST NEVER delete them.
 	for rel, content := range map[string]string{
-		"keep-me/notes.txt":   "user",
-		"saves/slot1.json":    `{"slot":1}`,
+		"keep-me/notes.txt":    "user",
+		"saves/slot1.json":     `{"slot":1}`,
 		"config/settings.json": `{"volume":0.8}`,
-		"locales/en.json":     `{"hello":"world"}`,
+		"locales/en.json":      `{"hello":"world"}`,
 	} {
 		p := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
