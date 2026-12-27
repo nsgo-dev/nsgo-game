@@ -36,6 +36,13 @@ runs:
       with:
         go-version-file: ${{ inputs.go-version-file }}
         cache: false
+    # GitHub's Windows runners have the checkout and RUNNER_TEMP on D: and Go's caches and work directory on C:, which has far less free space. Test (Windows) needs about 30 GB there: the build cache holds up to 20 GB, 6 of them written by TestFloatChecksFailOnNaN, beside up to 7 of a restored cache a dependency's upgrade made useless, and go test keeps up to 7 more in its work directory. The module cache stays, as it is small. Every job that restores a cache sets it up here too, since actions/cache restores only to the path it was saved from.
+    - name: Keep the build cache and Go's work directory off Windows' system drive
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\go-tmp" | Out-Null
+        "GOCACHE=$env:RUNNER_TEMP\go-build", "GOTMPDIR=$env:RUNNER_TEMP\go-tmp" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
     # A self-hosted runner, a Cirun VM (nsgo-dev/.cirun), keeps its caches under a prefix of its own: it runs as another user in another work directory, and Go's build cache keys every package outside GOROOT by its directory, so a cache built on GitHub's runners would miss there even where it restored.
     - name: Resolve the cache key
       id: key
