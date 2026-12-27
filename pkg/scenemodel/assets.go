@@ -153,7 +153,7 @@ type Assets struct {
 	simplifiedMeshes map[meshKey]render3d.Mesh
 	simplifyHits     uint64
 	simplifyMisses   uint64
-	packedImages bool
+	packedImages     bool
 
 	primMu             sync.RWMutex
 	primCacheGen       uint64
