@@ -55,6 +55,19 @@ func TestLoadErrorsNameSlotLineAndFix(t *testing.T) {
 		}
 		loaderrtest.Expect(t, err, filepath.Join(dir, "slot1.json"), 3)
 	})
+	// The copy ends early, after a field the envelope does not have, so the field is looked up in JSON that does not parse as a whole.
+	t.Run("unknown field in a truncated copy", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "slot1.json"), []byte("{\n  \"version\": 1,\n  \"extra\": true,\n  \"data\": {\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var p loadProgress
+		err := save.NewFileStore(dir).Load("slot1", &p)
+		if !errors.Is(err, save.ErrCorrupt) {
+			t.Fatalf("err = %v, want ErrCorrupt", err)
+		}
+		loaderrtest.Expect(t, err, filepath.Join(dir, "slot1.json"), 3)
+	})
 	t.Run("backup", func(t *testing.T) {
 		dir := t.TempDir()
 		bad := []byte("{\n  \"version\": 1,\n  \"data\": 5\n}")

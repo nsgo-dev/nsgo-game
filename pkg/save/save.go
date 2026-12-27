@@ -627,7 +627,8 @@ func (s *Store) decode(name string, payload []byte, dst any, check func() error)
 //
 // When check is not nil, it runs after dst is decoded, and a *loaderr.Error it returns about a field of dst is reported at that field under "data".
 func decodeEnvelope(name string, payload []byte, target int, migrations map[int]Migration, dst any, check func() error, seal SealOptions, validator PayloadValidator) error {
-	return loaderr.Locate(decodeEnvelopeData(payload, target, migrations, dst, check, seal, validator), name, payload, fixCorrupt)
+	// A save is always JSON. loaderr.Locate would do the same but links the YAML parser into every game that saves.
+	return loaderr.LocateJSON(decodeEnvelopeData(payload, target, migrations, dst, check, seal, validator), name, payload, fixCorrupt)
 }
 
 // futureVersion is the error for a save copy whose version, v, is newer than target, the version this build reads. It matches ErrFutureVersion with errors.Is.
@@ -687,7 +688,7 @@ func decodeEnvelopeData(payload []byte, target int, migrations map[int]Migration
 		var typ *json.UnmarshalTypeError
 		if errors.As(err, &typ) {
 			if !migrated && typ.Field != "" {
-				if e, ok := loaderr.As(loaderr.Locate(err, "", data, "")); ok {
+				if e, ok := loaderr.As(loaderr.LocateJSON(err, "", data, "")); ok {
 					field = underData(e.Field)
 				}
 			}
@@ -800,7 +801,7 @@ func parseEnvelope(payload []byte) (envelope, error) {
 			return envelope{}, err
 		}
 		if err := json.Unmarshal(payload, &env); err != nil {
-			// Join keeps the decode error, which loaderr.Locate reads for its line, beside ErrCorrupt.
+			// Join keeps the decode error, which loaderr.LocateJSON reads for its line, beside ErrCorrupt.
 			return envelope{}, errors.Join(ErrCorrupt, err)
 		}
 	} else if err != nil {
@@ -823,11 +824,7 @@ func parseEnvelope(payload []byte) (envelope, error) {
 	return env, nil
 }
 
-// parseEnvelopeFast scans the top-level JSON object in one zero-copy pass,
-// checking for unknown or duplicate keys and slicing env.Data directly into
-// payload without decoding multi-megabyte data twice. Any syntactic error
-// returns handled=false so the fallback path produces encoding/json's exact
-// error and byte offset for loaderr.Locate.
+// parseEnvelopeFast scans the top-level JSON object in one zero-copy pass, checking for unknown or duplicate keys and slicing env.Data directly into payload without decoding multi-megabyte data twice. Any syntactic error returns handled=false so the fallback path produces encoding/json's exact error and byte offset for loaderr.LocateJSON.
 func parseEnvelopeFast(payload []byte) (envelope, bool, error) {
 	pos := skipJSONWS(payload, 0)
 	if pos >= len(payload) || payload[pos] != '{' {
