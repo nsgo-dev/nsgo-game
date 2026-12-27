@@ -1887,14 +1887,20 @@ func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool, covera
 		})
 		return gt, err
 	}
-	return render3d.UploadTexture(nil, r.dev, t.Image, render3d.TextureUpload{
+	opts := render3d.TextureUpload{
 		Label:               label,
 		SRGB:                srgb,
 		Mipmaps:             t.Mipmaps,
 		Retained:            r.opts.Retained,
 		Precision:           t.Precision,
 		AlphaCoverageCutoff: coverage,
-	})
+	}
+	if buf, ok, err := r.unpacking.take(t); err != nil {
+		return nil, err
+	} else if ok {
+		return render3d.UploadTexturePixels(nil, r.dev, buf, opts)
+	}
+	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
 }
 
 func (r *Renderer) releaseTexture(st *sharedTexture) {

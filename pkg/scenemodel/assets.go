@@ -149,6 +149,17 @@ type Assets struct {
 	simplifiedMeshes map[meshKey]render3d.Mesh
 	simplifyHits     uint64
 	simplifyMisses   uint64
+	packedImages     bool
+}
+
+// KeepImagesPacked makes a leave the pictures inside glTF models packed, as [render3d.EncodedImage]s, and returns a. Without it each of them is decoded while Build runs and stays decoded in memory for the life of a and of every Built scene, next to the texture on the GPU; with it a [Renderer] decodes a few at a time, each for its upload alone. A picture that is damaged behind its header then fails NewRenderer instead of Build, and a scene added again is decoded again.
+//
+// Call it before the first Build. It changes nothing for KTX2 textures, which always stay packed, and for the textures of material files.
+func (a *Assets) KeepImagesPacked() *Assets {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.packedImages = true
+	return a
 }
 
 // NewAssets returns Assets that read from fsys, rooted at the project root.
@@ -752,9 +763,10 @@ func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int) (*Tex
 		a.mu.Unlock()
 		return tex, nil
 	}
+	packed := a.packedImages
 	a.mu.Unlock()
 
-	tex, err := decodeGLTFTexture(doc, t, imgIdx, key)
+	tex, err := decodeGLTFTexture(doc, t, imgIdx, key, packed)
 	if err != nil {
 		return nil, err
 	}

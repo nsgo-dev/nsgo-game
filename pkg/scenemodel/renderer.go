@@ -1258,6 +1258,7 @@ type Renderer struct {
 	callerSampleCount int
 	bloomPost         *PostTarget
 	uploader          *render3d.Uploader
+	unpacking         *unpackAhead // set while setup uploads the scene's textures
 	closed            bool
 	// autoExpDT is the time AdvanceAutoExposure accumulated for the next RecordScene to adapt auto exposure over; 0 converges instead.
 	autoExpDT float32
@@ -1658,7 +1659,11 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 			r.opts.LinearOutput = true
 			opts = r.opts
 		}
-		if err := r.setup(opts); err != nil {
+		r.unpacking = newUnpackAhead(packedTextures(b.Drawables))
+		err := r.setup(opts)
+		r.unpacking.stop()
+		r.unpacking = nil
+		if err != nil {
 			_ = r.Close()
 			initErr = err
 			return

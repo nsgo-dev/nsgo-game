@@ -178,6 +178,10 @@ func highPrecisionPixelBuffer(img image.Image, bounds image.Rectangle) (buf Pixe
 
 // imagePixelBuffer converts img into the PixelBuffer [UploadTexture] uploads at precision p.
 func imagePixelBuffer(img image.Image, p TexturePrecision) (PixelBuffer, error) {
+	img, err := unpacked(img)
+	if err != nil {
+		return PixelBuffer{}, err
+	}
 	switch {
 	case !p.Valid():
 		return PixelBuffer{}, fmt.Errorf("%w: unknown texture precision %s", ErrInvalidTexture, p)

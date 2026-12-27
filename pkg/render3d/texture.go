@@ -173,6 +173,10 @@ func (b PixelBuffer) Validate() error {
 
 // PixelBufferFromImage converts any [image.Image] (including sub-images with a non-zero Bounds().Min) into a tightly packed straight-alpha [PixelBuffer] that keeps the image's precision. A 16-bit image becomes [gpu.FormatRGBA32Float] ([*image.NRGBA64], and [*image.RGBA64] divided by its alpha) or [gpu.FormatR32Float] ([*image.Gray16]) holding each 16-bit value v as v/65535, and a [*FloatImage] becomes RGBA32Float unchanged; every other image becomes RGBA8 as [PixelBufferFromImageRGBA8] converts it. Every error wraps [ErrInvalidTexture].
 func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
+	img, err := unpacked(img)
+	if err != nil {
+		return PixelBuffer{}, err
+	}
 	bounds, err := imageUploadBounds(img)
 	if err != nil {
 		return PixelBuffer{}, err
@@ -185,6 +189,10 @@ func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
 
 // PixelBufferFromImageRGBA8 converts any [image.Image] (including sub-images with a non-zero Bounds().Min) into a tightly packed straight-alpha RGBA8 [PixelBuffer], rounding 16-bit and float images to 8 bits per channel. When img is already an [*image.NRGBA], its channel bytes are copied verbatim even for pixels with zero alpha, preserving packed data maps. Every error wraps [ErrInvalidTexture].
 func PixelBufferFromImageRGBA8(img image.Image) (PixelBuffer, error) {
+	img, err := unpacked(img)
+	if err != nil {
+		return PixelBuffer{}, err
+	}
 	bounds, err := imageUploadBounds(img)
 	if err != nil {
 		return PixelBuffer{}, err

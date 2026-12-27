@@ -640,7 +640,7 @@ type EncodedImage struct {
 type Texture struct {
 	// Name says where the image came from, such as "models/crate.glb image 0" or "textures/stone.png", for debug labels.
 	Name string
-	// Image is the decoded PNG, JPEG, or WebP image: sRGB color for a base color or emissive texture, linear data for a metallic-roughness, normal or occlusion texture. Nil when KTX2 is set.
+	// Image is the decoded PNG, JPEG, or WebP image, or a render3d.EncodedImage with Assets.KeepImagesPacked: sRGB color for a base color or emissive texture, linear data for a metallic-roughness, normal or occlusion texture. Nil when KTX2 is set.
 	Image image.Image
 	// Encoded holds the original encoded bytes and MIME type of Image when decoded without modifying its pixels. ExportGLB writes Bytes unchanged when non-nil, glTF can carry MimeType (image/png, image/jpeg, or image/webp via EXT_texture_webp), and Image was not replaced or mutated after import; otherwise it encodes Image as PNG. Nil for procedurally generated, channel-packed, or modified textures.
 	Encoded *EncodedImage
@@ -4442,8 +4442,8 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 	return m, g.materialID(key), key, nil
 }
 
-// decodeGLTFTexture decodes the image (or keeps the encoded KTX2 container) and sampler of the glTF texture t, whose image index is imgIdx.
-func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key textureKey) (*Texture, error) {
+// decodeGLTFTexture decodes the image (or keeps the encoded KTX2 container, and with packed any other image as a render3d.EncodedImage) and sampler of the glTF texture t, whose image index is imgIdx.
+func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key textureKey, packed bool) (*Texture, error) {
 	var s gltf.Sampler
 	if t.Sampler >= 0 && t.Sampler < len(doc.Samplers) {
 		s = doc.Samplers[t.Sampler]
@@ -4477,6 +4477,22 @@ func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key text
 	}
 	if bytes.HasPrefix(raw, ktx2.Identifier[:]) {
 		return nil, fmt.Errorf("gltf: image %d is a KTX2 texture (KHR_texture_basisu); use ImageKTX2 instead of DecodeImage", imgIdx)
+	}
+	if packed {
+		_, format, err := image.DecodeConfig(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
+		}
+		img, err := render3d.NewEncodedImage(raw)
+		if err != nil {
+			return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
+		}
+		tex := &Texture{Name: name, Image: img, Sampler: opts, Mipmaps: mips, key: key, gltfLabel: name, gltfImageName: rawName}
+		if mime := mimeTypeForImageFormat(format); mime != "" {
+			// raw is part of doc, which a keeps.
+			tex.Encoded = &EncodedImage{Bytes: raw, MimeType: mime}
+		}
+		return tex, nil
 	}
 	img, format, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
@@ -4674,7 +4690,7 @@ func (g *gltfObject) gltfTexture(ti int) (*Texture, error) {
 	if tex, ok := g.textures[key]; ok {
 		return tex, nil
 	}
-	tex, err := decodeGLTFTexture(g.doc, t, imgIdx, key)
+	tex, err := decodeGLTFTexture(g.doc, t, imgIdx, key, false)
 	if err != nil {
 		return nil, err
 	}
