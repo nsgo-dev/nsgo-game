@@ -99,6 +99,9 @@ type UploaderOptions struct {
 
 	// MaxPending optionally limits the number of unfinished uploads (queued, decoding, and uploading). When > 0 and reached, Queue* fails immediately with [ErrUploadQueueFull].
 	MaxPending int
+
+	// MaxDecodedBytes optionally limits the memory of decoded uploads that wait for [Uploader.Step]: while they hold this much or more, no worker starts the next decode. Set it when a whole scene is queued at once, as workers may otherwise decode far ahead of the uploads. The limit can be passed by what each worker is decoding at that moment. 0 means no limit.
+	MaxDecodedBytes int64
 }
 
 // RawBufferUpload describes a raw GPU buffer payload returned by the decode callback of [Uploader.QueueRawBuffer].
@@ -514,6 +517,7 @@ type Uploader struct {
 	scope      *core.Scope
 	dev        *gpu.Device
 	maxPending int
+	maxDecoded int64
 
 	bytesPerFrame atomic.Int64
 	chunkBytes    atomic.Int64
@@ -530,6 +534,7 @@ type Uploader struct {
 	inFlightDecodes int
 	decodeHeap      uploadJobHeap
 	uploadHeap      uploadJobHeap
+	decodedBytes    int64 // of the jobs in uploadHeap
 	finishQueue     []*uploadJob
 
 	wg sync.WaitGroup
@@ -558,6 +563,7 @@ func NewUploader(cx *core.Scope, dev *gpu.Device, opts UploaderOptions) *Uploade
 		scope:      cx,
 		dev:        dev,
 		maxPending: opts.MaxPending,
+		maxDecoded: opts.MaxDecodedBytes,
 		rootCtx:    rootCtx,
 		rootCancel: rootCancel,
 	}
@@ -795,6 +801,7 @@ func (u *Uploader) cancelJob(job *uploadJob) {
 		u.finishQueue = append(u.finishQueue, job)
 	case locUploadHeap:
 		heap.Remove(&u.uploadHeap, job.heapIdx)
+		u.decodedLeft(job)
 		job.decodeErr = ErrUploadCanceled
 		job.loc = locFinishQueue
 		u.finishQueue = append(u.finishQueue, job)
@@ -808,7 +815,7 @@ func (u *Uploader) workerLoop() {
 	defer u.wg.Done()
 	for {
 		u.mu.Lock()
-		for !u.closed && len(u.decodeHeap) == 0 {
+		for !u.closed && (len(u.decodeHeap) == 0 || u.maxDecoded > 0 && u.decodedBytes >= u.maxDecoded) {
 			u.cond.Wait()
 		}
 		if u.closed {
@@ -853,8 +860,17 @@ func (u *Uploader) workerLoop() {
 			job.handle.total.Store(job.totalBytes())
 			job.loc = locUploadHeap
 			heap.Push(&u.uploadHeap, job)
+			u.decodedBytes += job.totalBytes()
 		}
 		u.mu.Unlock()
+	}
+}
+
+// decodedLeft counts job out of the decoded uploads that wait, after it left uploadHeap, and lets the workers go on. It needs u.mu.
+func (u *Uploader) decodedLeft(job *uploadJob) {
+	u.decodedBytes -= job.totalBytes()
+	if u.maxDecoded > 0 {
+		u.cond.Broadcast()
 	}
 }
 
@@ -1027,6 +1043,7 @@ func (u *Uploader) Step() UploadFrameStats {
 			break
 		}
 		job := heap.Pop(&u.uploadHeap).(*uploadJob)
+		u.decodedLeft(job)
 		job.loc = locStepping
 		u.mu.Unlock()
 
@@ -1143,6 +1160,7 @@ func (u *Uploader) Step() UploadFrameStats {
 		}
 		job.loc = locUploadHeap
 		heap.Push(&u.uploadHeap, job)
+		u.decodedBytes += job.totalBytes()
 		u.mu.Unlock()
 
 		if hitBudget {

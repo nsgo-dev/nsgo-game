@@ -48,7 +48,7 @@ type gpuInstanced struct {
 }
 
 // setupHandleInstanced acquires the meshes and materials of instanced drawable d in handle slot and creates its draw uniforms and instance buffers, appending it to the handle's instanced drawables. On error it releases what it acquired for d.
-func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyTex *gpu.Texture) error {
+func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyTex *gpu.Texture, allowAsync bool) error {
 	if err := d.Instances.validate(); err != nil {
 		return fmt.Errorf("scenemodel: object %q: %w", d.Object, err)
 	}
@@ -56,6 +56,8 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 		return err
 	}
 	he := &r.handles[slot]
+	ref := handleRef{slot: slot, gen: he.gen}
+	pending := 0
 	gi := gpuInstanced{src: d, objIdx: r.internObjectName(d.Object), parts: make([]gpuInstancedPart, 0, len(d.Parts)), morphGen: d.morphGen}
 	fail := func(err error) error {
 		r.releaseInstanced(&gi)
@@ -74,9 +76,12 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 		if len(p.Mesh.Indices) == 0 {
 			gp.triangles = uint32(len(p.Mesh.Positions) / 3)
 		}
-		matSlot, _, err := r.acquireMaterial(d.Object, makeMaterialResKey(b, p.materialKey, p.MaterialID, &p.Material), &p.Material, handleRef{}, false)
+		matSlot, matPending, err := r.acquireMaterial(d.Object, makeMaterialResKey(b, p.materialKey, p.MaterialID, &p.Material), &p.Material, ref, allowAsync)
 		if err != nil {
 			return fail(err)
+		}
+		if matPending {
+			pending++
 		}
 		gp.matSlot, gp.hasMat = matSlot, true
 		var meshSlot uint32
@@ -84,7 +89,9 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 			// The mesh is the drawable's own, since another drawable may draw the same MeshID at other weights. The instanced pipelines read no tangents, vertex colors or outline, so it goes without them.
 			meshSlot, err = r.acquireMorphMesh(d.Object, *partMorph(p), d.morphWeights, p.Mesh, nil, false, false, nil, gp.uvSet)
 		} else {
-			meshSlot, _, err = r.acquireMesh(d.Object, makeMeshResKey(b, p.meshKey, p.MeshID, false).withVertexUVSet(p), p.Mesh, nil, false, false, needsTangents(&p.Material), handleRef{}, false)
+			var meshPending int
+			meshSlot, meshPending, err = r.acquireMesh(d.Object, makeMeshResKey(b, p.meshKey, p.MeshID, false).withVertexUVSet(p), p.Mesh, nil, false, false, needsTangents(&p.Material), ref, allowAsync)
+			pending += meshPending
 		}
 		if err != nil {
 			r.releaseMaterial(matSlot)
@@ -145,6 +152,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 	}
 	gi.inst = inst
 	he.instanced = append(he.instanced, gi)
+	he.pending += pending
 	return nil
 }
 

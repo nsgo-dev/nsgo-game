@@ -732,6 +732,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		return 0, 0, err
 	}
 
+	// Held until everything is registered: a texture that a later part needs at once can complete the last pending upload before that.
+	r.handles[slot].pending++
 	drawableCount := 0
 	for di, d := range b.Drawables {
 		if d == nil {
@@ -742,7 +744,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		}
 		drawableCount++
 		if d.Instances != nil {
-			if err := r.setupHandleInstanced(slot, b, d, skyTex); err != nil {
+			if err := r.setupHandleInstanced(slot, b, d, skyTex, allowAsync); err != nil {
 				return rollback(err)
 			}
 			continue
@@ -1101,6 +1103,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		}
 	}
 
+	he.pending--
 	if he.pending == 0 && he.err == nil {
 		r.activateHandle(slot)
 	}
@@ -1819,6 +1822,20 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, srgb bool, coverage fl
 	key := makeTextureResKey(t, srgb)
 	key.coverage = math.Float32bits(coverage)
 	if st, ok := r.textures[key]; ok && st.state != resFailed {
+		if st.state == resPending && (!allowAsync || r.uploader == nil) {
+			// The caller binds the texture at once, so it does not wait for the stream.
+			gt, err := r.uploadTextureSync(r.label+" "+t.Name, t, srgb, coverage)
+			if err != nil {
+				return nil, fmt.Errorf("scenemodel: object %q texture %s: %w", obj, t.Name, err)
+			}
+			st.refs++
+			streamed := st.upload
+			r.onTextureUploaded(st, gt, nil)
+			if streamed != nil {
+				streamed.Cancel()
+			}
+			return st, nil
+		}
 		st.refs++
 		return st, nil
 	}
@@ -1936,7 +1953,8 @@ func (r *Renderer) releaseTexture(st *sharedTexture) {
 
 func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture, err error) {
 	st.upload = nil
-	if r.closed || r.cam == nil || st.refs <= 0 {
+	// A texture that is no longer pending was uploaded at once for a caller that could not wait.
+	if r.closed || r.cam == nil || st.refs <= 0 || st.state != resPending {
 		if gt != nil {
 			_ = gt.Close()
 		}

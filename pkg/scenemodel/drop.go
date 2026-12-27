@@ -21,7 +21,7 @@ type droppedData struct {
 //
 // [Model.Doc] becomes a copy without the file's buffers and the vertices of its meshes; its nodes, skins, materials and animations stay.
 //
-// Call it once every Renderer that draws b exists. After that b can only be drawn by them: adding it again and exporting it fail with [ErrDataDropped], as do a new device after a loss and a material that comes to need vertex data its mesh was uploaded without. Decals placed later take the flat normals of its triangles. The [Assets] that b was built with forgets its models and textures and loads them again for the next Build. Another scene whose textures it already shares loses their pictures too, so do not call this while such a scene still waits for its Renderer.
+// Call it once every Renderer that draws b exists and, with RendererOptions.SceneUploader, reports [Renderer.SceneReady]. After that b can only be drawn by them: adding it again and exporting it fail with [ErrDataDropped], as do a new device after a loss and a material that comes to need vertex data its mesh was uploaded without. Decals placed later take the flat normals of its triangles. The [Assets] that b was built with forgets its models and textures and loads them again for the next Build. Another scene whose textures it already shares loses their pictures too, so do not call this while such a scene still waits for its Renderer.
 func (b *Built) DropUploadedData() {
 	drop := func(t *Texture) {
 		if t == nil {

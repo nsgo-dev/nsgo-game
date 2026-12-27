@@ -971,8 +971,10 @@ type RendererOptions struct {
 	CookieTileSize uint32
 	// PrecompileUnlit creates the unlit pipeline set during renderer construction so the first SetShading(ShadingUnlit) does not compile on a frame.
 	PrecompileUnlit bool
-	// Uploader optionally streams GPU meshes and textures for dynamically added objects (Renderer.Add) across frames within its per-frame byte budget so spawning a large prefab does not stall the frame. When nil, Renderer.Add uploads synchronously and Handle.Ready is immediately true. NewRenderer always uploads the initial Built synchronously. The caller owns Uploader and drives it via Uploader.Step each frame.
+	// Uploader optionally streams GPU meshes and textures for dynamically added objects (Renderer.Add) across frames within its per-frame byte budget so spawning a large prefab does not stall the frame. When nil, Renderer.Add uploads synchronously and Handle.Ready is immediately true. NewRenderer uploads the initial Built synchronously unless SceneUploader is set. The caller owns Uploader and drives it via Uploader.Step each frame.
 	Uploader *render3d.Uploader
+	// SceneUploader streams the initial Built as Uploader streams what Renderer.Add brings: NewRenderer queues its meshes and textures and returns before they are uploaded, so that opening a large scene does not stop the interface. Until Renderer.SceneReady reports true, the objects of the scene are not drawn; its sky, lights and fog are. The caller owns it, drives it via Uploader.Step each frame, and may close it once the scene is ready. It can be the same as Uploader. Set UploaderOptions.MaxDecodedBytes, as a whole scene is queued at once. A scene with terrain is uploaded synchronously all the same.
+	SceneUploader *render3d.Uploader
 	// FogVolumeShadowSamples sets how many points along each local fog volume ray sample the directional shadow map for light shafts (0 disables shadow sampling; capped at render3d.MaxFogVolumeShadowSamples).
 	FogVolumeShadowSamples int
 	// DisableGPUSkinning forces skinned meshes onto the CPU vertex-skinning fallback path instead of GPU bone-texture skinning (useful for diagnostics or when testing CPU skinning parity).
@@ -1258,6 +1260,7 @@ type Renderer struct {
 	callerSampleCount int
 	bloomPost         *PostTarget
 	uploader          *render3d.Uploader
+	sceneSlot         uint32       // of the handle that holds the initial Built
 	unpacking         *unpackAhead // set while setup uploads the scene's textures
 	closed            bool
 	// autoExpDT is the time AdvanceAutoExposure accumulated for the next RecordScene to adapt auto exposure over; 0 converges instead.
@@ -1659,7 +1662,9 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 			r.opts.LinearOutput = true
 			opts = r.opts
 		}
-		r.unpacking = newUnpackAhead(packedTextures(b.Drawables))
+		if !r.streamsScene() {
+			r.unpacking = newUnpackAhead(packedTextures(b.Drawables))
+		}
 		err := r.setup(opts)
 		r.unpacking.stop()
 		r.unpacking = nil
@@ -1706,6 +1711,20 @@ func (r *Renderer) PipelineCacheStats() gpu.PipelineCacheStats {
 		return gpu.PipelineCacheStats{}
 	}
 	return r.pipelineCache.CacheStats()
+}
+
+// streamsScene reports whether the initial Built is uploaded over several frames. The foliage of a terrain takes its meshes and materials at once, so a scene with terrain is not.
+func (r *Renderer) streamsScene() bool {
+	return r.opts.SceneUploader != nil && len(r.built.TerrainList) == 0
+}
+
+// SceneReady reports whether everything of the scene that r was created with is uploaded, so that r draws its objects: always, unless RendererOptions.SceneUploader is set. The error is that of an upload that failed, after which the scene never becomes ready.
+func (r *Renderer) SceneReady() (bool, error) {
+	if r == nil || r.closed || int(r.sceneSlot) >= len(r.handles) {
+		return false, nil
+	}
+	he := &r.handles[r.sceneSlot]
+	return he.ready, he.err
 }
 
 // setup creates r's resources.
@@ -1759,7 +1778,12 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	if err := r.initSharedResources(label, opts.Retained); err != nil {
 		return err
 	}
-	if _, _, err := r.registerBuilt(r.built, true, false); err != nil {
+	if r.streamsScene() {
+		r.uploader = opts.SceneUploader
+	}
+	r.sceneSlot, _, err = r.registerBuilt(r.built, true, r.streamsScene())
+	r.uploader = opts.Uploader
+	if err != nil {
 		return err
 	}
 	if err := r.setupTerrains(label, opts); err != nil {

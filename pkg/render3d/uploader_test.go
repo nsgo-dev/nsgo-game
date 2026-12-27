@@ -1304,6 +1304,43 @@ func TestUploaderDecodeErrorsValidationAndMaxPending(t *testing.T) {
 	stepUntilDone(t, uCap, 100, nil)
 }
 
+// TestUploaderMaxDecodedBytes checks that the workers stop while enough decoded uploads wait for Step, and go on once it has taken them.
+func TestUploaderMaxDecodedBytes(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	u := render3d.NewUploader(nil, sr.Device(), render3d.UploaderOptions{Workers: 2, MaxDecodedBytes: 2048})
+	defer u.Close()
+	var decoded atomic.Int32
+	done := 0
+	for range 12 {
+		u.QueueRawBuffer(context.Background(), render3d.PriorityNormal, func(context.Context) (render3d.RawBufferUpload, error) {
+			decoded.Add(1)
+			return render3d.RawBufferUpload{Usage: gpu.UsageVertex, Data: make([]byte, 1024)}, nil
+		}, func(b *gpu.Buffer, err error) {
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			done++
+			_ = b.Close()
+		})
+	}
+	for deadline := time.Now().Add(10 * time.Second); decoded.Load() < 2 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	// Each worker can be past the check when the limit is reached.
+	if n := decoded.Load(); n < 2 || n > 4 {
+		t.Errorf("%d uploads are decoded while none is taken, want 2 to 4", n)
+	}
+	for deadline := time.Now().Add(10 * time.Second); u.Pending() > 0 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		u.Step()
+	}
+	if done != 12 {
+		t.Errorf("%d of 12 uploads arrived", done)
+	}
+}
+
 func TestUploaderRuntimeBudgetAdjustment(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
 	t.Cleanup(sr.Close)
