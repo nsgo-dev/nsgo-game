@@ -138,10 +138,10 @@ func TestSelectionFrustumEdgeCasesAndZeroAllocInto(t *testing.T) {
 
 	// Degenerate, off-screen, non-finite, and nil inputs return ok=false.
 	badCases := []struct {
-		name               string
-		cam                *scene3d.Camera
-		x0, y0, x1, y1     float32
-		vw, vh             float32
+		name           string
+		cam            *scene3d.Camera
+		x0, y0, x1, y1 float32
+		vw, vh         float32
 	}{
 		{"nil_cam", nil, 10, 10, 100, 100, viewW, viewH},
 		{"zero_width", cam, 50, 10, 50, 100, viewW, viewH},

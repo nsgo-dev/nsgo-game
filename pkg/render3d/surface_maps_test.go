@@ -787,7 +787,7 @@ func TestSurfaceMapRendererGPUAllFeaturesAndCPUParity(t *testing.T) {
 				raw = append([]byte(nil), px...)
 			})
 			sr.WaitIdle()
-			off := ((size / 2) * size + (size / 2)) * 4
+			off := ((size/2)*size + (size / 2)) * 4
 			return color.RGBA{R: raw[off], G: raw[off+1], B: raw[off+2], A: raw[off+3]}
 		}
 
@@ -1221,27 +1221,27 @@ func TestSurfaceMapReviewRegressions(t *testing.T) {
 		// Verify CPU EvaluateSurfaceMaterial agrees with back-face direction!
 		cpuBelow := render3d.EvaluateSurfaceMaterial(render3d.SurfaceMaterialEvalInput{
 			MaterialEvalInput: render3d.MaterialEvalInput{
-				Material:       dsMat,
-				Normal:         math3d.Vec3{Z: -1},
-				Tangent:        math3d.Vec3{X: -1},
-				Bitangent:      math3d.Vec3{Y: 1},
-				FrontFacing:    false,
-				ViewDir:        math3d.Vec3{Z: 1},
-				Light:          lightFromBelow,
-				NormalSample:   [3]float32{0.5, 1.0, 180.0 / 255.0},
+				Material:        dsMat,
+				Normal:          math3d.Vec3{Z: -1},
+				Tangent:         math3d.Vec3{X: -1},
+				Bitangent:       math3d.Vec3{Y: 1},
+				FrontFacing:     false,
+				ViewDir:         math3d.Vec3{Z: 1},
+				Light:           lightFromBelow,
+				NormalSample:    [3]float32{0.5, 1.0, 180.0 / 255.0},
 				HasNormalSample: true,
 			},
 		})
 		cpuAbove := render3d.EvaluateSurfaceMaterial(render3d.SurfaceMaterialEvalInput{
 			MaterialEvalInput: render3d.MaterialEvalInput{
-				Material:       dsMat,
-				Normal:         math3d.Vec3{Z: -1},
-				Tangent:        math3d.Vec3{X: -1},
-				Bitangent:      math3d.Vec3{Y: 1},
-				FrontFacing:    false,
-				ViewDir:        math3d.Vec3{Z: 1},
-				Light:          lightFromAbove,
-				NormalSample:   [3]float32{0.5, 1.0, 180.0 / 255.0},
+				Material:        dsMat,
+				Normal:          math3d.Vec3{Z: -1},
+				Tangent:         math3d.Vec3{X: -1},
+				Bitangent:       math3d.Vec3{Y: 1},
+				FrontFacing:     false,
+				ViewDir:         math3d.Vec3{Z: 1},
+				Light:           lightFromAbove,
+				NormalSample:    [3]float32{0.5, 1.0, 180.0 / 255.0},
 				HasNormalSample: true,
 			},
 		})

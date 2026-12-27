@@ -907,10 +907,10 @@ func TestInstancedMorphMeshSingleDrawCallDistinctWeights(t *testing.T) {
 		math3d.Translate(math3d.Vec3{X: 1.65}),
 	}
 	weights := [][]float32{
-		{0, 0, 0, 0, 0, 0},    // inst 0: base small square
-		{1, 0, 0, 0, 0, 0},    // inst 1: tall vertical bar (reaches top & bottom)
-		{0, 1, 1, 0, 0, 0},    // inst 2: wide + tilted normal (distinct color!)
-		{0, 0, 0, 0, 0, 1.0},  // inst 3: shifted upward via target index 5 (second vec4 texel!)
+		{0, 0, 0, 0, 0, 0},   // inst 0: base small square
+		{1, 0, 0, 0, 0, 0},   // inst 1: tall vertical bar (reaches top & bottom)
+		{0, 1, 1, 0, 0, 0},   // inst 2: wide + tilted normal (distinct color!)
+		{0, 0, 0, 0, 0, 1.0}, // inst 3: shifted upward via target index 5 (second vec4 texel!)
 	}
 
 	var (
@@ -2022,9 +2022,9 @@ func TestInstancedMorphSmallNonUniformMirroredScaleAndLitSRGBColor(t *testing.T)
 			{X: 0.5, Y: 0.5, Z: 0},
 			{X: -0.5, Y: 0.5, Z: 0},
 		},
-		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
-		UVs:       []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
-		Indices:   []uint32{0, 1, 2, 0, 2, 3},
+		Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:     []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
 	}
 	unitInst, err := render3d.NewInstancedMorphMesh(sc, dev, render3d.MorphMesh{Base: unitQuad}, render3d.InstancedMorphOptions{Label: "srgb-inst"})
 	if err != nil {

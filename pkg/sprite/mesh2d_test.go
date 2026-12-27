@@ -445,9 +445,9 @@ func TestPolygonMultiHolesPixelAndTriangulation(t *testing.T) {
 		p := &sprite.Polygon{
 			Points: concave,
 			Holes: [][]math2d.Vec2{
-				{{X: 1, Y: 1}, {X: 2, Y: 2}},                                         // < 3 pts
-				{{X: 10, Y: 10}, {X: 20, Y: 10}, {X: 30, Y: 10}},                     // zero area
-				{{X: 10, Y: 10}, {X: float32(math.NaN()), Y: 10}, {X: 20, Y: 20}},    // NaN
+				{{X: 1, Y: 1}, {X: 2, Y: 2}},                                             // < 3 pts
+				{{X: 10, Y: 10}, {X: 20, Y: 10}, {X: 30, Y: 10}},                         // zero area
+				{{X: 10, Y: 10}, {X: float32(math.NaN()), Y: 10}, {X: 20, Y: 20}},        // NaN
 				{{X: 300, Y: 300}, {X: 320, Y: 300}, {X: 320, Y: 320}, {X: 300, Y: 320}}, // outside outer
 				innerHole,
 			},

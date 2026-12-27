@@ -975,7 +975,7 @@ func TestImpostorRendererSRGBTargetAppliesExposureAndToneMapWithoutDoubleGamma(t
 		dev.ReadTexture(rt.Color, gpu.TextureRegion{Width: w, Height: h}, func(b []byte, err error) {
 			readErr = err
 			if err == nil {
-				off := ((h / 2) * w + (w / 2)) * 4
+				off := ((h/2)*w + (w / 2)) * 4
 				centerG = b[off+1]
 			}
 		})

@@ -231,8 +231,8 @@ type AfterimagePass struct {
 	ringShadowEpoch uint32
 	frameStarted    bool
 
-	targetScope *core.Scope
-	historyRT   [2]*gpu.RenderTarget
+	targetScope  *core.Scope
+	historyRT    [2]*gpu.RenderTarget
 	targetTrack  trackedResourceSet
 	historyIdx   int
 	hasHistory   bool

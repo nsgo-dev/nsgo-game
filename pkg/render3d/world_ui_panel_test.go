@@ -341,16 +341,16 @@ func TestWorldUIPanelCurvedCylinderRayAndRender(t *testing.T) {
 
 	// Concave cylinder centered at (0, 0, +2.0), radius = 2.0, arc width = pi (90 deg each side).
 	const (
-		radius  = float32(2.0)
-		worldW  = float32(math.Pi * 0.6) // ~108 deg total arc
-		worldH  = float32(1.2)
-		pixelW  = 400
-		pixelH  = 200
+		radius = float32(2.0)
+		worldW = float32(math.Pi * 0.6) // ~108 deg total arc
+		worldH = float32(1.2)
+		pixelW = 400
+		pixelH = 200
 	)
 	makeCurved := func(doubleSided bool, curvature, cylRadius float32) *render3d.WorldUIPanel {
 		t.Helper()
 		p, err := render3d.NewWorldUIPanel(nil, dev, render3d.WorldUIPanelOptions{
-			Label:          "curved",
+			Label: "curved",
 			Draw: func(d *core.Drawing, b core.Bounds) {
 				d.SetFillColor(core.RGB(0x20a0ff)).FillRect(0, 0, float32(b.Size.Width), float32(b.Size.Height))
 			},

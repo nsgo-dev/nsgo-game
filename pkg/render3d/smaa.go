@@ -155,10 +155,10 @@ func (c SMAAConfig) normalized() SMAAConfig {
 		c.Quality = SMAAQualityHigh
 	}
 	var (
-		defThresh     float32 = 0.10
-		defSteps      int     = 16
-		defDiagSteps  int     = 8
-		defCornerRnd  int     = 25
+		defThresh    float32 = 0.10
+		defSteps     int     = 16
+		defDiagSteps int     = 8
+		defCornerRnd int     = 25
 	)
 	switch c.Quality {
 	case SMAAQualityLow:
@@ -1038,10 +1038,10 @@ type SMAAPass struct {
 	blendMod     *gpu.ShaderModule
 	blendPipes   []smaaPipeEntry
 
-	ringScope   *core.Scope
-	ringBuf     *gpu.Buffer
-	ringTrackID uint64
-	ringAlign   uint64
+	ringScope    *core.Scope
+	ringBuf      *gpu.Buffer
+	ringTrackID  uint64
+	ringAlign    uint64
 	ringCap      int
 	ringCursor   int
 	frameStarted bool

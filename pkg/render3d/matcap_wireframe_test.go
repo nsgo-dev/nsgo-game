@@ -465,13 +465,13 @@ func TestMatcapSingleGammaSRGBTarget(t *testing.T) {
 
 func TestMatcapRetainedDeviceLossAndRestore(t *testing.T) {
 	var (
-		pipe    *render3d.MatcapPipeline
-		mesh    *render3d.GPUMesh
-		mcTex   *render3d.GPUTexture
-		camBuf  *render3d.CameraBuffer
-		frames  int
-		mcImg   = mcMakeGradientMatcapImage(32)
-		mat     = render3d.DefaultMatcapMaterial()
+		pipe   *render3d.MatcapPipeline
+		mesh   *render3d.GPUMesh
+		mcTex  *render3d.GPUTexture
+		camBuf *render3d.CameraBuffer
+		frames int
+		mcImg  = mcMakeGradientMatcapImage(32)
+		mat    = render3d.DefaultMatcapMaterial()
 	)
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 3}, 60*math.Pi/180, 1, 0.1, 100)
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})

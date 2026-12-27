@@ -231,14 +231,14 @@ func TestPointCookieLayoutsAndExplicitFaces(t *testing.T) {
 
 	// Probe all 6 face centers, off-center asymmetric corners (detects 180-deg flip bugs on -Z!), and near-edge directions.
 	probes := []math3d.Vec3{
-		{X: 2, Y: 0, Z: 0},     // +X center
-		{X: -2, Y: 0, Z: 0},    // -X center
-		{X: 0, Y: 2, Z: 0},     // +Y center
-		{X: 0, Y: -2, Z: 0},    // -Y center
-		{X: 0, Y: 0, Z: 2},     // +Z center
-		{X: 0, Y: 0, Z: -2},    // -Z center
-		{X: 2, Y: 1.5, Z: 1.5}, // +X top-left white marker
-		{X: 1.5, Y: 1.5, Z: -2}, // -Z top-left white marker (u < 0.25, v < 0.25)
+		{X: 2, Y: 0, Z: 0},        // +X center
+		{X: -2, Y: 0, Z: 0},       // -X center
+		{X: 0, Y: 2, Z: 0},        // +Y center
+		{X: 0, Y: -2, Z: 0},       // -Y center
+		{X: 0, Y: 0, Z: 2},        // +Z center
+		{X: 0, Y: 0, Z: -2},       // -Z center
+		{X: 2, Y: 1.5, Z: 1.5},    // +X top-left white marker
+		{X: 1.5, Y: 1.5, Z: -2},   // -Z top-left white marker (u < 0.25, v < 0.25)
 		{X: -1.5, Y: -1.5, Z: -2}, // -Z bottom-right yellow
 		{X: 2, Y: 1.99, Z: -1.99}, // +X corner edge
 	}
@@ -1060,8 +1060,8 @@ func TestPointCookieIESParseBakeAndRender(t *testing.T) {
 		return sr.Image().RGBAAt(16, 16)
 	}
 
-	floorPx := renderSurface(math3d.Vec3{Y: 1})  // floor at y=-2, normal +Y
-	ceilPx := renderSurface(math3d.Vec3{Y: -1})  // ceiling at y=+2, normal -Y
+	floorPx := renderSurface(math3d.Vec3{Y: 1}) // floor at y=-2, normal +Y
+	ceilPx := renderSurface(math3d.Vec3{Y: -1}) // ceiling at y=+2, normal -Y
 	if floorPx.R < 200 || ceilPx.R > 2 {
 		t.Errorf("IES GPU render: floor=%v ceiling=%v (want floor bright, ceiling dark)", floorPx, ceilPx)
 	}

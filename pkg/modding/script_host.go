@@ -1499,7 +1499,9 @@ func newMemScriptFile(name string, data []byte) *memScriptFile {
 	return &memScriptFile{name: name, data: data, r: bytes.NewReader(data)}
 }
 
-func (f *memScriptFile) Stat() (fs.FileInfo, error) { return memScriptFileInfo{f.name, int64(len(f.data))}, nil }
+func (f *memScriptFile) Stat() (fs.FileInfo, error) {
+	return memScriptFileInfo{f.name, int64(len(f.data))}, nil
+}
 func (f *memScriptFile) Read(p []byte) (int, error) { return f.r.Read(p) }
 func (f *memScriptFile) Close() error               { return nil }
 

@@ -1111,9 +1111,9 @@ func TestPointsPipelineOrthographicCameraAndBehindClipping(t *testing.T) {
 
 			cloud, err := render3d.UploadPointCloud(nil, dev, render3d.PointCloud{
 				Positions: []math3d.Vec3{
-					{X: -0.8, Y: 0, Z: 1.0},  // nearer
-					{X: 0.8, Y: 0, Z: -2.0},  // farther
-					{X: 0.0, Y: 0, Z: 3.8},   // behind near plane (z_dist = 0.2 < near 0.5)
+					{X: -0.8, Y: 0, Z: 1.0}, // nearer
+					{X: 0.8, Y: 0, Z: -2.0}, // farther
+					{X: 0.0, Y: 0, Z: 3.8},  // behind near plane (z_dist = 0.2 < near 0.5)
 				},
 				LinearColors: [][4]float32{
 					{1, 0, 0, 1},

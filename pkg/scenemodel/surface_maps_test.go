@@ -509,7 +509,7 @@ func TestSceneModelSurfaceMapsAlphaBumpDisplacementDetailFlowEnv(t *testing.T) {
 		}
 
 		cRed := renderEnv(math3d.QuatIdentity()).RGBAAt(size/2, size/2)
-		cGreen := renderEnv(render3d.EnvMapRotationY(float32(math.Pi / 2))).RGBAAt(size/2, size/2)
+		cGreen := renderEnv(render3d.EnvMapRotationY(float32(math.Pi/2))).RGBAAt(size/2, size/2)
 		if cRed.R <= cRed.G+50 {
 			t.Errorf("scenemodel EnvMap identity = %v, want red (+Z face)", cRed)
 		}
@@ -947,12 +947,12 @@ func TestSceneModelSurfaceMapsReviewRegressions(t *testing.T) {
 			Meshes: []gltf.Mesh{{
 				Name: "Quad",
 				Primitives: []gltf.Primitive{{
-					Mode:      gltf.ModeTriangles,
-					Positions: unitQuad.Positions,
-					Normals:   unitQuad.Normals,
+					Mode:       gltf.ModeTriangles,
+					Positions:  unitQuad.Positions,
+					Normals:    unitQuad.Normals,
 					TexCoords0: unitQuad.UVs,
-					Indices:   unitQuad.Indices,
-					Material:  0,
+					Indices:    unitQuad.Indices,
+					Material:   0,
 				}},
 			}},
 			Nodes:  []gltf.Node{{Name: "QuadNode", Parent: -1, Mesh: 0, Skin: -1, Camera: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity(), LocalMatrix: math3d.Mat4Identity(), WorldMatrix: math3d.Mat4Identity()}},

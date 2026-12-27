@@ -76,8 +76,8 @@ func TestMultiMeshVisibleBoundsAndCullFrustum(t *testing.T) {
 			math3d.Translate(math3d.Vec3{X: 0.5, Y: 0, Z: 0}),                                                    // 1: inside, hidden
 			math3d.Translate(math3d.Vec3{X: 50, Y: 0, Z: 0}),                                                     // 2: outside frustum
 			math3d.Translate(math3d.Vec3{X: -1, Y: 0, Z: 0}).Mul(math3d.Scale(math3d.Vec3{X: -2, Y: 0.5, Z: 1})), // 3: mirrored non-uniform, inside (omitted from Visible -> default visible)
-			nanMat,                                                                                               // 4: non-finite, skipped
-			math3d.Translate(math3d.Vec3{X: 0, Y: 0, Z: 0}),                                                      // 5: beyond VisibleInstanceCount
+			nanMat, // 4: non-finite, skipped
+			math3d.Translate(math3d.Vec3{X: 0, Y: 0, Z: 0}), // 5: beyond VisibleInstanceCount
 		},
 		Visible:              []bool{true, false, true}, // shorter than Transforms: indices >= 3 default to visible
 		VisibleInstanceCount: 5,

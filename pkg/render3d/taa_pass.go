@@ -12,17 +12,17 @@ import (
 )
 
 const (
-	taaResourceOwner         = "post_taa"
-	taaDefaultJitterPhases   = 16
-	taaDefaultBlendFactor    = float32(0.1)
-	taaDefaultVarianceGamma  = float32(1.25)
-	taaDefaultDisoccThresh   = float32(0.1)
-	taaDefaultMaxAge         = float32(16.0)
-	taaResolveUniformSize    = 4*64 + 6*16 // 352 bytes
-	taaOutputUniformSize     = 32          // 2 * vec4<f32>
-	taaRingDefaultCap        = 32
-	taaMaxUnframedRet        = 32
-	taaMaxCachedBGs          = 16
+	taaResourceOwner        = "post_taa"
+	taaDefaultJitterPhases  = 16
+	taaDefaultBlendFactor   = float32(0.1)
+	taaDefaultVarianceGamma = float32(1.25)
+	taaDefaultDisoccThresh  = float32(0.1)
+	taaDefaultMaxAge        = float32(16.0)
+	taaResolveUniformSize   = 4*64 + 6*16 // 352 bytes
+	taaOutputUniformSize    = 32          // 2 * vec4<f32>
+	taaRingDefaultCap       = 32
+	taaMaxUnframedRet       = 32
+	taaMaxCachedBGs         = 16
 )
 
 // HaltonJitter returns the 2D Halton (base 2, base 3) sub-pixel jitter offset in
@@ -763,9 +763,9 @@ type TAAPass struct {
 	ringShadowEpoch uint32
 	frameStarted    bool
 
-	targetScope *core.Scope
-	historyRT   [2]*gpu.RenderTarget
-	metaRT      [2]*gpu.RenderTarget
+	targetScope  *core.Scope
+	historyRT    [2]*gpu.RenderTarget
+	metaRT       [2]*gpu.RenderTarget
 	targetTrack  trackedResourceSet
 	historyIdx   int
 	hasHistory   bool

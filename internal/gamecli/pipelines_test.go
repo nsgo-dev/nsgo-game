@@ -50,7 +50,7 @@ layers:
       - id: title
         label3d: {text: "Hi", size: 16}
 `,
-		"materials/glass.material.yaml": "type: material\nversion: 1\nname: Glass\nbaseColor: '#d0f0ff'\ntransmission: 0.9\n",
+		"materials/glass.material.yaml":  "type: material\nversion: 1\nname: Glass\nbaseColor: '#d0f0ff'\ntransmission: 0.9\n",
 		"materials/custom.material.yaml": "version: 1\nname: CustomFX\nshader: shaders/fx.wgsl\nblend: additive\ncull: none\ndepthCompare: lessEqual\n",
 	})
 
@@ -112,14 +112,14 @@ layers:
 func TestCheckAndAssetsPipelinesSkipTestdataAndUnderscoreDirs(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		"game.yaml":                       assetsProjectHead,
-		"scenes/ok.pipelines.yaml":        "version: 1\nvariants:\n  - kind: mesh\n    shading: lit\n",
-		"scenes/main.scene.yml":           "version: 4\nname: Main\nlayers:\n  - name: world\n    objects:\n      - id: box\n        mesh: box\n",
-		"prefabs/prop.prefab.yml":         "version: 4\nname: Prop\nlayers:\n  - name: world\n    objects:\n      - id: label\n        label3d: {text: \"Hi\", size: 16}\n",
-		"testdata/bad.pipelines.yaml":     "version: 99\nvariants:\n  - kind: nope\n    unknownKey: true\n",
-		"_scratch/bad.pipelines.yaml":     "version: 99\nvariants:\n  - kind: nope\n",
-		"testdata/broken.scene.yaml":      "version: 999\nnot: valid\n",
-		"_scratch/broken.material.yaml":   "type: material\nversion: 999\n",
+		"game.yaml":                         assetsProjectHead,
+		"scenes/ok.pipelines.yaml":          "version: 1\nvariants:\n  - kind: mesh\n    shading: lit\n",
+		"scenes/main.scene.yml":             "version: 4\nname: Main\nlayers:\n  - name: world\n    objects:\n      - id: box\n        mesh: box\n",
+		"prefabs/prop.prefab.yml":           "version: 4\nname: Prop\nlayers:\n  - name: world\n    objects:\n      - id: label\n        label3d: {text: \"Hi\", size: 16}\n",
+		"testdata/bad.pipelines.yaml":       "version: 99\nvariants:\n  - kind: nope\n    unknownKey: true\n",
+		"_scratch/bad.pipelines.yaml":       "version: 99\nvariants:\n  - kind: nope\n",
+		"testdata/broken.scene.yaml":        "version: 999\nnot: valid\n",
+		"_scratch/broken.material.yaml":     "type: material\nversion: 999\n",
 		"materials/custom.material.yaml":    "version: 1\nname: CustomFX\nshader: shaders/fx.wgsl\nblend: additive\ncull: back\n",
 		"materials/spark.material.yaml":     "type: material\nversion: 1\nname: Spark\nbaseColor: '#ffcc44'\n",
 		"particles/sparks.particles3d.yaml": "version: 1\nblend: additive\ndrawPasses:\n  - kind: quad\n    material: materials/spark.material.yaml\n",
@@ -195,7 +195,7 @@ func TestAssetsPipelinesResolvesPointCachesAgainstTheProject(t *testing.T) {
 func TestAssetsPipelinesReportsResourceMaterialErrorDirectly(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		"game.yaml":                     assetsProjectHead,
+		"game.yaml":                      assetsProjectHead,
 		"materials/broken.material.yaml": "type: material\nversion: 1\nname: Broken\nunknownMaterialField: 123\n",
 	})
 	a, _, stderr := newTestApp(t)

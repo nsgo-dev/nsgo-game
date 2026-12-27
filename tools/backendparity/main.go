@@ -22,10 +22,10 @@ import (
 )
 
 type captureMeta struct {
-	API     gpu.GraphicsAPI `json:"api"`
-	Adapter string          `json:"adapter"`
-	Width   int             `json:"width"`
-	Height  int             `json:"height"`
+	API     gpu.GraphicsAPI   `json:"api"`
+	Adapter string            `json:"adapter"`
+	Width   int               `json:"width"`
+	Height  int               `json:"height"`
 	Errors  map[string]string `json:"errors,omitempty"`
 }
 

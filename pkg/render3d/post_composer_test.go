@@ -564,25 +564,25 @@ func TestLensPassMatchesPostfxReference(t *testing.T) {
 		maxTol   int
 	}{
 		{
-			name: "barrel_distortion",
-			cfg:  render3d.LensConfig{DistortionK1: 0.28, DistortionK2: 0.05, DistortionScale: 1.0},
-			effects: []postfx.Effect{postfx.LensDistortionEffect()},
+			name:     "barrel_distortion",
+			cfg:      render3d.LensConfig{DistortionK1: 0.28, DistortionK2: 0.05, DistortionScale: 1.0},
+			effects:  []postfx.Effect{postfx.LensDistortionEffect()},
 			uniforms: []core.Uniforms{{"K1": 0.28, "K2": 0.05, "Scale": 1.0}},
-			maxTol: 2,
+			maxTol:   2,
 		},
 		{
-			name: "pincushion_distortion",
-			cfg:  render3d.LensConfig{DistortionK1: -0.25, DistortionScale: 1.1},
-			effects: []postfx.Effect{postfx.LensDistortionEffect()},
+			name:     "pincushion_distortion",
+			cfg:      render3d.LensConfig{DistortionK1: -0.25, DistortionScale: 1.1},
+			effects:  []postfx.Effect{postfx.LensDistortionEffect()},
 			uniforms: []core.Uniforms{{"K1": -0.25, "Scale": 1.1}},
-			maxTol: 2,
+			maxTol:   2,
 		},
 		{
-			name: "chromatic_aberration",
-			cfg:  render3d.LensConfig{ChromaticAberration: 0.03, ChromaticCenter: math3d.Vec2{X: 0.45, Y: 0.55}},
-			effects: []postfx.Effect{postfx.ChromaticAberrationEffect()},
+			name:     "chromatic_aberration",
+			cfg:      render3d.LensConfig{ChromaticAberration: 0.03, ChromaticCenter: math3d.Vec2{X: 0.45, Y: 0.55}},
+			effects:  []postfx.Effect{postfx.ChromaticAberrationEffect()},
 			uniforms: []core.Uniforms{{"Amount": 0.03, "Center": []float64{0.45, 0.55}}},
-			maxTol: 2,
+			maxTol:   2,
 		},
 		{
 			name: "vignette",
@@ -1468,9 +1468,9 @@ type mockResizePass struct {
 	delegate render3d.PostPass
 }
 
-func (m *mockResizePass) Name() string                      { return m.name }
-func (m *mockResizePass) Enabled() bool                     { return m.enabled }
-func (m *mockResizePass) SetEnabled(enabled bool)           { m.enabled = enabled }
+func (m *mockResizePass) Name() string                           { return m.name }
+func (m *mockResizePass) Enabled() bool                          { return m.enabled }
+func (m *mockResizePass) SetEnabled(enabled bool)                { m.enabled = enabled }
 func (m *mockResizePass) RequiredInputs() render3d.PostInputMask { return render3d.PostInputNone }
 func (m *mockResizePass) Resize(dev *gpu.Device, w, h uint32) error {
 	if m.failOnW > 0 && w == m.failOnW {

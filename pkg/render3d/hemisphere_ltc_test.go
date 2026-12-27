@@ -861,7 +861,7 @@ func TestAreaLightProjectorTexturedGPU(t *testing.T) {
 	checkImg := image.NewNRGBA(image.Rect(0, 0, 64, 64))
 	for y := range 64 {
 		for x := range 64 {
-			if ((x / 4) + (y / 4))%2 == 0 {
+			if ((x/4)+(y/4))%2 == 0 {
 				checkImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
 			} else {
 				checkImg.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})

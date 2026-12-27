@@ -90,13 +90,13 @@ layers:
 
 	clock := newWatchClock()
 	var (
-		host       *modding.ScriptHost
-		world      *entities.World
-		guard      entities.Entity
-		reloadCnt  atomic.Int32
-		lastPath   string
-		lastErr    error
-		engineSig  *core.Signal[int]
+		host      *modding.ScriptHost
+		world     *entities.World
+		guard     entities.Entity
+		reloadCnt atomic.Int32
+		lastPath  string
+		lastErr   error
+		engineSig *core.Signal[int]
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		engineSig = core.NewSignal(cx, 0)

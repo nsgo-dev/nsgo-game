@@ -588,11 +588,11 @@ func TestRendererClipPlanesTransmissiveAuxiliaryPasses(t *testing.T) {
 	dev := sr.Device()
 
 	_, built := buildSingleBoxScene(scenemodel.Material{
-		BaseColor:          math3d.Vec4{X: 0.9, Y: 0.3, Z: 0.2, W: 1},
-		Roughness:          0.15,
-		Transmission:       0.85,
-		IOR:                1.5,
-		DoubleSided:        true,
+		BaseColor:    math3d.Vec4{X: 0.9, Y: 0.3, Z: 0.2, W: 1},
+		Roughness:    0.15,
+		Transmission: 0.85,
+		IOR:          1.5,
+		DoubleSided:  true,
 	})
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
 		Label:       "clip.trans.aux",
@@ -925,7 +925,7 @@ func TestRendererClipPlanesShadowMatrix2x2AndMixedModes(t *testing.T) {
 		ClipShadows:  true,
 	})
 	casterMat.ClipPlanes = &render3d.ClipPlanes{
-		Planes:      []render3d.ClipPlane{{Normal: math3d.Vec3{X: 1}}},
+		Planes:       []render3d.ClipPlane{{Normal: math3d.Vec3{X: 1}}},
 		Intersection: false,
 		ClipShadows:  true,
 	}

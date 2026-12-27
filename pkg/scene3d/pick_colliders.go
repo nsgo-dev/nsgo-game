@@ -821,21 +821,21 @@ type PointCloudCollider struct {
 	AngularThreshold float32   // Optional ray-distance-proportional tolerance (see [PixelAngularThreshold])
 	BoundsPadding    float32   // Optional extra local-bounds padding for scene broad-phase when using AngularThreshold
 
-	mu         sync.RWMutex
-	rawBounds  math3d.AABB
-	bounds     math3d.AABB
-	boundsOK   bool
-	bvh        *staticBVH
-	bvhPtr     *math3d.Vec3
-	bvhLen     int
-	bvhRadPtr  *float32
-	bvhRadLen  int
-	bvhMaxRad  float32
-	bvhTh      float32
-	bvhAng     float32
-	bvhPad     float32
-	bvhGen     uint64
-	dirty      uint64
+	mu        sync.RWMutex
+	rawBounds math3d.AABB
+	bounds    math3d.AABB
+	boundsOK  bool
+	bvh       *staticBVH
+	bvhPtr    *math3d.Vec3
+	bvhLen    int
+	bvhRadPtr *float32
+	bvhRadLen int
+	bvhMaxRad float32
+	bvhTh     float32
+	bvhAng    float32
+	bvhPad    float32
+	bvhGen    uint64
+	dirty     uint64
 }
 
 // NewPointCloudCollider creates a [PointCloudCollider] with the given points

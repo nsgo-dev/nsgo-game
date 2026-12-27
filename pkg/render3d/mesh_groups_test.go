@@ -280,7 +280,7 @@ func TestGPUMeshMultiMaterialDrawGroupAndDrawRange(t *testing.T) {
 			img := sr.Image()
 			wantPixel(t, img, 16, 32, color.RGBA{R: 255, G: 0, B: 0, A: 255}) // left quad = group 0 (red)
 			wantPixel(t, img, 48, 32, color.RGBA{R: 0, G: 0, B: 255, A: 255}) // right quad = group 1 (blue)
-			wantPixel(t, img, 32, 32, meshClear)                               // center gap = clear
+			wantPixel(t, img, 32, 32, meshClear)                              // center gap = clear
 
 			// 2. Render only the second quad via DrawRange with max uint32 count (must clamp without overflow).
 			enc2 := dev.BeginEncoder()
@@ -300,7 +300,7 @@ func TestGPUMeshMultiMaterialDrawGroupAndDrawRange(t *testing.T) {
 			}
 
 			img2 := sr.Image()
-			wantPixel(t, img2, 16, 32, meshClear)                               // left half untouched
+			wantPixel(t, img2, 16, 32, meshClear)                              // left half untouched
 			wantPixel(t, img2, 48, 32, color.RGBA{R: 0, G: 0, B: 255, A: 255}) // right half drawn
 		})
 	}

@@ -18,11 +18,11 @@ import (
 var ErrInvalidBatchedMesh = errors.New("render3d: invalid batched mesh")
 
 const (
-	batchedMeshResourceOwner    = "batched_mesh"
-	defaultBatchedMaxVertices   = 4096
-	defaultBatchedMaxIndices    = 12288
-	defaultBatchedMaxInstances  = 256
-	batchedMeshUnframedRetire   = 8
+	batchedMeshResourceOwner   = "batched_mesh"
+	defaultBatchedMaxVertices  = 4096
+	defaultBatchedMaxIndices   = 12288
+	defaultBatchedMaxInstances = 256
+	batchedMeshUnframedRetire  = 8
 )
 
 // BatchedMeshOptions configures [NewBatchedMesh].

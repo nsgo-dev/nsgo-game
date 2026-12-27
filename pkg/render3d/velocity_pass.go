@@ -292,12 +292,12 @@ type VelocityPass struct {
 	camMod      *gpu.ShaderModule
 	camPipes    []velocityPipeEntry
 
-	ringScope   *core.Scope
-	ringBuf     *gpu.Buffer
-	ringTrackID uint64
-	ringAlign   uint64
-	ringCap     int
-	ringCursor  int
+	ringScope    *core.Scope
+	ringBuf      *gpu.Buffer
+	ringTrackID  uint64
+	ringAlign    uint64
+	ringCap      int
+	ringCursor   int
 	frameStarted bool
 
 	targetScope *core.Scope

@@ -466,18 +466,18 @@ type MotionBlurPass struct {
 	ringShadowEpoch uint32
 	frameStarted    bool
 
-	currViewProj   math3d.Mat4
-	prevViewProj   math3d.Mat4
-	invViewProj    math3d.Mat4
-	currView       math3d.Mat4
-	reversedZ      bool
-	isOrtho        bool
-	hasCamera      bool
-	hasPrevCam     bool
-	hasView        bool
-	camApplied     bool
-	hasCamMBFlag   bool
-	camMBEnabled   bool
+	currViewProj math3d.Mat4
+	prevViewProj math3d.Mat4
+	invViewProj  math3d.Mat4
+	currView     math3d.Mat4
+	reversedZ    bool
+	isOrtho      bool
+	hasCamera    bool
+	hasPrevCam   bool
+	hasView      bool
+	camApplied   bool
+	hasCamMBFlag bool
+	camMBEnabled bool
 
 	bgCache    []motionBlurBGEntry
 	retired    []motionBlurRetired

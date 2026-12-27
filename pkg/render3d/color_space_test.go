@@ -1045,11 +1045,11 @@ func TestToneMapColorSpaceAutoEndToEndSwapchain(t *testing.T) {
 	}
 
 	cases := []struct {
-		name           string
-		reqCS          gpu.ColorSpace
-		wantSurfaceCS  render3d.ColorSpace
-		wantOff8BitCS  render3d.ColorSpace
-		tol            float64
+		name          string
+		reqCS         gpu.ColorSpace
+		wantSurfaceCS render3d.ColorSpace
+		wantOff8BitCS render3d.ColorSpace
+		tol           float64
 	}{
 		{"DisplayP3", gpu.ColorSpaceDisplayP3, render3d.ColorSpaceDisplayP3, render3d.ColorSpaceDisplayP3, 2.0 / 255.0},
 		{"ExtendedLinearSRGB", gpu.ColorSpaceExtendedLinearSRGB, render3d.ColorSpaceExtendedLinearSRGB, render3d.ColorSpaceSRGB, 0.02},
@@ -1061,12 +1061,12 @@ func TestToneMapColorSpaceAutoEndToEndSwapchain(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var (
-				gotDev         *gpu.Device
-				gotSurfCS      render3d.ColorSpace
-				gotOff8CS      render3d.ColorSpace
-				surfPixel      [4]float32
-				off8Pixel      [4]float32
-				renderErr      error
+				gotDev    *gpu.Device
+				gotSurfCS render3d.ColorSpace
+				gotOff8CS render3d.ColorSpace
+				surfPixel [4]float32
+				off8Pixel [4]float32
+				renderErr error
 			)
 			nsgotest.Start(t, func(cx *core.Scope) core.Node {
 				return gpu.View(cx, gpu.ViewProps{

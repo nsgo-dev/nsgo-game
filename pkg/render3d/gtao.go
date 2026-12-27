@@ -24,13 +24,13 @@ const (
 	gtaoDefaultDepthThresh  = float32(0.2)
 	gtaoDefaultNormalThresh = float32(4.0)
 
-	gtaoEvalUniformSize  = 64 + 64 + 16 + 16 + 16 // 176 bytes
-	gtaoBlurUniformSize  = 64 + 16 + 16           // 96 bytes
-	gtaoCompUniformSize  = 64 + 16 + 16           // 96 bytes
-	gtaoMaxUniformSize   = gtaoEvalUniformSize
-	gtaoRingDefaultCap   = 32
-	gtaoMaxUnframedRet   = 32
-	gtaoMaxCachedBGs     = 8
+	gtaoEvalUniformSize = 64 + 64 + 16 + 16 + 16 // 176 bytes
+	gtaoBlurUniformSize = 64 + 16 + 16           // 96 bytes
+	gtaoCompUniformSize = 64 + 16 + 16           // 96 bytes
+	gtaoMaxUniformSize  = gtaoEvalUniformSize
+	gtaoRingDefaultCap  = 32
+	gtaoMaxUnframedRet  = 32
+	gtaoMaxCachedBGs    = 8
 )
 
 // GTAOConfig tunes Ground Truth Ambient Occlusion (Jimenez et al., SIGGRAPH 2016)
@@ -782,22 +782,22 @@ type GTAOPass struct {
 	enabled      bool
 	cfg          GTAOConfig
 
-	vb            *gpu.Buffer
-	nearestSamp   *gpu.Sampler
-	linearSamp    *gpu.Sampler
-	fallbackNorm  *gpu.Texture // 1x1 neutral view-space normal (+Z = 0.5, 0.5, 1.0)
-	evalLayout    *gpu.BindGroupLayout
-	blurLayout    *gpu.BindGroupLayout
-	compLayout    *gpu.BindGroupLayout
-	evalPipe      *gpu.Pipeline
-	blurPipe      *gpu.Pipeline
-	compMod       *gpu.ShaderModule
-	compPipes     []gtaoPipeEntry
+	vb           *gpu.Buffer
+	nearestSamp  *gpu.Sampler
+	linearSamp   *gpu.Sampler
+	fallbackNorm *gpu.Texture // 1x1 neutral view-space normal (+Z = 0.5, 0.5, 1.0)
+	evalLayout   *gpu.BindGroupLayout
+	blurLayout   *gpu.BindGroupLayout
+	compLayout   *gpu.BindGroupLayout
+	evalPipe     *gpu.Pipeline
+	blurPipe     *gpu.Pipeline
+	compMod      *gpu.ShaderModule
+	compPipes    []gtaoPipeEntry
 
-	ringScope   *core.Scope
-	ringBuf     *gpu.Buffer
-	ringTrackID uint64
-	ringAlign   uint64
+	ringScope    *core.Scope
+	ringBuf      *gpu.Buffer
+	ringTrackID  uint64
+	ringAlign    uint64
 	ringCap      int
 	ringCursor   int
 	frameStarted bool

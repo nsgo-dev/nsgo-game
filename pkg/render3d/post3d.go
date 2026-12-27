@@ -1038,22 +1038,22 @@ type BloomPass struct {
 
 	pyr bloomPyrState
 
-	extractLbl   string
-	blurHLbl     string
-	blurVLbl     string
-	compLbl      string
-	colorAtt     [1]gpu.ColorAttachment
-	extractBufS  [postBloomExtractUniformSize]byte
-	hBufS        [postBloomBlurUniformSize]byte
-	vBufS        [postBloomBlurUniformSize]byte
-	compBufS     [postBloomCompositeUniformSize]byte
-	lastExtract  [postBloomExtractUniformSize]byte
-	lastH        [postBloomBlurUniformSize]byte
-	lastV        [postBloomBlurUniformSize]byte
-	lastComp     [postBloomCompositeUniformSize]byte
-	lastDev      *gpu.Device
-	lastEpoch    uint32
-	uniUploaded  bool
+	extractLbl  string
+	blurHLbl    string
+	blurVLbl    string
+	compLbl     string
+	colorAtt    [1]gpu.ColorAttachment
+	extractBufS [postBloomExtractUniformSize]byte
+	hBufS       [postBloomBlurUniformSize]byte
+	vBufS       [postBloomBlurUniformSize]byte
+	compBufS    [postBloomCompositeUniformSize]byte
+	lastExtract [postBloomExtractUniformSize]byte
+	lastH       [postBloomBlurUniformSize]byte
+	lastV       [postBloomBlurUniformSize]byte
+	lastComp    [postBloomCompositeUniformSize]byte
+	lastDev     *gpu.Device
+	lastEpoch   uint32
+	uniUploaded bool
 
 	pipeScope        *core.Scope
 	trackedTargets   trackedResourceSet
@@ -2026,12 +2026,12 @@ type SSAOPass struct {
 	cachedCompDepth *gpu.Texture
 	cachedCompBG    *gpu.BindGroup
 
-	lastAO         *gpu.Texture
+	lastAO           *gpu.Texture
 	pipeScope        *core.Scope
 	trackedTargets   trackedResourceSet
 	trackedBuffers   trackedResourceSet
 	trackedPipelines trackedResourceSet
-	closed         bool
+	closed           bool
 }
 
 // aoFormat is the format of the ambient occlusion textures of [SSAOPass] and [GTAOPass]. Every shader reads their red channel alone.
@@ -3260,9 +3260,9 @@ type PostStack3D struct {
 	cachedBlitSrc *gpu.Texture
 	cachedBlitBG  *gpu.BindGroup
 
-	gpuTimer       *GPUTimer
-	timedRec       timedPassRecorder
-	capture        *FrameCapture
+	gpuTimer         *GPUTimer
+	timedRec         timedPassRecorder
+	capture          *FrameCapture
 	pipeScope        *core.Scope
 	trackedTargets   trackedResourceSet
 	trackedBuffers   trackedResourceSet

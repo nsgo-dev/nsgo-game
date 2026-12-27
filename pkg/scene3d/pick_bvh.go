@@ -303,9 +303,9 @@ func rayAABBSlab(orig, dir, minV, maxV math3d.Vec3, maxT float32) (tNear float32
 // This yields an exact upper bound on the world ray parameter t for any local
 // AABB even under arbitrary non-uniform scale or shear.
 type worldRayProj struct {
-	dir          math3d.Vec3 // M_3x3^T * worldRay.Dir
-	base         float32     // (M_trans - worldRay.Origin) · worldRay.Dir
-	invDirLenSq  float32     // 1 / worldRay.Dir.LenSq()
+	dir         math3d.Vec3 // M_3x3^T * worldRay.Dir
+	base        float32     // (M_trans - worldRay.Origin) · worldRay.Dir
+	invDirLenSq float32     // 1 / worldRay.Dir.LenSq()
 }
 
 func makeWorldRayProj(worldMat math3d.Mat4, worldRay math3d.Ray, worldDirLenSq float32) worldRayProj {

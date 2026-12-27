@@ -15,13 +15,13 @@ const (
 	// LensUniformSize is the byte size of the uniform block read by [LensWGSL] (5 vec4<f32> = 80 bytes).
 	LensUniformSize = 80
 
-	lensMaxCoeff         = 16.0
-	lensMinScale         = 1.0 / 16.0
-	lensMaxScale         = 16.0
-	lensGrainFrameWrap   = 1 << 24
-	lensDefaultParamCap  = 16
-	lensMaxCachedBGs     = 8
-	lensMaxUnframedRet   = 32
+	lensMaxCoeff        = 16.0
+	lensMinScale        = 1.0 / 16.0
+	lensMaxScale        = 16.0
+	lensGrainFrameWrap  = 1 << 24
+	lensDefaultParamCap = 16
+	lensMaxCachedBGs    = 8
+	lensMaxUnframedRet  = 32
 )
 
 // LensConfig configures the native 3D GPU [LensPass] (radial Brown-Conrady distortion,
@@ -402,15 +402,15 @@ type LensPass struct {
 	retiredBytes   uint64
 	retiredTrackID uint64
 
-	scratch     [LensUniformSize]byte
-	slot0Bytes  [LensUniformSize]byte
-	slot0Dev    *gpu.Device
-	slot0Buf    *gpu.Buffer
-	slot0Epoch  uint32
-	slot0Valid  bool
-	dynOff      [1]uint32
-	colorAtt    [1]gpu.ColorAttachment
-	closed      bool
+	scratch    [LensUniformSize]byte
+	slot0Bytes [LensUniformSize]byte
+	slot0Dev   *gpu.Device
+	slot0Buf   *gpu.Buffer
+	slot0Epoch uint32
+	slot0Valid bool
+	dynOff     [1]uint32
+	colorAtt   [1]gpu.ColorAttachment
+	closed     bool
 }
 
 // NewLensPass creates a native GPU WGSL [LensPass] on dev scoped to cx.

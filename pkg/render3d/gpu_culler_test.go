@@ -2041,7 +2041,7 @@ func TestGPUCullerOrthoSpecialAABBsAndGuards(t *testing.T) {
 	}
 	// Matching ReversedZ culls occluded box (index 1) and keeps visible box (index 0).
 	resCPU, err := cpuCuller.CullBounds(encC, []math3d.AABB{
-		{Min: math3d.Vec3{X: 1.8, Y: -0.5, Z: -7}, Max: math3d.Vec3{X: 2.8, Y: 0.5, Z: -6}},  // visible right of wall
+		{Min: math3d.Vec3{X: 1.8, Y: -0.5, Z: -7}, Max: math3d.Vec3{X: 2.8, Y: 0.5, Z: -6}},     // visible right of wall
 		{Min: math3d.Vec3{X: -2.0, Y: -0.5, Z: -11}, Max: math3d.Vec3{X: -1.0, Y: 0.5, Z: -10}}, // occluded behind wall
 	}, GPUIndirectDrawSpec{Mesh: idxMesh}, GPUCullOptions{
 		ViewProj:            vpPersp,

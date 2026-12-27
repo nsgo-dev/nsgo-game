@@ -56,8 +56,8 @@ func TestBuildEnvironmentForwardsExtendedColorAdjustAnd3DLLUT(t *testing.T) {
 	for _, adj := range []struct {
 		name string
 		got  struct {
-			temp, tint, hue  float32
-			lift, gam, gain  [3]float32
+			temp, tint, hue float32
+			lift, gam, gain [3]float32
 		}
 	}{
 		{"ColorAdjust", struct {

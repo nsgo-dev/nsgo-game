@@ -51,9 +51,9 @@ layers:
 	})
 
 	cases := []struct {
-		name        string
-		fsys        fstest.MapFS
-		wantSubstr  string
+		name       string
+		fsys       fstest.MapFS
+		wantSubstr string
 	}{
 		{
 			name: "missing-projector",

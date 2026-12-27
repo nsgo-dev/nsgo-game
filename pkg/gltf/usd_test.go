@@ -1291,9 +1291,9 @@ def Xform "Root" {
 }
 `
 	fsys := fstest.MapFS{
-		"scene.usda":        {Data: []byte(usda)},
+		"scene.usda":         {Data: []byte(usda)},
 		"sub/materials.usda": {Data: []byte(subUSDA)},
-		"sub/albedo.png":    {Data: makeTestPNGBytes(t, 120, 200, 80, 255)},
+		"sub/albedo.png":     {Data: makeTestPNGBytes(t, 120, 200, 80, 255)},
 	}
 	doc, err := gltf.LoadModelFS(fsys, "scene.usda")
 	if err != nil {

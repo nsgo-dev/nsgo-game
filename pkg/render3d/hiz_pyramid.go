@@ -54,15 +54,15 @@ type hiZComputeTarget interface {
 }
 
 type hizRetiredLevels struct {
-	scope       *core.Scope
-	pyramidTex  *gpu.Texture
-	mipTex      []*gpu.Texture
-	paramBuf    *gpu.Buffer
-	reduceBGs   []*gpu.BindGroup
-	blitBGs     []*gpu.BindGroup
-	depthBG     *gpu.BindGroup
-	depthScope  *core.Scope
-	trackIDs    []uint64
+	scope      *core.Scope
+	pyramidTex *gpu.Texture
+	mipTex     []*gpu.Texture
+	paramBuf   *gpu.Buffer
+	reduceBGs  []*gpu.BindGroup
+	blitBGs    []*gpu.BindGroup
+	depthBG    *gpu.BindGroup
+	depthScope *core.Scope
+	trackIDs   []uint64
 }
 
 type hizRetiredBG struct {

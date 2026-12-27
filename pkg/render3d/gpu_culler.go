@@ -20,21 +20,21 @@ const (
 	// during Hi-Z occlusion testing when [GPUCullOptions.DepthBias] is zero.
 	DefaultGPUCullDepthBias float32 = 1e-4
 
-	gpuCullResourceOwner     = "gpu_culler"
-	gpuCullWorkgroupSize     = 64
-	gpuCullDefaultMaxWGDim   = 65535
-	gpuCullUniformByteSize   = 240
-	gpuCullBoundsStride      = 32 // two vec4<f32>: min.xyz + pad, max.xyz + pad
-	gpuCullIndirectStride    = 32 // 8 x u32 (fits 20-byte DrawIndexedIndirect & 16-byte DrawIndirect, 4-byte aligned)
-	gpuCullIndirectWords     = gpuCullIndirectStride / 4
-	gpuCullInstanceWords     = InstanceStride / 4 // 84 / 4 = 21 u32s
-	gpuCullDefaultBatchCap   = 16
-	gpuCullDefaultItemCap    = 256
-	gpuCullFlagReversedZ     = uint32(1 << 0)
-	gpuCullFlagUseHiZ        = uint32(1 << 1)
-	gpuCullFlagCompactInst   = uint32(1 << 2)
-	gpuCullFlagIndexed       = uint32(1 << 3)
-	gpuCullMinW              = float32(1e-5)
+	gpuCullResourceOwner   = "gpu_culler"
+	gpuCullWorkgroupSize   = 64
+	gpuCullDefaultMaxWGDim = 65535
+	gpuCullUniformByteSize = 240
+	gpuCullBoundsStride    = 32 // two vec4<f32>: min.xyz + pad, max.xyz + pad
+	gpuCullIndirectStride  = 32 // 8 x u32 (fits 20-byte DrawIndexedIndirect & 16-byte DrawIndirect, 4-byte aligned)
+	gpuCullIndirectWords   = gpuCullIndirectStride / 4
+	gpuCullInstanceWords   = InstanceStride / 4 // 84 / 4 = 21 u32s
+	gpuCullDefaultBatchCap = 16
+	gpuCullDefaultItemCap  = 256
+	gpuCullFlagReversedZ   = uint32(1 << 0)
+	gpuCullFlagUseHiZ      = uint32(1 << 1)
+	gpuCullFlagCompactInst = uint32(1 << 2)
+	gpuCullFlagIndexed     = uint32(1 << 3)
+	gpuCullMinW            = float32(1e-5)
 )
 
 // GPUCullerOptions configures [NewGPUCuller].

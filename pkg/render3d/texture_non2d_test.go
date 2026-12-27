@@ -1000,12 +1000,12 @@ struct VSOut {
 
 	cubeCM := &render3d.Cubemap{
 		Faces: [6]*image.RGBA{
-			makeSolidImage(2, color.RGBA{R: 255, G: 0, B: 0, A: 255}),     // +X red
-			makeSolidImage(2, color.RGBA{R: 0, G: 255, B: 0, A: 255}),     // -X green
-			makeSolidImage(2, color.RGBA{R: 0, G: 0, B: 255, A: 255}),     // +Y blue
-			makeSolidImage(2, color.RGBA{R: 255, G: 255, B: 0, A: 255}),   // -Y yellow
-			makeSolidImage(2, color.RGBA{R: 0, G: 255, B: 255, A: 255}),   // +Z cyan
-			makeSolidImage(2, color.RGBA{R: 255, G: 0, B: 255, A: 255}),   // -Z magenta
+			makeSolidImage(2, color.RGBA{R: 255, G: 0, B: 0, A: 255}),   // +X red
+			makeSolidImage(2, color.RGBA{R: 0, G: 255, B: 0, A: 255}),   // -X green
+			makeSolidImage(2, color.RGBA{R: 0, G: 0, B: 255, A: 255}),   // +Y blue
+			makeSolidImage(2, color.RGBA{R: 255, G: 255, B: 0, A: 255}), // -Y yellow
+			makeSolidImage(2, color.RGBA{R: 0, G: 255, B: 255, A: 255}), // +Z cyan
+			makeSolidImage(2, color.RGBA{R: 255, G: 0, B: 255, A: 255}), // -Z magenta
 		},
 	}
 	cubeTex, err := render3d.UploadCubemap(nil, dev, cubeCM, render3d.CubemapUpload{Label: "live.cube"})

@@ -156,9 +156,9 @@ func TestSelectLODCrossFadeMixedHysteresisAndNonMonotonic(t *testing.T) {
 	// Multi-level jumps with mixed per-level CrossFade + hysteresis must match SelectLOD's
 	// intermediate-level hysteresis behavior on discrete boundaries (#4290).
 	mixed := []render3d.LODLevel{
-		{MeshID: 1, MaxDistance: 10},                  // discrete
-		{MeshID: 2, MaxDistance: 20},                  // discrete
-		{MeshID: 3, MaxDistance: 50, CrossFade: 0.2},  // cross-fade band [40, 50]
+		{MeshID: 1, MaxDistance: 10},                 // discrete
+		{MeshID: 2, MaxDistance: 20},                 // discrete
+		{MeshID: 3, MaxDistance: 50, CrossFade: 0.2}, // cross-fade band [40, 50]
 		{MeshID: 4},
 	}
 	// Degrading jump prevIndex=0 -> dist=21 (raw=2): intermediate LOD1 has Max=20*(1+0.1)=22 -> holds LOD1.

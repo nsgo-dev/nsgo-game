@@ -93,13 +93,13 @@ func TestMeshColliderCullBackfacesAndMirroredAndSmallScale(t *testing.T) {
 	}
 
 	cases := []struct {
-		name         string
-		scale        math3d.Vec3
-		frontOrigin  math3d.Vec3
-		frontDir     math3d.Vec3
-		backOrigin   math3d.Vec3
-		backDir      math3d.Vec3
-		wantNormal   math3d.Vec3
+		name        string
+		scale       math3d.Vec3
+		frontOrigin math3d.Vec3
+		frontDir    math3d.Vec3
+		backOrigin  math3d.Vec3
+		backDir     math3d.Vec3
+		wantNormal  math3d.Vec3
 	}{
 		{
 			name:        "unit_normal",
