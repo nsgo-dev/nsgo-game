@@ -250,49 +250,95 @@ func parsePointPair(v any) ([2]float64, bool) {
 	}
 }
 
-// canonicalComponents returns a shallow copy of doc with point-list component fields (such as occluder2d.points and any [][2]float64 value) wrapped in flowPointList so YAML round-trips deterministically in compact flow form [[x, y], ...].
+// canonicalComponents returns a copy of doc with point-list component fields (such as occluder2d.points and any [][2]float64 value) wrapped in flowPointList so YAML round-trips deterministically in compact flow form [[x, y], ...]. When nothing needs wrapping, doc is returned unchanged.
 func canonicalComponents(doc *SceneDoc) *SceneDoc {
-	out := *doc
-	out.Overrides = canonicalComponentOverrides(doc.Overrides)
-	if doc.Layers != nil {
-		out.Layers = make([]LayerDoc, len(doc.Layers))
-		for i, l := range doc.Layers {
-			l.Objects = canonicalComponentObjects(l.Objects)
-			out.Layers[i] = l
-		}
+	ovs, ovsChanged := canonicalComponentOverridesCOW(doc.Overrides)
+	layers, layersChanged := canonicalComponentLayersCOW(doc.Layers)
+	if !ovsChanged && !layersChanged {
+		return doc
 	}
+	out := *doc
+	out.Overrides = ovs
+	out.Layers = layers
 	return &out
 }
 
-func canonicalComponentObjects(objs []ObjectDoc) []ObjectDoc {
+func canonicalComponentLayersCOW(layers []LayerDoc) ([]LayerDoc, bool) {
+	if layers == nil {
+		return nil, false
+	}
+	var out []LayerDoc
+	for i := range layers {
+		objs, ch := canonicalComponentObjectsCOW(layers[i].Objects)
+		if ch {
+			if out == nil {
+				out = make([]LayerDoc, len(layers))
+				copy(out, layers)
+			}
+			out[i].Objects = objs
+		}
+	}
+	if out == nil {
+		return layers, false
+	}
+	return out, true
+}
+
+func canonicalComponentObjectsCOW(objs []ObjectDoc) ([]ObjectDoc, bool) {
 	if objs == nil {
-		return nil
+		return nil, false
 	}
-	out := make([]ObjectDoc, len(objs))
-	for i, o := range objs {
-		o.Components = canonicalComponentMap(o.Components)
-		o.Overrides = canonicalComponentOverrides(o.Overrides)
-		o.Children = canonicalComponentObjects(o.Children)
-		out[i] = o
+	var out []ObjectDoc
+	for i := range objs {
+		o := &objs[i]
+		comps, compsChanged := canonicalComponentMapCOW(o.Components)
+		ovs, ovsChanged := canonicalComponentOverridesCOW(o.Overrides)
+		children, childrenChanged := canonicalComponentObjectsCOW(o.Children)
+		if compsChanged || ovsChanged || childrenChanged {
+			if out == nil {
+				out = make([]ObjectDoc, len(objs))
+				copy(out, objs)
+			}
+			cp := *o
+			cp.Components = comps
+			cp.Overrides = ovs
+			cp.Children = children
+			out[i] = cp
+		}
 	}
-	return out
+	if out == nil {
+		return objs, false
+	}
+	return out, true
 }
 
-func canonicalComponentOverrides(m map[string]ObjectOverride) map[string]ObjectOverride {
-	if m == nil {
-		return nil
+func canonicalComponentOverridesCOW(m map[string]ObjectOverride) (map[string]ObjectOverride, bool) {
+	if len(m) == 0 {
+		return m, false
 	}
-	out := make(map[string]ObjectOverride, len(m))
+	var out map[string]ObjectOverride
 	for k, ov := range m {
-		ov.Components = canonicalComponentMap(ov.Components)
-		out[k] = ov
+		comps, ch := canonicalComponentMapCOW(ov.Components)
+		if ch {
+			if out == nil {
+				out = make(map[string]ObjectOverride, len(m))
+				for ek, ev := range m {
+					out[ek] = ev
+				}
+			}
+			ov.Components = comps
+			out[k] = ov
+		}
 	}
-	return out
+	if out == nil {
+		return m, false
+	}
+	return out, true
 }
 
-func canonicalComponentMap(comps map[string]any) map[string]any {
-	if comps == nil {
-		return nil
+func canonicalComponentMapCOW(comps map[string]any) (map[string]any, bool) {
+	if len(comps) == 0 {
+		return comps, false
 	}
 	var out map[string]any
 	for cn, raw := range comps {
@@ -367,9 +413,9 @@ func canonicalComponentMap(comps map[string]any) map[string]any {
 		}
 	}
 	if out == nil {
-		return comps
+		return comps, false
 	}
-	return out
+	return out, true
 }
 
 func isFlowPointListField(compName, fieldName string) bool {

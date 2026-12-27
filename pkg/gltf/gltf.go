@@ -1395,7 +1395,7 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 			}
 			// Color sets are numbered from 0 without gaps (glTF 2.0 §3.7.2.1), so Colors stops at the first missing COLOR_n.
 			for set := 0; ; set++ {
-				name := fmt.Sprintf("COLOR_%d", set)
+				name := indexedAttrName("COLOR_", set)
 				accIdx, ok := rp.Attributes[name]
 				if !ok {
 					break
@@ -1429,31 +1429,40 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 			if len(prim.Colors) > 0 {
 				prim.Colors0 = prim.Colors[0]
 			}
-			for _, name := range slices.Sorted(maps.Keys(rp.Attributes)) {
-				if !strings.HasPrefix(name, "_") {
-					continue
+			hasCustomAttr := false
+			for name := range rp.Attributes {
+				if len(name) > 0 && name[0] == '_' {
+					hasCustomAttr = true
+					break
 				}
-				accIdx := rp.Attributes[name]
-				acc := d.Accessors[accIdx]
-				comps := acc.Type.Components()
-				if acc.Type != AccessorScalar && acc.Type != AccessorVec2 && acc.Type != AccessorVec3 && acc.Type != AccessorVec4 && acc.Type != AccessorMat4 {
-					continue
+			}
+			if hasCustomAttr {
+				for _, name := range slices.Sorted(maps.Keys(rp.Attributes)) {
+					if !strings.HasPrefix(name, "_") {
+						continue
+					}
+					accIdx := rp.Attributes[name]
+					acc := d.Accessors[accIdx]
+					comps := acc.Type.Components()
+					if acc.Type != AccessorScalar && acc.Type != AccessorVec2 && acc.Type != AccessorVec3 && acc.Type != AccessorVec4 && acc.Type != AccessorMat4 {
+						continue
+					}
+					if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*uint64(comps)*4); err != nil {
+						return err
+					}
+					data, err := d.readFloats(accIdx)
+					if err != nil {
+						return fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, name, err)
+					}
+					if prim.Custom == nil {
+						prim.Custom = make(map[string]CustomAttribute)
+					}
+					prim.Custom[name] = CustomAttribute{ComponentType: acc.ComponentType, Normalized: acc.Normalized, Components: comps, Data: data}
 				}
-				if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*uint64(comps)*4); err != nil {
-					return err
-				}
-				data, err := d.readFloats(accIdx)
-				if err != nil {
-					return fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, name, err)
-				}
-				if prim.Custom == nil {
-					prim.Custom = make(map[string]CustomAttribute)
-				}
-				prim.Custom[name] = CustomAttribute{ComponentType: acc.ComponentType, Normalized: acc.Normalized, Components: comps, Data: data}
 			}
 			// Skinning sets are numbered from 0 without gaps (glTF 2.0 §3.7.2.1), so decoding stops at the first n with neither JOINTS_n nor WEIGHTS_n.
 			for set := 0; ; set++ {
-				jointsName, weightsName := fmt.Sprintf("JOINTS_%d", set), fmt.Sprintf("WEIGHTS_%d", set)
+				jointsName, weightsName := indexedAttrName("JOINTS_", set), indexedAttrName("WEIGHTS_", set)
 				jointsAcc, hasJoints := rp.Attributes[jointsName]
 				weightsAcc, hasWeights := rp.Attributes[weightsName]
 				if !hasJoints && !hasWeights {
@@ -1599,91 +1608,131 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 // validatePrimitive checks what the spec requires of a primitive's data and what the decoders rely on: every attribute and morph-target accessor has the vertex count, indices stay below it, and decoded float data is finite so it cannot poison bounds or skinning (#546).
 func (d *Document) validatePrimitive(rp rawPrimitive, prim *Primitive) error {
 	vertexCount := -1
-	names := make([]string, 0, len(rp.Attributes))
-	for name := range rp.Attributes {
-		names = append(names, name)
+	if posAcc, ok := rp.Attributes["POSITION"]; ok {
+		vertexCount = d.Accessors[posAcc].Count
 	}
-	slices.Sort(names)
-	if _, ok := rp.Attributes["POSITION"]; ok {
-		vertexCount = d.Accessors[rp.Attributes["POSITION"]].Count
-	}
-	for _, name := range names {
-		c := d.Accessors[rp.Attributes[name]].Count
+	attrMismatch := false
+	for _, accIdx := range rp.Attributes {
+		c := d.Accessors[accIdx].Count
 		if vertexCount < 0 {
 			vertexCount = c
 		} else if c != vertexCount {
-			return fmt.Errorf("attribute %s has %d elements, want %d", name, c, vertexCount)
+			attrMismatch = true
+			break
+		}
+	}
+	if attrMismatch {
+		names := make([]string, 0, len(rp.Attributes))
+		for name := range rp.Attributes {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		vc := -1
+		if posAcc, ok := rp.Attributes["POSITION"]; ok {
+			vc = d.Accessors[posAcc].Count
+		}
+		for _, name := range names {
+			c := d.Accessors[rp.Attributes[name]].Count
+			if vc < 0 {
+				vc = c
+			} else if c != vc {
+				return fmt.Errorf("attribute %s has %d elements, want %d", name, c, vc)
+			}
 		}
 	}
 	for ti, rt := range rp.Targets {
-		targetNames := make([]string, 0, len(rt))
-		for name := range rt {
-			targetNames = append(targetNames, name)
-		}
-		slices.Sort(targetNames)
-		for _, name := range targetNames {
-			accIdx := rt[name]
-			if accIdx < 0 || accIdx >= len(d.Accessors) {
-				return fmt.Errorf("target %d invalid %s accessor %d", ti, name, accIdx)
+		targetMismatch := false
+		for _, accIdx := range rt {
+			if accIdx < 0 || accIdx >= len(d.Accessors) || (vertexCount >= 0 && d.Accessors[accIdx].Count != vertexCount) {
+				targetMismatch = true
+				break
 			}
-			if vertexCount >= 0 && d.Accessors[accIdx].Count != vertexCount {
-				return fmt.Errorf("target %d %s has %d elements, want %d", ti, name, d.Accessors[accIdx].Count, vertexCount)
+		}
+		if targetMismatch {
+			targetNames := make([]string, 0, len(rt))
+			for name := range rt {
+				targetNames = append(targetNames, name)
+			}
+			slices.Sort(targetNames)
+			for _, name := range targetNames {
+				accIdx := rt[name]
+				if accIdx < 0 || accIdx >= len(d.Accessors) {
+					return fmt.Errorf("target %d invalid %s accessor %d", ti, name, accIdx)
+				}
+				if vertexCount >= 0 && d.Accessors[accIdx].Count != vertexCount {
+					return fmt.Errorf("target %d %s has %d elements, want %d", ti, name, d.Accessors[accIdx].Count, vertexCount)
+				}
 			}
 		}
 	}
 	if vertexCount >= 0 {
+		vc := uint64(vertexCount)
 		for i, idx := range prim.Indices {
-			if uint64(idx) >= uint64(vertexCount) {
+			if uint64(idx) >= vc {
 				return fmt.Errorf("index %d at %d is past the %d vertices", idx, i, vertexCount)
 			}
 		}
 	}
-	finite3 := func(name string, vs []math3d.Vec3) error {
-		for i, v := range vs {
-			if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) {
-				return fmt.Errorf("%s element %d is not finite", name, i)
-			}
+	for i, v := range prim.Positions {
+		if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) {
+			return fmt.Errorf("POSITION element %d is not finite", i)
 		}
-		return nil
 	}
-	finite4 := func(name string, vs []math3d.Vec4) error {
-		for i, v := range vs {
-			if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) || !finite32(v.W) {
-				return fmt.Errorf("%s element %d is not finite", name, i)
-			}
+	for i, v := range prim.Normals {
+		if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) {
+			return fmt.Errorf("NORMAL element %d is not finite", i)
 		}
-		return nil
 	}
-	if err := finite3("POSITION", prim.Positions); err != nil {
-		return err
-	}
-	if err := finite3("NORMAL", prim.Normals); err != nil {
-		return err
-	}
-	if err := finite4("TANGENT", prim.Tangents); err != nil {
-		return err
+	for i, v := range prim.Tangents {
+		if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) || !finite32(v.W) {
+			return fmt.Errorf("TANGENT element %d is not finite", i)
+		}
 	}
 	for set, weights := range prim.Weights {
-		if err := finite4(fmt.Sprintf("WEIGHTS_%d", set), weights); err != nil {
-			return err
+		for i, v := range weights {
+			if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) || !finite32(v.W) {
+				return fmt.Errorf("WEIGHTS_%d element %d is not finite", set, i)
+			}
 		}
 	}
 	for set, colors := range prim.Colors {
-		if err := finite4(fmt.Sprintf("COLOR_%d", set), colors); err != nil {
-			return err
+		for i, v := range colors {
+			if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) || !finite32(v.W) {
+				return fmt.Errorf("COLOR_%d element %d is not finite", set, i)
+			}
 		}
 	}
-	for _, uv := range append([][]math3d.Vec2{prim.TexCoords0, prim.TexCoords1}, prim.TexCoords[min(len(prim.TexCoords), 2):]...) {
-		for i, v := range uv {
+	for i, v := range prim.TexCoords0 {
+		if !finite32(v.X) || !finite32(v.Y) {
+			return fmt.Errorf("TEXCOORD element %d is not finite", i)
+		}
+	}
+	for i, v := range prim.TexCoords1 {
+		if !finite32(v.X) || !finite32(v.Y) {
+			return fmt.Errorf("TEXCOORD element %d is not finite", i)
+		}
+	}
+	for set := 2; set < len(prim.TexCoords); set++ {
+		for i, v := range prim.TexCoords[set] {
 			if !finite32(v.X) || !finite32(v.Y) {
 				return fmt.Errorf("TEXCOORD element %d is not finite", i)
 			}
 		}
 	}
 	for ti, t := range prim.Targets {
-		for _, part := range [][]math3d.Vec3{t.Positions, t.Normals, t.Tangents} {
-			if err := finite3(fmt.Sprintf("target %d", ti), part); err != nil {
-				return err
+		for i, v := range t.Positions {
+			if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) {
+				return fmt.Errorf("target %d element %d is not finite", ti, i)
+			}
+		}
+		for i, v := range t.Normals {
+			if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) {
+				return fmt.Errorf("target %d element %d is not finite", ti, i)
+			}
+		}
+		for i, v := range t.Tangents {
+			if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) {
+				return fmt.Errorf("target %d element %d is not finite", ti, i)
 			}
 		}
 		for set, uv := range t.TexCoords {
@@ -1694,16 +1743,45 @@ func (d *Document) validatePrimitive(rp rawPrimitive, prim *Primitive) error {
 			}
 		}
 		for set, colors := range t.Colors {
-			if err := finite4(fmt.Sprintf("target %d COLOR_%d", ti, set), colors); err != nil {
-				return err
+			for i, v := range colors {
+				if !finite32(v.X) || !finite32(v.Y) || !finite32(v.Z) || !finite32(v.W) {
+					return fmt.Errorf("target %d COLOR_%d element %d is not finite", ti, set, i)
+				}
 			}
 		}
 	}
 	return nil
 }
 
+func indexedAttrName(prefix string, set int) string {
+	switch prefix {
+	case "COLOR_":
+		switch set {
+		case 0:
+			return "COLOR_0"
+		case 1:
+			return "COLOR_1"
+		}
+	case "JOINTS_":
+		switch set {
+		case 0:
+			return "JOINTS_0"
+		case 1:
+			return "JOINTS_1"
+		}
+	case "WEIGHTS_":
+		switch set {
+		case 0:
+			return "WEIGHTS_0"
+		case 1:
+			return "WEIGHTS_1"
+		}
+	}
+	return prefix + strconv.Itoa(set)
+}
+
 func finite32(f float32) bool {
-	return !math.IsNaN(float64(f)) && !math.IsInf(float64(f), 0)
+	return math.Float32bits(f)&0x7f800000 != 0x7f800000
 }
 
 // validateSkinnedJoints checks that every JOINTS_n value of a mesh drawn with a skin indexes that skin's joint list, so skinning never reads past it (#546).
@@ -1994,6 +2072,8 @@ func (d *Document) loadAnimations(raws []rawAnimation, decodedBytes *uint64) (er
 	at := -1
 	defer func() { err = itemError(err, "animations", at) }()
 	d.Animations = make([]Animation, len(raws))
+	var timesCache map[int][]float32
+	var valuesCache map[int][]float32
 	for ai, ra := range raws {
 		at = ai
 		anim := Animation{
@@ -2028,7 +2108,11 @@ func (d *Document) loadAnimations(raws []rawAnimation, decodedBytes *uint64) (er
 				continue
 			}
 
-			interp, times, values, outAcc, err := d.loadAnimationSampler(ai, ci, *rc.Sampler, ra.Samplers[*rc.Sampler], decodedBytes)
+			if timesCache == nil && len(ra.Channels) > 1 {
+				timesCache = make(map[int][]float32, min(len(ra.Samplers), 16))
+				valuesCache = make(map[int][]float32, min(len(ra.Samplers), 16))
+			}
+			interp, times, values, outAcc, err := d.loadAnimationSampler(ai, ci, *rc.Sampler, ra.Samplers[*rc.Sampler], decodedBytes, timesCache, valuesCache)
 			if err != nil {
 				return err
 			}
@@ -2130,7 +2214,7 @@ func animationPointer(t rawAnimTarget) (string, error) {
 }
 
 // loadAnimationSampler decodes the key times and output values of sampler si, which channel ci of animation ai uses.
-func (d *Document) loadAnimationSampler(ai, ci, si int, rs rawAnimSampler, decodedBytes *uint64) (Interpolation, []float32, []float32, Accessor, error) {
+func (d *Document) loadAnimationSampler(ai, ci, si int, rs rawAnimSampler, decodedBytes *uint64, timesCache, valuesCache map[int][]float32) (Interpolation, []float32, []float32, Accessor, error) {
 	if rs.Input == nil || *rs.Input < 0 || *rs.Input >= len(d.Accessors) {
 		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d sampler %d invalid input accessor", ai, si)
 	}
@@ -2148,33 +2232,53 @@ func (d *Document) loadAnimationSampler(ai, ci, si int, rs rawAnimSampler, decod
 		}
 	}
 
-	inAcc := d.Accessors[*rs.Input]
+	inAccIdx := *rs.Input
+	inAcc := d.Accessors[inAccIdx]
 	if err := d.chargeDecodedBytes(decodedBytes, uint64(inAcc.Count)*4); err != nil {
 		return "", nil, nil, Accessor{}, err
 	}
-	times, err := d.ReadScalar(*rs.Input)
-	if err != nil {
-		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d input: %w", ai, ci, err)
-	}
-	if len(times) == 0 {
-		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d has no key times", ai, ci)
-	}
-	for k, t := range times {
-		if math.IsNaN(float64(t)) || math.IsInf(float64(t), 0) || t < 0 {
-			return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d key time %d is not a finite non-negative number", ai, ci, k)
+	var times []float32
+	if cached, ok := timesCache[inAccIdx]; ok {
+		times = slices.Clone(cached)
+	} else {
+		var err error
+		times, err = d.ReadScalar(inAccIdx)
+		if err != nil {
+			return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d input: %w", ai, ci, err)
 		}
-		if k > 0 && t <= times[k-1] {
-			return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d key times are not strictly increasing", ai, ci)
+		if len(times) == 0 {
+			return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d has no key times", ai, ci)
+		}
+		for k, t := range times {
+			if !finite32(t) || t < 0 {
+				return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d key time %d is not a finite non-negative number", ai, ci, k)
+			}
+			if k > 0 && t <= times[k-1] {
+				return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d key times are not strictly increasing", ai, ci)
+			}
+		}
+		if timesCache != nil {
+			timesCache[inAccIdx] = times
 		}
 	}
 
-	outAcc := d.Accessors[*rs.Output]
+	outAccIdx := *rs.Output
+	outAcc := d.Accessors[outAccIdx]
 	if err := d.chargeDecodedBytes(decodedBytes, uint64(outAcc.Count)*uint64(outAcc.Type.Components())*4); err != nil {
 		return "", nil, nil, Accessor{}, err
 	}
-	values, err := d.readFloats(*rs.Output)
-	if err != nil {
-		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d output: %w", ai, ci, err)
+	var values []float32
+	if cached, ok := valuesCache[outAccIdx]; ok {
+		values = slices.Clone(cached)
+	} else {
+		var err error
+		values, err = d.readFloats(outAccIdx)
+		if err != nil {
+			return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d output: %w", ai, ci, err)
+		}
+		if valuesCache != nil {
+			valuesCache[outAccIdx] = values
+		}
 	}
 	return interp, times, values, outAcc, nil
 }
@@ -2353,22 +2457,37 @@ func (d *Document) applySparse(acc *Accessor, elemSize int, fn func(dstIdx int, 
 	return nil
 }
 
+var (
+	u8NormLUT [256]float32
+	i8NormLUT [256]float32
+)
+
+func init() {
+	for i := range 256 {
+		u8NormLUT[i] = float32(i) / 255.0
+		v := int8(i)
+		if v == -128 {
+			i8NormLUT[i] = -1.0
+		} else {
+			i8NormLUT[i] = float32(v) / 127.0
+		}
+	}
+}
+
 func readFloatComponent(b []byte, ct ComponentType, normalized bool) float32 {
 	switch ct {
 	case ComponentFloat:
 		return math.Float32frombits(binary.LittleEndian.Uint32(b[:4]))
 	case ComponentByte:
-		v := int8(b[0])
 		if normalized {
-			return max(float32(v)/127.0, -1.0)
+			return i8NormLUT[b[0]]
 		}
-		return float32(v)
+		return float32(int8(b[0]))
 	case ComponentUnsignedByte:
-		v := b[0]
 		if normalized {
-			return float32(v) / 255.0
+			return u8NormLUT[b[0]]
 		}
-		return float32(v)
+		return float32(b[0])
 	case ComponentShort:
 		v := int16(binary.LittleEndian.Uint16(b[:2]))
 		if normalized {
@@ -2401,26 +2520,69 @@ func (d *Document) readFloats(accessorIndex int) ([]float32, error) {
 	}
 	nComp := acc.Type.Components()
 	compSize := acc.ComponentType.ByteSize()
-	out := make([]float32, acc.Count*nComp)
+	n := acc.Count
+	out := make([]float32, n*nComp)
 
-	readElem := func(dstIdx int, elem []byte) {
-		base := dstIdx * nComp
-		for c := range nComp {
-			off := componentByteOffset(acc.Type, compSize, c)
-			out[base+c] = readFloatComponent(elem[off:], acc.ComponentType, acc.Normalized)
+	if data != nil && n > 0 {
+		if acc.ComponentType == ComponentFloat && acc.Type != AccessorMat2 && acc.Type != AccessorMat3 {
+			if stride == elemSize {
+				total := n * nComp
+				s := data[:total*4]
+				_ = s[total*4-1]
+				for i := range out {
+					out[i] = math.Float32frombits(binary.LittleEndian.Uint32(s[:4]))
+					s = s[4:]
+				}
+			} else {
+				off := 0
+				for i := range n {
+					b := data[off : off+elemSize : off+elemSize]
+					base := i * nComp
+					dst := out[base : base+nComp]
+					for c := range nComp {
+						dst[c] = math.Float32frombits(binary.LittleEndian.Uint32(b[c*4 : c*4+4]))
+					}
+					off += stride
+				}
+			}
+		} else if acc.Type != AccessorMat2 && acc.Type != AccessorMat3 {
+			ct, norm := acc.ComponentType, acc.Normalized
+			off := 0
+			for i := range n {
+				elem := data[off : off+elemSize : off+elemSize]
+				base := i * nComp
+				dst := out[base : base+nComp]
+				for c := range nComp {
+					dst[c] = readFloatComponent(elem[c*compSize:], ct, norm)
+				}
+				off += stride
+			}
+		} else {
+			ct, norm := acc.ComponentType, acc.Normalized
+			off := 0
+			for i := range n {
+				elem := data[off : off+elemSize : off+elemSize]
+				base := i * nComp
+				for c := range nComp {
+					co := componentByteOffset(acc.Type, compSize, c)
+					out[base+c] = readFloatComponent(elem[co:], ct, norm)
+				}
+				off += stride
+			}
 		}
 	}
-
-	if data != nil {
-		for i := range acc.Count {
-			readElem(i, data[i*stride:i*stride+elemSize])
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		ct, norm := acc.ComponentType, acc.Normalized
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			base := dstIdx * nComp
+			for c := range nComp {
+				co := componentByteOffset(acc.Type, compSize, c)
+				out[base+c] = readFloatComponent(elem[co:], ct, norm)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		readElem(dstIdx, elem)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -2435,17 +2597,68 @@ func (d *Document) ReadScalar(accessorIndex int) ([]float32, error) {
 	if acc.Type != AccessorScalar {
 		return nil, fmt.Errorf("gltf: accessor %d expected SCALAR, got %s", accessorIndex, acc.Type)
 	}
-	out := make([]float32, acc.Count)
-	if data != nil {
-		for i := range acc.Count {
-			out[i] = readFloatComponent(data[i*stride:], acc.ComponentType, acc.Normalized)
+	n := acc.Count
+	out := make([]float32, n)
+	if data != nil && n > 0 {
+		switch acc.ComponentType {
+		case ComponentFloat:
+			if stride == 4 {
+				s := data[:n*4]
+				_ = s[n*4-1]
+				for i := range out {
+					out[i] = math.Float32frombits(binary.LittleEndian.Uint32(s[:4]))
+					s = s[4:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					out[i] = math.Float32frombits(binary.LittleEndian.Uint32(data[off : off+4]))
+					off += stride
+				}
+			}
+		case ComponentUnsignedByte:
+			if acc.Normalized {
+				if stride == 1 {
+					s := data[:n]
+					for i, b := range s {
+						out[i] = u8NormLUT[b]
+					}
+				} else {
+					off := 0
+					for i := range out {
+						out[i] = u8NormLUT[data[off]]
+						off += stride
+					}
+				}
+			} else if stride == 1 {
+				s := data[:n]
+				for i, b := range s {
+					out[i] = float32(b)
+				}
+			} else {
+				off := 0
+				for i := range out {
+					out[i] = float32(data[off])
+					off += stride
+				}
+			}
+		default:
+			ct, norm := acc.ComponentType, acc.Normalized
+			off := 0
+			for i := range out {
+				out[i] = readFloatComponent(data[off:], ct, norm)
+				off += stride
+			}
 		}
 	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		out[dstIdx] = readFloatComponent(elem, acc.ComponentType, acc.Normalized)
-		return nil
-	}); err != nil {
-		return nil, err
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		ct, norm := acc.ComponentType, acc.Normalized
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			out[dstIdx] = readFloatComponent(elem, ct, norm)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -2459,24 +2672,104 @@ func (d *Document) ReadVec2(accessorIndex int) ([]math3d.Vec2, error) {
 	if acc.Type != AccessorVec2 {
 		return nil, fmt.Errorf("gltf: accessor %d expected VEC2, got %s", accessorIndex, acc.Type)
 	}
-	cs := acc.ComponentType.ByteSize()
-	out := make([]math3d.Vec2, acc.Count)
-	decode := func(elem []byte) math3d.Vec2 {
-		return math3d.Vec2{
-			X: readFloatComponent(elem[0:], acc.ComponentType, acc.Normalized),
-			Y: readFloatComponent(elem[cs:], acc.ComponentType, acc.Normalized),
+	n := acc.Count
+	out := make([]math3d.Vec2, n)
+	if data != nil && n > 0 {
+		switch acc.ComponentType {
+		case ComponentFloat:
+			if stride == 8 {
+				s := data[:n*8]
+				_ = s[n*8-1]
+				for i := range out {
+					_ = s[7]
+					out[i] = math3d.Vec2{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+					}
+					s = s[8:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+8 : off+8]
+					_ = b[7]
+					out[i] = math3d.Vec2{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+					}
+					off += stride
+				}
+			}
+		case ComponentUnsignedShort:
+			if acc.Normalized {
+				off := 0
+				for i := range out {
+					b := data[off : off+4 : off+4]
+					_ = b[3]
+					out[i] = math3d.Vec2{
+						X: float32(binary.LittleEndian.Uint16(b[0:2])) / 65535.0,
+						Y: float32(binary.LittleEndian.Uint16(b[2:4])) / 65535.0,
+					}
+					off += stride
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+4 : off+4]
+					_ = b[3]
+					out[i] = math3d.Vec2{
+						X: float32(binary.LittleEndian.Uint16(b[0:2])),
+						Y: float32(binary.LittleEndian.Uint16(b[2:4])),
+					}
+					off += stride
+				}
+			}
+		case ComponentUnsignedByte:
+			if acc.Normalized {
+				off := 0
+				for i := range out {
+					out[i] = math3d.Vec2{
+						X: u8NormLUT[data[off]],
+						Y: u8NormLUT[data[off+1]],
+					}
+					off += stride
+				}
+			} else {
+				off := 0
+				for i := range out {
+					out[i] = math3d.Vec2{
+						X: float32(data[off]),
+						Y: float32(data[off+1]),
+					}
+					off += stride
+				}
+			}
+		default:
+			cs := acc.ComponentType.ByteSize()
+			ct, norm := acc.ComponentType, acc.Normalized
+			off := 0
+			for i := range out {
+				elem := data[off : off+elemSize : off+elemSize]
+				out[i] = math3d.Vec2{
+					X: readFloatComponent(elem[0:], ct, norm),
+					Y: readFloatComponent(elem[cs:], ct, norm),
+				}
+				off += stride
+			}
 		}
 	}
-	if data != nil {
-		for i := range acc.Count {
-			out[i] = decode(data[i*stride : i*stride+elemSize])
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		cs := acc.ComponentType.ByteSize()
+		ct, norm := acc.ComponentType, acc.Normalized
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			out[dstIdx] = math3d.Vec2{
+				X: readFloatComponent(elem[0:], ct, norm),
+				Y: readFloatComponent(elem[cs:], ct, norm),
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		out[dstIdx] = decode(elem)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -2490,25 +2783,112 @@ func (d *Document) ReadVec3(accessorIndex int) ([]math3d.Vec3, error) {
 	if acc.Type != AccessorVec3 {
 		return nil, fmt.Errorf("gltf: accessor %d expected VEC3, got %s", accessorIndex, acc.Type)
 	}
-	cs := acc.ComponentType.ByteSize()
-	out := make([]math3d.Vec3, acc.Count)
-	decode := func(elem []byte) math3d.Vec3 {
-		return math3d.Vec3{
-			X: readFloatComponent(elem[0:], acc.ComponentType, acc.Normalized),
-			Y: readFloatComponent(elem[cs:], acc.ComponentType, acc.Normalized),
-			Z: readFloatComponent(elem[2*cs:], acc.ComponentType, acc.Normalized),
+	n := acc.Count
+	out := make([]math3d.Vec3, n)
+	if data != nil && n > 0 {
+		switch acc.ComponentType {
+		case ComponentFloat:
+			if stride == 12 {
+				s := data[:n*12]
+				_ = s[n*12-1]
+				for i := range out {
+					_ = s[11]
+					out[i] = math3d.Vec3{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+						Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+					}
+					s = s[12:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+12 : off+12]
+					_ = b[11]
+					out[i] = math3d.Vec3{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+						Z: math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
+					}
+					off += stride
+				}
+			}
+		case ComponentShort:
+			if acc.Normalized {
+				off := 0
+				for i := range out {
+					b := data[off : off+6 : off+6]
+					_ = b[5]
+					out[i] = math3d.Vec3{
+						X: max(float32(int16(binary.LittleEndian.Uint16(b[0:2])))/32767.0, -1.0),
+						Y: max(float32(int16(binary.LittleEndian.Uint16(b[2:4])))/32767.0, -1.0),
+						Z: max(float32(int16(binary.LittleEndian.Uint16(b[4:6])))/32767.0, -1.0),
+					}
+					off += stride
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+6 : off+6]
+					_ = b[5]
+					out[i] = math3d.Vec3{
+						X: float32(int16(binary.LittleEndian.Uint16(b[0:2]))),
+						Y: float32(int16(binary.LittleEndian.Uint16(b[2:4]))),
+						Z: float32(int16(binary.LittleEndian.Uint16(b[4:6]))),
+					}
+					off += stride
+				}
+			}
+		case ComponentUnsignedByte:
+			if acc.Normalized {
+				off := 0
+				for i := range out {
+					out[i] = math3d.Vec3{
+						X: u8NormLUT[data[off]],
+						Y: u8NormLUT[data[off+1]],
+						Z: u8NormLUT[data[off+2]],
+					}
+					off += stride
+				}
+			} else {
+				off := 0
+				for i := range out {
+					out[i] = math3d.Vec3{
+						X: float32(data[off]),
+						Y: float32(data[off+1]),
+						Z: float32(data[off+2]),
+					}
+					off += stride
+				}
+			}
+		default:
+			cs := acc.ComponentType.ByteSize()
+			ct, norm := acc.ComponentType, acc.Normalized
+			off := 0
+			for i := range out {
+				elem := data[off : off+elemSize : off+elemSize]
+				out[i] = math3d.Vec3{
+					X: readFloatComponent(elem[0:], ct, norm),
+					Y: readFloatComponent(elem[cs:], ct, norm),
+					Z: readFloatComponent(elem[2*cs:], ct, norm),
+				}
+				off += stride
+			}
 		}
 	}
-	if data != nil {
-		for i := range acc.Count {
-			out[i] = decode(data[i*stride : i*stride+elemSize])
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		cs := acc.ComponentType.ByteSize()
+		ct, norm := acc.ComponentType, acc.Normalized
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			out[dstIdx] = math3d.Vec3{
+				X: readFloatComponent(elem[0:], ct, norm),
+				Y: readFloatComponent(elem[cs:], ct, norm),
+				Z: readFloatComponent(elem[2*cs:], ct, norm),
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		out[dstIdx] = decode(elem)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -2522,26 +2902,139 @@ func (d *Document) ReadVec4(accessorIndex int) ([]math3d.Vec4, error) {
 	if acc.Type != AccessorVec4 {
 		return nil, fmt.Errorf("gltf: accessor %d expected VEC4, got %s", accessorIndex, acc.Type)
 	}
-	cs := acc.ComponentType.ByteSize()
-	out := make([]math3d.Vec4, acc.Count)
-	decode := func(elem []byte) math3d.Vec4 {
-		return math3d.Vec4{
-			X: readFloatComponent(elem[0:], acc.ComponentType, acc.Normalized),
-			Y: readFloatComponent(elem[cs:], acc.ComponentType, acc.Normalized),
-			Z: readFloatComponent(elem[2*cs:], acc.ComponentType, acc.Normalized),
-			W: readFloatComponent(elem[3*cs:], acc.ComponentType, acc.Normalized),
+	n := acc.Count
+	out := make([]math3d.Vec4, n)
+	if data != nil && n > 0 {
+		switch acc.ComponentType {
+		case ComponentFloat:
+			if stride == 16 {
+				s := data[:n*16]
+				_ = s[n*16-1]
+				for i := range out {
+					_ = s[15]
+					out[i] = math3d.Vec4{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+						Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+						W: math.Float32frombits(binary.LittleEndian.Uint32(s[12:16])),
+					}
+					s = s[16:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+16 : off+16]
+					_ = b[15]
+					out[i] = math3d.Vec4{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+						Z: math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
+						W: math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
+					}
+					off += stride
+				}
+			}
+		case ComponentUnsignedByte:
+			if acc.Normalized {
+				if stride == 4 {
+					s := data[:n*4]
+					_ = s[n*4-1]
+					for i := range out {
+						_ = s[3]
+						out[i] = math3d.Vec4{
+							X: u8NormLUT[s[0]],
+							Y: u8NormLUT[s[1]],
+							Z: u8NormLUT[s[2]],
+							W: u8NormLUT[s[3]],
+						}
+						s = s[4:]
+					}
+				} else {
+					off := 0
+					for i := range out {
+						b := data[off : off+4 : off+4]
+						_ = b[3]
+						out[i] = math3d.Vec4{
+							X: u8NormLUT[b[0]],
+							Y: u8NormLUT[b[1]],
+							Z: u8NormLUT[b[2]],
+							W: u8NormLUT[b[3]],
+						}
+						off += stride
+					}
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+4 : off+4]
+					_ = b[3]
+					out[i] = math3d.Vec4{
+						X: float32(b[0]),
+						Y: float32(b[1]),
+						Z: float32(b[2]),
+						W: float32(b[3]),
+					}
+					off += stride
+				}
+			}
+		case ComponentUnsignedShort:
+			if acc.Normalized {
+				off := 0
+				for i := range out {
+					b := data[off : off+8 : off+8]
+					_ = b[7]
+					out[i] = math3d.Vec4{
+						X: float32(binary.LittleEndian.Uint16(b[0:2])) / 65535.0,
+						Y: float32(binary.LittleEndian.Uint16(b[2:4])) / 65535.0,
+						Z: float32(binary.LittleEndian.Uint16(b[4:6])) / 65535.0,
+						W: float32(binary.LittleEndian.Uint16(b[6:8])) / 65535.0,
+					}
+					off += stride
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+8 : off+8]
+					_ = b[7]
+					out[i] = math3d.Vec4{
+						X: float32(binary.LittleEndian.Uint16(b[0:2])),
+						Y: float32(binary.LittleEndian.Uint16(b[2:4])),
+						Z: float32(binary.LittleEndian.Uint16(b[4:6])),
+						W: float32(binary.LittleEndian.Uint16(b[6:8])),
+					}
+					off += stride
+				}
+			}
+		default:
+			cs := acc.ComponentType.ByteSize()
+			ct, norm := acc.ComponentType, acc.Normalized
+			off := 0
+			for i := range out {
+				elem := data[off : off+elemSize : off+elemSize]
+				out[i] = math3d.Vec4{
+					X: readFloatComponent(elem[0:], ct, norm),
+					Y: readFloatComponent(elem[cs:], ct, norm),
+					Z: readFloatComponent(elem[2*cs:], ct, norm),
+					W: readFloatComponent(elem[3*cs:], ct, norm),
+				}
+				off += stride
+			}
 		}
 	}
-	if data != nil {
-		for i := range acc.Count {
-			out[i] = decode(data[i*stride : i*stride+elemSize])
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		cs := acc.ComponentType.ByteSize()
+		ct, norm := acc.ComponentType, acc.Normalized
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			out[dstIdx] = math3d.Vec4{
+				X: readFloatComponent(elem[0:], ct, norm),
+				Y: readFloatComponent(elem[cs:], ct, norm),
+				Z: readFloatComponent(elem[2*cs:], ct, norm),
+				W: readFloatComponent(elem[3*cs:], ct, norm),
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		out[dstIdx] = decode(elem)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -2555,25 +3048,62 @@ func (d *Document) ReadMat4(accessorIndex int) ([]math3d.Mat4, error) {
 	if acc.Type != AccessorMat4 {
 		return nil, fmt.Errorf("gltf: accessor %d expected MAT4, got %s", accessorIndex, acc.Type)
 	}
-	cs := acc.ComponentType.ByteSize()
-	out := make([]math3d.Mat4, acc.Count)
-	decode := func(elem []byte) math3d.Mat4 {
-		var m math3d.Mat4
-		for k := range 16 {
-			m[k] = readFloatComponent(elem[k*cs:], acc.ComponentType, acc.Normalized)
+	n := acc.Count
+	out := make([]math3d.Mat4, n)
+	if data != nil && n > 0 {
+		if acc.ComponentType == ComponentFloat {
+			off := 0
+			for i := range out {
+				b := data[off : off+64 : off+64]
+				_ = b[63]
+				out[i] = math3d.Mat4{
+					math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[16:20])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[20:24])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[24:28])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[28:32])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[32:36])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[36:40])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[40:44])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[44:48])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[48:52])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[52:56])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[56:60])),
+					math.Float32frombits(binary.LittleEndian.Uint32(b[60:64])),
+				}
+				off += stride
+			}
+		} else {
+			cs := acc.ComponentType.ByteSize()
+			ct, norm := acc.ComponentType, acc.Normalized
+			off := 0
+			for i := range out {
+				elem := data[off : off+elemSize : off+elemSize]
+				var m math3d.Mat4
+				for k := range 16 {
+					m[k] = readFloatComponent(elem[k*cs:], ct, norm)
+				}
+				out[i] = m
+				off += stride
+			}
 		}
-		return m
 	}
-	if data != nil {
-		for i := range acc.Count {
-			out[i] = decode(data[i*stride : i*stride+elemSize])
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		cs := acc.ComponentType.ByteSize()
+		ct, norm := acc.ComponentType, acc.Normalized
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			var m math3d.Mat4
+			for k := range 16 {
+				m[k] = readFloatComponent(elem[k*cs:], ct, norm)
+			}
+			out[dstIdx] = m
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		out[dstIdx] = decode(elem)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -2594,28 +3124,70 @@ func (d *Document) ReadIndices(accessorIndex int) ([]uint32, error) {
 		return nil, fmt.Errorf("gltf: index accessor %d unsupported componentType %d", accessorIndex, acc.ComponentType)
 	}
 
-	decode := func(elem []byte) uint32 {
+	n := acc.Count
+	out := make([]uint32, n)
+	if data != nil && n > 0 {
 		switch acc.ComponentType {
-		case ComponentUnsignedByte:
-			return uint32(elem[0])
 		case ComponentUnsignedShort:
-			return uint32(binary.LittleEndian.Uint16(elem[:2]))
-		default:
-			return binary.LittleEndian.Uint32(elem[:4])
+			if stride == 2 {
+				s := data[:n*2]
+				_ = s[n*2-1]
+				for i := range out {
+					out[i] = uint32(binary.LittleEndian.Uint16(s[:2]))
+					s = s[2:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					out[i] = uint32(binary.LittleEndian.Uint16(data[off : off+2]))
+					off += stride
+				}
+			}
+		case ComponentUnsignedInt:
+			if stride == 4 {
+				s := data[:n*4]
+				_ = s[n*4-1]
+				for i := range out {
+					out[i] = binary.LittleEndian.Uint32(s[:4])
+					s = s[4:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					out[i] = binary.LittleEndian.Uint32(data[off : off+4])
+					off += stride
+				}
+			}
+		case ComponentUnsignedByte:
+			if stride == 1 {
+				s := data[:n]
+				for i, b := range s {
+					out[i] = uint32(b)
+				}
+			} else {
+				off := 0
+				for i := range out {
+					out[i] = uint32(data[off])
+					off += stride
+				}
+			}
 		}
 	}
-
-	out := make([]uint32, acc.Count)
-	if data != nil {
-		for i := range acc.Count {
-			out[i] = decode(data[i*stride : i*stride+elemSize])
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		ct := acc.ComponentType
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			switch ct {
+			case ComponentUnsignedByte:
+				out[dstIdx] = uint32(elem[0])
+			case ComponentUnsignedShort:
+				out[dstIdx] = uint32(binary.LittleEndian.Uint16(elem[:2]))
+			default:
+				out[dstIdx] = binary.LittleEndian.Uint32(elem[:4])
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		out[dstIdx] = decode(elem)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -2636,29 +3208,74 @@ func (d *Document) ReadJoints(accessorIndex int) ([][4]uint16, error) {
 		return nil, fmt.Errorf("gltf: joints accessor %d unsupported componentType %d", accessorIndex, acc.ComponentType)
 	}
 
-	decode := func(elem []byte) [4]uint16 {
+	n := acc.Count
+	out := make([][4]uint16, n)
+	if data != nil && n > 0 {
 		if acc.ComponentType == ComponentUnsignedByte {
-			return [4]uint16{uint16(elem[0]), uint16(elem[1]), uint16(elem[2]), uint16(elem[3])}
-		}
-		return [4]uint16{
-			binary.LittleEndian.Uint16(elem[0:2]),
-			binary.LittleEndian.Uint16(elem[2:4]),
-			binary.LittleEndian.Uint16(elem[4:6]),
-			binary.LittleEndian.Uint16(elem[6:8]),
+			if stride == 4 {
+				s := data[:n*4]
+				_ = s[n*4-1]
+				for i := range out {
+					_ = s[3]
+					out[i] = [4]uint16{uint16(s[0]), uint16(s[1]), uint16(s[2]), uint16(s[3])}
+					s = s[4:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+4 : off+4]
+					_ = b[3]
+					out[i] = [4]uint16{uint16(b[0]), uint16(b[1]), uint16(b[2]), uint16(b[3])}
+					off += stride
+				}
+			}
+		} else {
+			if stride == 8 {
+				s := data[:n*8]
+				_ = s[n*8-1]
+				for i := range out {
+					_ = s[7]
+					out[i] = [4]uint16{
+						binary.LittleEndian.Uint16(s[0:2]),
+						binary.LittleEndian.Uint16(s[2:4]),
+						binary.LittleEndian.Uint16(s[4:6]),
+						binary.LittleEndian.Uint16(s[6:8]),
+					}
+					s = s[8:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+8 : off+8]
+					_ = b[7]
+					out[i] = [4]uint16{
+						binary.LittleEndian.Uint16(b[0:2]),
+						binary.LittleEndian.Uint16(b[2:4]),
+						binary.LittleEndian.Uint16(b[4:6]),
+						binary.LittleEndian.Uint16(b[6:8]),
+					}
+					off += stride
+				}
+			}
 		}
 	}
-
-	out := make([][4]uint16, acc.Count)
-	if data != nil {
-		for i := range acc.Count {
-			out[i] = decode(data[i*stride : i*stride+elemSize])
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		isU8 := acc.ComponentType == ComponentUnsignedByte
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			if isU8 {
+				out[dstIdx] = [4]uint16{uint16(elem[0]), uint16(elem[1]), uint16(elem[2]), uint16(elem[3])}
+			} else {
+				out[dstIdx] = [4]uint16{
+					binary.LittleEndian.Uint16(elem[0:2]),
+					binary.LittleEndian.Uint16(elem[2:4]),
+					binary.LittleEndian.Uint16(elem[4:6]),
+					binary.LittleEndian.Uint16(elem[6:8]),
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		out[dstIdx] = decode(elem)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -2679,27 +3296,111 @@ func (d *Document) ReadWeights(accessorIndex int) ([]math3d.Vec4, error) {
 		return nil, fmt.Errorf("gltf: weights accessor %d unsupported componentType %d", accessorIndex, acc.ComponentType)
 	}
 	// Per glTF 2.0 spec, integer WEIGHTS_n accessors are normalized to [0, 1].
-	normalized := acc.Normalized || acc.ComponentType != ComponentFloat
-	cs := acc.ComponentType.ByteSize()
-	decode := func(elem []byte) math3d.Vec4 {
-		return math3d.Vec4{
-			X: readFloatComponent(elem[0:], acc.ComponentType, normalized),
-			Y: readFloatComponent(elem[cs:], acc.ComponentType, normalized),
-			Z: readFloatComponent(elem[2*cs:], acc.ComponentType, normalized),
-			W: readFloatComponent(elem[3*cs:], acc.ComponentType, normalized),
+	n := acc.Count
+	out := make([]math3d.Vec4, n)
+	if data != nil && n > 0 {
+		switch acc.ComponentType {
+		case ComponentFloat:
+			if stride == 16 {
+				s := data[:n*16]
+				_ = s[n*16-1]
+				for i := range out {
+					_ = s[15]
+					out[i] = math3d.Vec4{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+						Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+						W: math.Float32frombits(binary.LittleEndian.Uint32(s[12:16])),
+					}
+					s = s[16:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+16 : off+16]
+					_ = b[15]
+					out[i] = math3d.Vec4{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+						Z: math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
+						W: math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
+					}
+					off += stride
+				}
+			}
+		case ComponentUnsignedByte:
+			if stride == 4 {
+				s := data[:n*4]
+				_ = s[n*4-1]
+				for i := range out {
+					_ = s[3]
+					out[i] = math3d.Vec4{
+						X: u8NormLUT[s[0]],
+						Y: u8NormLUT[s[1]],
+						Z: u8NormLUT[s[2]],
+						W: u8NormLUT[s[3]],
+					}
+					s = s[4:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+4 : off+4]
+					_ = b[3]
+					out[i] = math3d.Vec4{
+						X: u8NormLUT[b[0]],
+						Y: u8NormLUT[b[1]],
+						Z: u8NormLUT[b[2]],
+						W: u8NormLUT[b[3]],
+					}
+					off += stride
+				}
+			}
+		case ComponentUnsignedShort:
+			if stride == 8 {
+				s := data[:n*8]
+				_ = s[n*8-1]
+				for i := range out {
+					_ = s[7]
+					out[i] = math3d.Vec4{
+						X: float32(binary.LittleEndian.Uint16(s[0:2])) / 65535.0,
+						Y: float32(binary.LittleEndian.Uint16(s[2:4])) / 65535.0,
+						Z: float32(binary.LittleEndian.Uint16(s[4:6])) / 65535.0,
+						W: float32(binary.LittleEndian.Uint16(s[6:8])) / 65535.0,
+					}
+					s = s[8:]
+				}
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+8 : off+8]
+					_ = b[7]
+					out[i] = math3d.Vec4{
+						X: float32(binary.LittleEndian.Uint16(b[0:2])) / 65535.0,
+						Y: float32(binary.LittleEndian.Uint16(b[2:4])) / 65535.0,
+						Z: float32(binary.LittleEndian.Uint16(b[4:6])) / 65535.0,
+						W: float32(binary.LittleEndian.Uint16(b[6:8])) / 65535.0,
+					}
+					off += stride
+				}
+			}
 		}
 	}
-	out := make([]math3d.Vec4, acc.Count)
-	if data != nil {
-		for i := range acc.Count {
-			out[i] = decode(data[i*stride : i*stride+elemSize])
+	if acc.Sparse != nil && acc.Sparse.Count != 0 {
+		normalized := acc.Normalized || acc.ComponentType != ComponentFloat
+		cs := acc.ComponentType.ByteSize()
+		ct := acc.ComponentType
+		if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
+			out[dstIdx] = math3d.Vec4{
+				X: readFloatComponent(elem[0:], ct, normalized),
+				Y: readFloatComponent(elem[cs:], ct, normalized),
+				Z: readFloatComponent(elem[2*cs:], ct, normalized),
+				W: readFloatComponent(elem[3*cs:], ct, normalized),
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if err := d.applySparse(acc, elemSize, func(dstIdx int, elem []byte) error {
-		out[dstIdx] = decode(elem)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return out, nil
 }

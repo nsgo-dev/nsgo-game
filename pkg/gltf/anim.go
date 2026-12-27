@@ -3,7 +3,6 @@ package gltf
 import (
 	"encoding/json"
 	"math"
-	"sort"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
@@ -160,7 +159,16 @@ func (ch *AnimationChannel) Sample(t float32) ChannelSample {
 	}
 
 	// Find largest i such that Times[i] <= t < Times[i+1].
-	i := sort.Search(n, func(k int) bool { return ch.Times[k] > t }) - 1
+	lo, hi := 0, n
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if ch.Times[mid] <= t {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	i := lo - 1
 	if i < 0 {
 		i = 0
 	}
@@ -189,17 +197,24 @@ func (ch *AnimationChannel) Sample(t float32) ChannelSample {
 		s2 := s * s
 		s3 := s2 * s
 		h00 := 2*s3 - 3*s2 + 1
-		h10 := s3 - 2*s2 + s
+		h10dt := (s3 - 2*s2 + s) * dt
 		h01 := -2*s3 + 3*s2
-		h11 := s3 - s2
+		h11dt := (s3 - s2) * dt
 
-		buf := make([]float32, stride)
+		var stackBuf [4]float32
+		var buf []float32
+		if stride <= len(stackBuf) {
+			buf = stackBuf[:stride]
+		} else {
+			buf = make([]float32, stride)
+		}
+		vals := ch.Values
 		for k := range stride {
-			v0 := ch.Values[v0Off+k]
-			b0 := ch.Values[b0Off+k]
-			a1 := ch.Values[a1Off+k]
-			v1 := ch.Values[v1Off+k]
-			buf[k] = h00*v0 + h10*dt*b0 + h01*v1 + h11*dt*a1
+			v0 := vals[v0Off+k]
+			b0 := vals[b0Off+k]
+			a1 := vals[a1Off+k]
+			v1 := vals[v1Off+k]
+			buf[k] = h00*v0 + h10dt*b0 + h01*v1 + h11dt*a1
 		}
 		return fillSample(sample, buf)
 	}

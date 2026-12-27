@@ -526,11 +526,12 @@ func grow(dst []byte, n int) []byte {
 }
 
 func putVec3(b []byte, v math3d.Vec3) {
-	binary.LittleEndian.PutUint32(b[0:], math.Float32bits(v.X))
-	binary.LittleEndian.PutUint32(b[4:], math.Float32bits(v.Y))
-	binary.LittleEndian.PutUint32(b[8:], math.Float32bits(v.Z))
+	_ = b[11]
+	binary.LittleEndian.PutUint32(b[0:4], math.Float32bits(v.X))
+	binary.LittleEndian.PutUint32(b[4:8], math.Float32bits(v.Y))
+	binary.LittleEndian.PutUint32(b[8:12], math.Float32bits(v.Z))
 }
 
-func finite(f float32) bool { return !math.IsNaN(float64(f)) && !math.IsInf(float64(f), 0) }
+func finite(f float32) bool { return math.Float32bits(f)&0x7f800000 != 0x7f800000 }
 
 func finite3(v math3d.Vec3) bool { return finite(v.X) && finite(v.Y) && finite(v.Z) }

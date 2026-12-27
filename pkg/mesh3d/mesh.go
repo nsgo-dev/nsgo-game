@@ -147,13 +147,15 @@ func (m Mesh) Validate() error {
 			}
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(m.Custom)) {
-		a := m.Custom[name]
-		if !strings.HasPrefix(name, "_") {
-			return fmt.Errorf("%w: custom attribute %q does not start with an underscore", ErrInvalidMesh, name)
-		}
-		if err := a.Validate(n); err != nil {
-			return fmt.Errorf("custom attribute %q: %w", name, err)
+	if len(m.Custom) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(m.Custom)) {
+			a := m.Custom[name]
+			if !strings.HasPrefix(name, "_") {
+				return fmt.Errorf("%w: custom attribute %q does not start with an underscore", ErrInvalidMesh, name)
+			}
+			if err := a.Validate(n); err != nil {
+				return fmt.Errorf("custom attribute %q: %w", name, err)
+			}
 		}
 	}
 	var elemCount uint64
@@ -203,11 +205,32 @@ func (m Mesh) Uses32BitIndices() bool {
 
 // Bounds returns the axis-aligned box around m's positions, or [math3d.AABBEmpty] when m has none.
 func (m Mesh) Bounds() math3d.AABB {
-	b := math3d.AABBEmpty()
-	for _, p := range m.Positions {
-		b = b.ExpandPoint(p)
+	if len(m.Positions) == 0 {
+		return math3d.AABBEmpty()
 	}
-	return b
+	minV := m.Positions[0]
+	maxV := m.Positions[0]
+	for _, p := range m.Positions[1:] {
+		if p.X < minV.X {
+			minV.X = p.X
+		}
+		if p.Y < minV.Y {
+			minV.Y = p.Y
+		}
+		if p.Z < minV.Z {
+			minV.Z = p.Z
+		}
+		if p.X > maxV.X {
+			maxV.X = p.X
+		}
+		if p.Y > maxV.Y {
+			maxV.Y = p.Y
+		}
+		if p.Z > maxV.Z {
+			maxV.Z = p.Z
+		}
+	}
+	return math3d.AABB{Min: minV, Max: maxV}
 }
 
 // VertexDataSize returns the byte length [Mesh.AppendVertexData] appends.
@@ -224,24 +247,81 @@ func (m Mesh) IndexDataSize() int {
 
 // AppendVertexData appends m's vertices to dst in the little-endian interleaved layout of [VertexStride] bytes per vertex at [PositionOffset], [NormalOffset] and [UVOffset] and returns the extended slice. Missing normals and UVs are written as zeros. It allocates only when dst lacks capacity for [Mesh.VertexDataSize] more bytes. It does not validate m: call [Mesh.Validate] first, because for a mesh that fails it the bytes written are unspecified (normals or UVs whose count does not match the positions, for example, are written as zeros).
 func (m Mesh) AppendVertexData(dst []byte) []byte {
+	n := len(m.Positions)
+	if n == 0 {
+		return dst
+	}
 	start := len(dst)
-	dst = grow(dst, m.VertexDataSize())
+	dst = grow(dst, n*VertexStride)
 	out := dst[start:]
-	hasNormals := len(m.Normals) == len(m.Positions)
-	hasUVs := len(m.UVs) == len(m.Positions)
-	for i, p := range m.Positions {
-		v := out[i*VertexStride : (i+1)*VertexStride]
-		putVec3(v[PositionOffset:], p)
-		if hasNormals {
-			putVec3(v[NormalOffset:], m.Normals[i])
-		} else {
-			clear(v[NormalOffset:UVOffset])
+	pos := m.Positions
+	hasNormals := len(m.Normals) == n
+	hasUVs := len(m.UVs) == n
+
+	switch {
+	case hasNormals && hasUVs:
+		nrm := m.Normals[:n]
+		uvs := m.UVs[:n]
+		_ = out[n*VertexStride-1]
+		for i, p := range pos {
+			nr := nrm[i]
+			uv := uvs[i]
+			v := out[:VertexStride:VertexStride]
+			_ = v[31]
+			binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+			binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+			binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
+			binary.LittleEndian.PutUint32(v[12:16], math.Float32bits(nr.X))
+			binary.LittleEndian.PutUint32(v[16:20], math.Float32bits(nr.Y))
+			binary.LittleEndian.PutUint32(v[20:24], math.Float32bits(nr.Z))
+			binary.LittleEndian.PutUint32(v[24:28], math.Float32bits(uv.X))
+			binary.LittleEndian.PutUint32(v[28:32], math.Float32bits(uv.Y))
+			out = out[VertexStride:]
 		}
-		if hasUVs {
-			binary.LittleEndian.PutUint32(v[UVOffset:], math.Float32bits(m.UVs[i].X))
-			binary.LittleEndian.PutUint32(v[UVOffset+4:], math.Float32bits(m.UVs[i].Y))
-		} else {
-			clear(v[UVOffset:VertexStride])
+	case hasNormals:
+		nrm := m.Normals[:n]
+		_ = out[n*VertexStride-1]
+		for i, p := range pos {
+			nr := nrm[i]
+			v := out[:VertexStride:VertexStride]
+			_ = v[31]
+			binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+			binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+			binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
+			binary.LittleEndian.PutUint32(v[12:16], math.Float32bits(nr.X))
+			binary.LittleEndian.PutUint32(v[16:20], math.Float32bits(nr.Y))
+			binary.LittleEndian.PutUint32(v[20:24], math.Float32bits(nr.Z))
+			binary.LittleEndian.PutUint64(v[24:32], 0)
+			out = out[VertexStride:]
+		}
+	case hasUVs:
+		uvs := m.UVs[:n]
+		_ = out[n*VertexStride-1]
+		for i, p := range pos {
+			uv := uvs[i]
+			v := out[:VertexStride:VertexStride]
+			_ = v[31]
+			binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+			binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+			binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
+			binary.LittleEndian.PutUint64(v[12:20], 0)
+			binary.LittleEndian.PutUint32(v[20:24], 0)
+			binary.LittleEndian.PutUint32(v[24:28], math.Float32bits(uv.X))
+			binary.LittleEndian.PutUint32(v[28:32], math.Float32bits(uv.Y))
+			out = out[VertexStride:]
+		}
+	default:
+		_ = out[n*VertexStride-1]
+		for _, p := range pos {
+			v := out[:VertexStride:VertexStride]
+			_ = v[31]
+			binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+			binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+			binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
+			binary.LittleEndian.PutUint64(v[12:20], 0)
+			binary.LittleEndian.PutUint64(v[20:28], 0)
+			binary.LittleEndian.PutUint32(v[28:32], 0)
+			out = out[VertexStride:]
 		}
 	}
 	return dst
@@ -249,19 +329,29 @@ func (m Mesh) AppendVertexData(dst []byte) []byte {
 
 // AppendIndexData appends m's indices to dst at the width [Mesh.Uses32BitIndices] selects, little-endian and zero-padded to [Mesh.IndexDataSize], and returns the extended slice. It appends nothing for a non-indexed mesh and allocates only when dst lacks capacity. It does not validate m: call [Mesh.Validate] first, because for a mesh that fails it the bytes written are unspecified (an out-of-range index is truncated to the index width, for example).
 func (m Mesh) AppendIndexData(dst []byte) []byte {
+	n := len(m.Indices)
+	if n == 0 {
+		return dst
+	}
 	start := len(dst)
 	dst = grow(dst, m.IndexDataSize())
 	out := dst[start:]
 	if m.Uses32BitIndices() {
-		for i, idx := range m.Indices {
-			binary.LittleEndian.PutUint32(out[i*4:], idx)
+		s := out[:n*4]
+		_ = s[n*4-1]
+		for _, idx := range m.Indices {
+			binary.LittleEndian.PutUint32(s[:4], idx)
+			s = s[4:]
 		}
 		return dst
 	}
-	for i, idx := range m.Indices {
-		binary.LittleEndian.PutUint16(out[i*2:], uint16(idx))
+	s := out[:n*2]
+	_ = s[n*2-1]
+	for _, idx := range m.Indices {
+		binary.LittleEndian.PutUint16(s[:2], uint16(idx))
+		s = s[2:]
 	}
-	clear(out[len(m.Indices)*2:])
+	clear(out[n*2:])
 	return dst
 }
 
@@ -275,11 +365,12 @@ func grow(dst []byte, n int) []byte {
 }
 
 func putVec3(b []byte, v math3d.Vec3) {
-	binary.LittleEndian.PutUint32(b[0:], math.Float32bits(v.X))
-	binary.LittleEndian.PutUint32(b[4:], math.Float32bits(v.Y))
-	binary.LittleEndian.PutUint32(b[8:], math.Float32bits(v.Z))
+	_ = b[11]
+	binary.LittleEndian.PutUint32(b[0:4], math.Float32bits(v.X))
+	binary.LittleEndian.PutUint32(b[4:8], math.Float32bits(v.Y))
+	binary.LittleEndian.PutUint32(b[8:12], math.Float32bits(v.Z))
 }
 
-func finite(f float32) bool { return !math.IsNaN(float64(f)) && !math.IsInf(float64(f), 0) }
+func finite(f float32) bool { return math.Float32bits(f)&0x7f800000 != 0x7f800000 }
 
 func finite3(v math3d.Vec3) bool { return finite(v.X) && finite(v.Y) && finite(v.Z) }

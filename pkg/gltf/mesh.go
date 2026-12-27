@@ -132,8 +132,16 @@ func EvaluateMorphPositions(prim Primitive, weights []float32, out []math3d.Vec3
 		}
 		deltas := prim.Targets[k].Positions
 		m := min(n, len(deltas))
-		for i := range m {
-			out[i] = out[i].Add(deltas[i].Scale(w))
+		if m == 0 {
+			continue
+		}
+		dst := out[:m]
+		src := deltas[:m]
+		for i := range dst {
+			d := src[i]
+			dst[i].X += d.X * w
+			dst[i].Y += d.Y * w
+			dst[i].Z += d.Z * w
 		}
 	}
 	return out
@@ -163,11 +171,17 @@ func EvaluateMorphNormals(prim Primitive, weights []float32, out []math3d.Vec3) 
 		}
 		deltas := prim.Targets[k].Normals
 		m := min(n, len(deltas))
-		if m > 0 {
-			morphed = true
+		if m == 0 {
+			continue
 		}
-		for i := range m {
-			out[i] = out[i].Add(deltas[i].Scale(w))
+		morphed = true
+		dst := out[:m]
+		src := deltas[:m]
+		for i := range dst {
+			d := src[i]
+			dst[i].X += d.X * w
+			dst[i].Y += d.Y * w
+			dst[i].Z += d.Z * w
 		}
 	}
 	if morphed {
@@ -179,68 +193,179 @@ func EvaluateMorphNormals(prim Primitive, weights []float32, out []math3d.Vec3) 
 }
 
 func computeAABB(positions []math3d.Vec3) math3d.AABB {
-	box := math3d.AABBEmpty()
-	for _, p := range positions {
-		box = box.ExpandPoint(p)
+	if len(positions) == 0 {
+		return math3d.AABBEmpty()
 	}
-	return box
+	minV := positions[0]
+	maxV := positions[0]
+	for _, p := range positions[1:] {
+		if p.X < minV.X {
+			minV.X = p.X
+		}
+		if p.Y < minV.Y {
+			minV.Y = p.Y
+		}
+		if p.Z < minV.Z {
+			minV.Z = p.Z
+		}
+		if p.X > maxV.X {
+			maxV.X = p.X
+		}
+		if p.Y > maxV.Y {
+			maxV.Y = p.Y
+		}
+		if p.Z > maxV.Z {
+			maxV.Z = p.Z
+		}
+	}
+	return math3d.AABB{Min: minV, Max: maxV}
 }
 
 // DrawableTriangles returns the geometry of the default scene's drawable nodes (see [Document.DrawableNodes]) as one indexed triangle list in world space, with triangle strips and fans expanded and the winding of mirrored nodes reversed so every triangle keeps its outward front face. Points and lines are left out, and a document without triangles returns nil slices.
 func (d *Document) DrawableTriangles() (positions []math3d.Vec3, indices []uint32) {
-	for _, ni := range d.DrawableNodes() {
-		node := &d.Nodes[ni]
-		world := node.WorldMatrix
-		flip := world.Det() < 0
-		for _, prim := range d.Meshes[node.Mesh].Primitives {
+	nodes := d.DrawableNodes()
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	// Pre-calculate upper-bound vertex and index capacities to avoid repeated slice reallocations.
+	var estPos, estIdx int
+	for _, ni := range nodes {
+		for pi := range d.Meshes[d.Nodes[ni].Mesh].Primitives {
+			prim := &d.Meshes[d.Nodes[ni].Mesh].Primitives[pi]
 			count := len(prim.Positions)
 			if prim.Indices != nil {
 				count = len(prim.Indices)
 			}
-			at := func(i int) uint32 {
-				if prim.Indices != nil {
-					return prim.Indices[i]
-				}
-				return uint32(i)
-			}
-			base := uint32(len(positions))
-			n := uint32(len(prim.Positions))
-			added := false
-			emit := func(a, b, c uint32) {
-				if a >= n || b >= n || c >= n {
-					return
-				}
-				if flip {
-					b, c = c, b
-				}
-				indices = append(indices, base+a, base+b, base+c)
-				added = true
-			}
+			var triIdx int
 			switch prim.Mode {
 			case ModeTriangles:
-				for i := 0; i+2 < count; i += 3 {
-					emit(at(i), at(i+1), at(i+2))
-				}
-			case ModeTriangleStrip:
-				for i := 0; i+2 < count; i++ {
-					if i%2 == 0 {
-						emit(at(i), at(i+1), at(i+2))
-					} else {
-						emit(at(i+1), at(i), at(i+2))
-					}
-				}
-			case ModeTriangleFan:
-				for i := 1; i+1 < count; i++ {
-					emit(at(0), at(i), at(i+1))
+				triIdx = (count / 3) * 3
+			case ModeTriangleStrip, ModeTriangleFan:
+				if count >= 3 {
+					triIdx = (count - 2) * 3
 				}
 			}
-			if !added {
+			if triIdx > 0 {
+				estPos += len(prim.Positions)
+				estIdx += triIdx
+			}
+		}
+	}
+	if estIdx == 0 {
+		return nil, nil
+	}
+	positions = make([]math3d.Vec3, 0, estPos)
+	indices = make([]uint32, 0, estIdx)
+
+	for _, ni := range nodes {
+		node := &d.Nodes[ni]
+		world := node.WorldMatrix
+		flip := world.Det() < 0
+		prims := d.Meshes[node.Mesh].Primitives
+		for pi := range prims {
+			prim := &prims[pi]
+			n := uint32(len(prim.Positions))
+			base := uint32(len(positions))
+			prevIdxLen := len(indices)
+
+			if prim.Indices != nil {
+				src := prim.Indices
+				count := len(src)
+				switch prim.Mode {
+				case ModeTriangles:
+					if !flip {
+						for i := 0; i+2 < count; i += 3 {
+							a, b, c := src[i], src[i+1], src[i+2]
+							if a < n && b < n && c < n {
+								indices = append(indices, base+a, base+b, base+c)
+							}
+						}
+					} else {
+						for i := 0; i+2 < count; i += 3 {
+							a, b, c := src[i], src[i+1], src[i+2]
+							if a < n && b < n && c < n {
+								indices = append(indices, base+a, base+c, base+b)
+							}
+						}
+					}
+				case ModeTriangleStrip:
+					for i := 0; i+2 < count; i++ {
+						var a, b, c uint32
+						if i%2 == 0 {
+							a, b, c = src[i], src[i+1], src[i+2]
+						} else {
+							a, b, c = src[i+1], src[i], src[i+2]
+						}
+						if a < n && b < n && c < n {
+							if flip {
+								b, c = c, b
+							}
+							indices = append(indices, base+a, base+b, base+c)
+						}
+					}
+				case ModeTriangleFan:
+					if count >= 3 {
+						a := src[0]
+						if a < n {
+							for i := 1; i+1 < count; i++ {
+								b, c := src[i], src[i+1]
+								if b < n && c < n {
+									if flip {
+										b, c = c, b
+									}
+									indices = append(indices, base+a, base+b, base+c)
+								}
+							}
+						}
+					}
+				}
+			} else {
+				count := len(prim.Positions)
+				switch prim.Mode {
+				case ModeTriangles:
+					if !flip {
+						for i := 0; i+2 < count; i += 3 {
+							indices = append(indices, base+uint32(i), base+uint32(i+1), base+uint32(i+2))
+						}
+					} else {
+						for i := 0; i+2 < count; i += 3 {
+							indices = append(indices, base+uint32(i), base+uint32(i+2), base+uint32(i+1))
+						}
+					}
+				case ModeTriangleStrip:
+					for i := 0; i+2 < count; i++ {
+						var a, b, c uint32
+						if i%2 == 0 {
+							a, b, c = uint32(i), uint32(i+1), uint32(i+2)
+						} else {
+							a, b, c = uint32(i+1), uint32(i), uint32(i+2)
+						}
+						if flip {
+							b, c = c, b
+						}
+						indices = append(indices, base+a, base+b, base+c)
+					}
+				case ModeTriangleFan:
+					for i := 1; i+1 < count; i++ {
+						b, c := uint32(i), uint32(i+1)
+						if flip {
+							b, c = c, b
+						}
+						indices = append(indices, base, base+b, base+c)
+					}
+				}
+			}
+
+			if len(indices) == prevIdxLen {
 				continue
 			}
 			for _, p := range prim.Positions {
 				positions = append(positions, world.TransformPoint(p))
 			}
 		}
+	}
+	if len(indices) == 0 {
+		return nil, nil
 	}
 	return positions, indices
 }

@@ -1,9 +1,6 @@
 package render3d
 
 import (
-	"encoding/binary"
-	"math"
-
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -56,20 +53,11 @@ func (u *CameraUniform) Encode(dst []byte) []byte {
 		panic("render3d: CameraUniform.Encode: dst shorter than CameraUniformSize")
 	}
 	dst = dst[:CameraUniformSize]
-	off := 0
-	put := func(f float32) {
-		binary.LittleEndian.PutUint32(dst[off:], math.Float32bits(f))
-		off += 4
-	}
-	for _, m := range [...]*math3d.Mat4{&u.View, &u.Proj, &u.ViewProj} {
-		for _, f := range m {
-			put(f)
-		}
-	}
-	put(u.Eye.X)
-	put(u.Eye.Y)
-	put(u.Eye.Z)
-	put(u.Eye.W)
+	_ = dst[CameraUniformSize-1]
+	putMat4(dst[0:64], &u.View)
+	putMat4(dst[64:128], &u.Proj)
+	putMat4(dst[128:192], &u.ViewProj)
+	putVec4(dst[192:208], u.Eye)
 	return dst
 }
 

@@ -660,64 +660,71 @@ func validateSceneRefs(doc *SceneDoc) error {
 		}
 		return fieldErr([]string{field}, "sceneformat: overrides, layerOverrides and parameterValues require inherits")
 	}
-	for _, name := range slices.Sorted(maps.Keys(doc.ParameterValues)) {
-		if strings.TrimSpace(name) == "" {
-			return fieldErr([]string{"parameterValues"}, "sceneformat: parameterValues contains an empty parameter name")
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(doc.LayerOverrides)) {
-		if name == "" {
-			return fieldErr([]string{"layerOverrides"}, "sceneformat: layerOverrides contains an empty layer name")
-		}
-		lp := []string{"layerOverrides", name}
-		lo := doc.LayerOverrides[name]
-		switch lo.Space {
-		case "", SpaceWorld, SpaceScreen:
-		default:
-			return fieldErr(at(lp, "space"), "sceneformat: layerOverrides %q has invalid space %q (want %q or %q)", name, lo.Space, SpaceWorld, SpaceScreen)
-		}
-		if err := validateLayerOverrideParallax(doc.Version, lp, fmt.Sprintf("layerOverrides %q", name), lo); err != nil {
-			return err
-		}
-		var loFollowScale float32
-		if lo.FollowViewportScale != nil {
-			loFollowScale = *lo.FollowViewportScale
-		}
-		if err := validateLayerCameraControls(lp, fmt.Sprintf("layerOverrides %q", name), lo.LimitBeginX, lo.LimitBeginY, lo.LimitEndX, lo.LimitEndY, loFollowScale); err != nil {
-			return err
-		}
-		if lo.LightMask != nil && doc.Version < 4 {
-			return fieldErr(at(lp, "lightMask"), "sceneformat: layerOverrides %q: lightMask needs version 4, not %d", name, doc.Version)
-		}
-		var loTint string
-		if lo.Tint != nil {
-			loTint = *lo.Tint
-		}
-		var loAutoX, loAutoY, loRot float32
-		if lo.AutoscrollX != nil {
-			loAutoX = *lo.AutoscrollX
-		}
-		if lo.AutoscrollY != nil {
-			loAutoY = *lo.AutoscrollY
-		}
-		if lo.Rotation != nil {
-			loRot = *lo.Rotation
-		}
-		var loVis []string
-		if lo.VisibilityLayers != nil {
-			loVis = *lo.VisibilityLayers
-		}
-		if err := validateLayerAppearance(lp, fmt.Sprintf("layerOverrides %q", name), loTint, lo.Opacity, loAutoX, loAutoY, lo.Scale, loRot, loVis); err != nil {
-			return err
-		}
-		if lo.YSortOrigin != nil && !isFinite(*lo.YSortOrigin) {
-			return fieldErr(at(lp, "ySortOrigin"), "sceneformat: layerOverrides %q has non-finite ySortOrigin", name)
-		}
-		if lo.Tilemap != nil {
-			if err := validateTilemap(doc.Version, at(lp, "tilemap"), fmt.Sprintf("layerOverrides %q tilemap", name), lo.Tilemap, true, doc.Tilemaps, false); err != nil {
-				return err
+	if len(doc.ParameterValues) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(doc.ParameterValues)) {
+			if strings.TrimSpace(name) == "" {
+				return fieldErr([]string{"parameterValues"}, "sceneformat: parameterValues contains an empty parameter name")
 			}
 		}
+	}
+	if len(doc.LayerOverrides) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(doc.LayerOverrides)) {
+			if name == "" {
+				return fieldErr([]string{"layerOverrides"}, "sceneformat: layerOverrides contains an empty layer name")
+			}
+			lp := []string{"layerOverrides", name}
+			lo := doc.LayerOverrides[name]
+			switch lo.Space {
+			case "", SpaceWorld, SpaceScreen:
+			default:
+				return fieldErr(at(lp, "space"), "sceneformat: layerOverrides %q has invalid space %q (want %q or %q)", name, lo.Space, SpaceWorld, SpaceScreen)
+			}
+			if err := validateLayerOverrideParallax(doc.Version, lp, fmt.Sprintf("layerOverrides %q", name), lo); err != nil {
+				return err
+			}
+			var loFollowScale float32
+			if lo.FollowViewportScale != nil {
+				loFollowScale = *lo.FollowViewportScale
+			}
+			if err := validateLayerCameraControls(lp, fmt.Sprintf("layerOverrides %q", name), lo.LimitBeginX, lo.LimitBeginY, lo.LimitEndX, lo.LimitEndY, loFollowScale); err != nil {
+				return err
+			}
+			if lo.LightMask != nil && doc.Version < 4 {
+				return fieldErr(at(lp, "lightMask"), "sceneformat: layerOverrides %q: lightMask needs version 4, not %d", name, doc.Version)
+			}
+			var loTint string
+			if lo.Tint != nil {
+				loTint = *lo.Tint
+			}
+			var loAutoX, loAutoY, loRot float32
+			if lo.AutoscrollX != nil {
+				loAutoX = *lo.AutoscrollX
+			}
+			if lo.AutoscrollY != nil {
+				loAutoY = *lo.AutoscrollY
+			}
+			if lo.Rotation != nil {
+				loRot = *lo.Rotation
+			}
+			var loVis []string
+			if lo.VisibilityLayers != nil {
+				loVis = *lo.VisibilityLayers
+			}
+			if err := validateLayerAppearance(lp, fmt.Sprintf("layerOverrides %q", name), loTint, lo.Opacity, loAutoX, loAutoY, lo.Scale, loRot, loVis); err != nil {
+				return err
+			}
+			if lo.YSortOrigin != nil && !isFinite(*lo.YSortOrigin) {
+				return fieldErr(at(lp, "ySortOrigin"), "sceneformat: layerOverrides %q has non-finite ySortOrigin", name)
+			}
+			if lo.Tilemap != nil {
+				if err := validateTilemap(doc.Version, at(lp, "tilemap"), fmt.Sprintf("layerOverrides %q tilemap", name), lo.Tilemap, true, doc.Tilemaps, false); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if len(doc.Overrides) == 0 {
+		return nil
 	}
 	return validateOverrides(doc.Version, []string{"overrides"}, "overrides", doc.Overrides)
 }
@@ -747,24 +754,34 @@ func validateInstance(version int, path []string, layer string, o *ObjectDoc) er
 	if !validFilePath(o.Scene) {
 		return fieldErr(at(path, "scene"), "sceneformat: %s scene %q must be a slash-separated path relative to the project root", where, o.Scene)
 	}
-	for _, name := range slices.Sorted(maps.Keys(o.Parameters)) {
-		if strings.TrimSpace(name) == "" {
-			return fieldErr(at(path, "parameters"), "sceneformat: %s parameters contains an empty parameter name", where)
+	if len(o.Parameters) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(o.Parameters)) {
+			if strings.TrimSpace(name) == "" {
+				return fieldErr(at(path, "parameters"), "sceneformat: %s parameters contains an empty parameter name", where)
+			}
 		}
+	}
+	if len(o.Overrides) == 0 {
+		return nil
 	}
 	return validateOverrides(version, at(path, "overrides"), where+" overrides", o.Overrides)
 }
 
 // validateOverrides checks every override's values; path leads to the map in the document and where names it in errors.
 func validateOverrides(version int, path []string, where string, ovs map[string]ObjectOverride) error {
+	if len(ovs) == 0 {
+		return nil
+	}
 	for _, id := range slices.Sorted(maps.Keys(ovs)) {
 		if id == "" {
 			return fieldErr(path, "sceneformat: %s contains an empty object id", where)
 		}
 		ov := ovs[id]
-		for _, name := range slices.Sorted(maps.Keys(ov.Parameters)) {
-			if strings.TrimSpace(name) == "" {
-				return fieldErr(at(path, id, "parameters"), "sceneformat: %s %q parameters contains an empty parameter name", where, id)
+		if len(ov.Parameters) > 0 {
+			for _, name := range slices.Sorted(maps.Keys(ov.Parameters)) {
+				if strings.TrimSpace(name) == "" {
+					return fieldErr(at(path, id, "parameters"), "sceneformat: %s %q parameters contains an empty parameter name", where, id)
+				}
 			}
 		}
 		op := at(path, id)

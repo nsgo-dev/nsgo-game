@@ -2782,28 +2782,59 @@ func Encode(doc *SceneDoc) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// canonicalTilemaps returns doc, which validates, for encoding with every row of its layered grids written as FormatTileRow writes it, so that a row a person aligned with extra spaces or wrote with its flip letters in another order is saved in one form. doc is not changed: the copy shares everything but the tilemaps and layers it rewrites.
+// canonicalTilemaps returns doc, which validates, for encoding with every row of its layered grids written as FormatTileRow writes it, so that a row a person aligned with extra spaces or wrote with its flip letters in another order is saved in one form. doc is not changed: when no tilemap has tile layers, doc is returned unchanged.
 func canonicalTilemaps(doc *SceneDoc) *SceneDoc {
-	out := *doc
-	if doc.Tilemaps != nil {
-		out.Tilemaps = make(map[string]*TilemapDoc, len(doc.Tilemaps))
-		for name, tm := range doc.Tilemaps {
-			out.Tilemaps[name] = canonicalTilemap(tm)
+	changed := false
+	var tilemaps map[string]*TilemapDoc
+	for name, tm := range doc.Tilemaps {
+		if tm != nil && len(tm.TileLayers) > 0 {
+			if !changed {
+				tilemaps = make(map[string]*TilemapDoc, len(doc.Tilemaps))
+				for k, v := range doc.Tilemaps {
+					tilemaps[k] = v
+				}
+				changed = true
+			}
+			tilemaps[name] = canonicalTilemap(tm)
 		}
 	}
-	if doc.LayerOverrides != nil {
-		out.LayerOverrides = make(map[string]LayerOverride, len(doc.LayerOverrides))
-		for name, lo := range doc.LayerOverrides {
+	var layerOverrides map[string]LayerOverride
+	for name, lo := range doc.LayerOverrides {
+		if lo.Tilemap != nil && len(lo.Tilemap.TileLayers) > 0 {
+			if layerOverrides == nil {
+				layerOverrides = make(map[string]LayerOverride, len(doc.LayerOverrides))
+				for k, v := range doc.LayerOverrides {
+					layerOverrides[k] = v
+				}
+				changed = true
+			}
 			lo.Tilemap = canonicalTilemap(lo.Tilemap)
-			out.LayerOverrides[name] = lo
+			layerOverrides[name] = lo
 		}
 	}
-	if doc.Layers != nil {
-		out.Layers = make([]LayerDoc, len(doc.Layers))
-		for i, l := range doc.Layers {
-			l.Tilemap = canonicalTilemap(l.Tilemap)
-			out.Layers[i] = l
+	var layers []LayerDoc
+	for i := range doc.Layers {
+		if doc.Layers[i].Tilemap != nil && len(doc.Layers[i].Tilemap.TileLayers) > 0 {
+			if layers == nil {
+				layers = make([]LayerDoc, len(doc.Layers))
+				copy(layers, doc.Layers)
+				changed = true
+			}
+			layers[i].Tilemap = canonicalTilemap(doc.Layers[i].Tilemap)
 		}
+	}
+	if !changed {
+		return doc
+	}
+	out := *doc
+	if tilemaps != nil {
+		out.Tilemaps = tilemaps
+	}
+	if layerOverrides != nil {
+		out.LayerOverrides = layerOverrides
+	}
+	if layers != nil {
+		out.Layers = layers
 	}
 	return &out
 }
@@ -3023,6 +3054,7 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	layerNames := make(map[string]struct{}, len(doc.Layers))
 	objectIDs := make(map[string]struct{}, totalObjs)
 	currentCameraID := ""
+	var seen validateSeen
 	var pathBuf [32]string
 	for i := range doc.Layers {
 		l := &doc.Layers[i]
@@ -3040,14 +3072,20 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 		default:
 			return fieldErr(at(lp, "space"), "sceneformat: layer %q has invalid space %q (want %q or %q)", l.Name, l.Space, SpaceWorld, SpaceScreen)
 		}
-		if err := validateLayerParallax(doc.Version, lp, fmt.Sprintf("layer %q", l.Name), l.ParallaxX, l.ParallaxY, l.RepeatX, l.RepeatY, l.RepeatWidth, l.RepeatHeight); err != nil {
-			return err
+		if l.ParallaxX != nil || l.ParallaxY != nil || l.RepeatX || l.RepeatY || l.RepeatWidth != 0 || l.RepeatHeight != 0 {
+			if err := validateLayerParallax(doc.Version, lp, fmt.Sprintf("layer %q", l.Name), l.ParallaxX, l.ParallaxY, l.RepeatX, l.RepeatY, l.RepeatWidth, l.RepeatHeight); err != nil {
+				return err
+			}
 		}
-		if err := validateLayerCameraControls(lp, fmt.Sprintf("layer %q", l.Name), l.LimitBeginX, l.LimitBeginY, l.LimitEndX, l.LimitEndY, l.FollowViewportScale); err != nil {
-			return err
+		if l.LimitBeginX != nil || l.LimitBeginY != nil || l.LimitEndX != nil || l.LimitEndY != nil || l.FollowViewportScale != 0 {
+			if err := validateLayerCameraControls(lp, fmt.Sprintf("layer %q", l.Name), l.LimitBeginX, l.LimitBeginY, l.LimitEndX, l.LimitEndY, l.FollowViewportScale); err != nil {
+				return err
+			}
 		}
-		if err := validateLayerAppearance(lp, fmt.Sprintf("layer %q", l.Name), l.Tint, l.Opacity, l.AutoscrollX, l.AutoscrollY, l.Scale, l.Rotation, l.VisibilityLayers); err != nil {
-			return err
+		if l.Tint != "" || l.Opacity != nil || l.AutoscrollX != 0 || l.AutoscrollY != 0 || l.Scale != nil || l.Rotation != 0 || len(l.VisibilityLayers) > 0 {
+			if err := validateLayerAppearance(lp, fmt.Sprintf("layer %q", l.Name), l.Tint, l.Opacity, l.AutoscrollX, l.AutoscrollY, l.Scale, l.Rotation, l.VisibilityLayers); err != nil {
+				return err
+			}
 		}
 		if !isFinite(l.YSortOrigin) {
 			return fieldErr(at(lp, "ySortOrigin"), "sceneformat: layer %q has non-finite ySortOrigin", l.Name)
@@ -3070,71 +3108,99 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 			}
 		}
 		if len(l.Objects) > 0 {
-			if err := validateObjects(doc.Version, append(lp, "objects"), l.Name, "", false, l.Objects, 1, objectIDs, &currentCameraID, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {
+			if err := validateObjects(doc.Version, append(lp, "objects"), l.Name, "", false, l.Objects, 1, objectIDs, &currentCameraID, &seen, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {
 				return err
 			}
 		}
 	}
-	if err := validateSmokeDomainRefs(doc, objectIDs); err != nil {
-		return err
+	if seen&seenSmokeDomain != 0 {
+		if err := validateSmokeDomainRefs(doc, objectIDs); err != nil {
+			return err
+		}
 	}
-	if err := validateLiquidDomainRefs(doc, objectIDs); err != nil {
-		return err
+	if seen&seenLiquidDomain != 0 {
+		if err := validateLiquidDomainRefs(doc, objectIDs); err != nil {
+			return err
+		}
 	}
-	if err := validateAudioListener2DComponents(doc, reg != nil && reg.lookup(AudioListener2DComponentName) != nil); err != nil {
-		return err
+	if len(doc.Overrides) > 0 || seen&(seenComponents|seenObjOverrides) != 0 {
+		if err := validateAudioListener2DComponents(doc, reg != nil && reg.lookup(AudioListener2DComponentName) != nil); err != nil {
+			return err
+		}
+		if err := validateScriptComponents(doc, reg != nil && reg.lookup(ScriptComponentName) != nil); err != nil {
+			return err
+		}
+		if err := validateOnScreenComponents(doc, reg != nil && reg.lookup(OnScreenComponentName) != nil); err != nil {
+			return err
+		}
+		if err := validateRemoteTransform2DComponents(doc, objectIDs, reg != nil && reg.lookup(RemoteTransform2DComponentName) != nil); err != nil {
+			return err
+		}
+		if err := validateNav2DComponents(doc, reg); err != nil {
+			return err
+		}
 	}
-	if err := validateScriptComponents(doc, reg != nil && reg.lookup(ScriptComponentName) != nil); err != nil {
-		return err
+	if seen&seenCameraDOF != 0 {
+		if err := validateCameraFocusRefs(doc, objectIDs); err != nil {
+			return err
+		}
 	}
-	if err := validateOnScreenComponents(doc, reg != nil && reg.lookup(OnScreenComponentName) != nil); err != nil {
-		return err
+	if len(doc.Overrides) > 0 || seen&(seenComponents|seenObjOverrides) != 0 {
+		if err := validateCloth3D(doc); err != nil {
+			return err
+		}
+		if err := validateGLTFAnimations(doc); err != nil {
+			return err
+		}
 	}
-	if err := validateRemoteTransform2DComponents(doc, objectIDs, reg != nil && reg.lookup(RemoteTransform2DComponentName) != nil); err != nil {
-		return err
+	if seen&seenSkin != 0 {
+		if err := validateSkins(doc, objectIDs); err != nil {
+			return err
+		}
 	}
-	if err := validateNav2DComponents(doc, reg); err != nil {
-		return err
+	if seen&seenVisParent != 0 {
+		if err := validateVisibilityParents(doc); err != nil {
+			return err
+		}
 	}
-	if err := validateCameraFocusRefs(doc, objectIDs); err != nil {
-		return err
+	if seen&seenParticlesAttach != 0 {
+		if err := validateParticlesAttachRefs(doc, objectIDs); err != nil {
+			return err
+		}
 	}
-	if err := validateCloth3D(doc); err != nil {
-		return err
+	if len(doc.Connections) > 0 {
+		return validateConnections(doc, objectIDs)
 	}
-	if err := validateGLTFAnimations(doc); err != nil {
-		return err
-	}
-	if err := validateSkins(doc, objectIDs); err != nil {
-		return err
-	}
-	if err := validateVisibilityParents(doc); err != nil {
-		return err
-	}
-	if err := validateParticlesAttachRefs(doc, objectIDs); err != nil {
-		return err
-	}
-	return validateConnections(doc, objectIDs)
+	return nil
 }
 
-// isSimpleValidObject checks the common plain/sprite object case with zero
-// string formatting or slice allocations. Returning false falls back to the
-// full validator to emit exact error diagnostics or validate complex fields.
+type validateSeen uint16
+
+const (
+	seenSmokeDomain validateSeen = 1 << iota
+	seenLiquidDomain
+	seenComponents
+	seenObjOverrides
+	seenCameraDOF
+	seenSkin
+	seenVisParent
+	seenParticlesAttach
+)
+
+// isSimpleValidObject checks the common plain/sprite/3D-model/mesh object case
+// with zero string formatting or slice allocations. Returning false falls back
+// to the full validator to emit exact error diagnostics or validate complex fields.
 func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 	if inCSGCombiner ||
-		len(o.Groups) > 0 ||
 		len(o.Limits) > 0 ||
 		o.Alpha != nil ||
 		o.Modulate != "" ||
 		o.SelfModulate != "" ||
 		len(o.VisibilityLayers) > 0 ||
-		o.Material != "" ||
 		o.LocalMaterial ||
 		o.MaterialOverlay ||
 		o.ShaderParams != nil ||
 		o.Particles != nil ||
-		o.Mesh != "" ||
-		o.Model != "" ||
 		o.ModelNode != "" ||
 		o.ModelMesh != "" ||
 		o.ModelLights ||
@@ -3145,11 +3211,9 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.Array != nil ||
 		o.Subdivide != nil ||
 		o.Occluder != nil ||
-		o.CastShadow != "" ||
 		o.RayVisibility != nil ||
 		o.Holdout ||
 		o.ShadowCatcher ||
-		o.ReceiveShadow != nil ||
 		o.Layers != 0 ||
 		o.VisibilityRange != nil ||
 		o.SkipOcclusion ||
@@ -3212,6 +3276,38 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 	if o.ScaleZ != nil && !isFinite(*o.ScaleZ) {
 		return false
 	}
+	for _, g := range o.Groups {
+		if !ValidGroupName(g) {
+			return false
+		}
+	}
+	if o.Material != "" && !validFilePath(o.Material) {
+		return false
+	}
+	if o.CastShadow != "" {
+		if version < 4 {
+			return false
+		}
+		switch o.CastShadow {
+		case CastShadowOn, CastShadowOff, CastShadowDoubleSided, CastShadowOnly:
+		default:
+			return false
+		}
+	}
+	if o.ReceiveShadow != nil && version < 4 {
+		return false
+	}
+	if o.Model != "" {
+		if version < 2 || o.Mesh != "" || !validFilePath(o.Model) || !IsModelPath(o.Model) {
+			return false
+		}
+	} else if o.Mesh != "" {
+		switch o.Mesh {
+		case MeshBox, MeshCapsule, MeshCylinder, MeshPlane, MeshSphere:
+		default:
+			return false
+		}
+	}
 	if o.Sprite != nil && (o.Sprite.Atlas == "" || o.Sprite.Frame == "" || (o.Sprite.IgnorePivot && version < 4)) {
 		return false
 	}
@@ -3219,7 +3315,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 }
 
 // validateObjects checks objs, found at path in the document (the top-level objects of layer when parent is empty, or the children of the object parent), at nesting depth and their descendants, recording every ID in ids and tracking any camera marked current. inCSGCombiner is true when parent is a CSG combiner.
-func validateObjects(version int, path []string, layer, parent string, inCSGCombiner bool, objs []ObjectDoc, depth int, ids map[string]struct{}, currentCameraID *string, checkRefs, hasPartition bool, gridNames, dataLayerNames map[string]struct{}) error {
+func validateObjects(version int, path []string, layer, parent string, inCSGCombiner bool, objs []ObjectDoc, depth int, ids map[string]struct{}, currentCameraID *string, seen *validateSeen, checkRefs, hasPartition bool, gridNames, dataLayerNames map[string]struct{}) error {
 	if len(objs) > 0 && depth > MaxObjectDepth {
 		return fieldErr(path, "sceneformat: layer %q object %q nests children deeper than %d levels", layer, parent, MaxObjectDepth)
 	}
@@ -3238,6 +3334,31 @@ func validateObjects(version int, path []string, layer, parent string, inCSGComb
 		ids[o.ID] = struct{}{}
 
 		if !isSimpleValidObject(version, o, inCSGCombiner) {
+			if o.SmokeDomain != nil {
+				*seen |= seenSmokeDomain
+			}
+			if o.LiquidDomain != nil {
+				*seen |= seenLiquidDomain
+			}
+			if len(o.Components) > 0 {
+				*seen |= seenComponents
+			}
+			if len(o.Overrides) > 0 {
+				*seen |= seenObjOverrides
+			}
+			if o.Camera != nil && o.Camera.DOF != nil && o.Camera.DOF.FocusObject != "" {
+				*seen |= seenCameraDOF
+			}
+			if o.Skin != nil {
+				*seen |= seenSkin
+			}
+			if o.VisibilityRange != nil && o.VisibilityRange.Parent != "" {
+				*seen |= seenVisParent
+			}
+			if (o.Particles != nil && o.Particles.Attach != nil && o.Particles.Attach.Object != "") ||
+				(o.Particles3D != nil && o.Particles3D.Attach != "") {
+				*seen |= seenParticlesAttach
+			}
 			where := fmt.Sprintf("layer %q object %q", layer, o.ID)
 			if version < 2 {
 				if o.Particles != nil {
@@ -3312,7 +3433,7 @@ func validateObjects(version int, path []string, layer, parent string, inCSGComb
 		}
 		if len(o.Children) > 0 {
 			childInCombiner := o.CSG != nil && o.CSG.Shape == ""
-			if err := validateObjects(version, append(op, "children"), layer, o.ID, childInCombiner, o.Children, depth+1, ids, currentCameraID, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
+			if err := validateObjects(version, append(op, "children"), layer, o.ID, childInCombiner, o.Children, depth+1, ids, currentCameraID, seen, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
 				return err
 			}
 		}
@@ -3839,17 +3960,21 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 			return fieldErr(at(path, "groups", strconv.Itoa(i)), "sceneformat: %s group %q must start with an ASCII letter or underscore and contain only ASCII letters, digits, underscores, or hyphens", where, g)
 		}
 	}
-	transform := []struct {
-		field string
-		v     float32
-	}{
-		{"x", o.X}, {"y", o.Y}, {"posZ", o.PosZ}, {"originX", o.OriginX}, {"originY", o.OriginY},
-		{"rotation", o.Rotation}, {"skewX", o.SkewX}, {"skewY", o.SkewY},
-		{"rotX", o.RotX}, {"rotY", o.RotY}, {"rotZ", o.RotZ},
-	}
-	for _, f := range transform {
-		if !isFinite(f.v) {
-			return fieldErr(at(path, f.field), "sceneformat: %s has non-finite transform", where)
+	if !isFinite(o.X) || !isFinite(o.Y) || !isFinite(o.PosZ) ||
+		!isFinite(o.OriginX) || !isFinite(o.OriginY) ||
+		!isFinite(o.Rotation) || !isFinite(o.SkewX) || !isFinite(o.SkewY) ||
+		!isFinite(o.RotX) || !isFinite(o.RotY) || !isFinite(o.RotZ) {
+		for _, f := range [...]struct {
+			field string
+			v     float32
+		}{
+			{"x", o.X}, {"y", o.Y}, {"posZ", o.PosZ}, {"originX", o.OriginX}, {"originY", o.OriginY},
+			{"rotation", o.Rotation}, {"skewX", o.SkewX}, {"skewY", o.SkewY},
+			{"rotX", o.RotX}, {"rotY", o.RotY}, {"rotZ", o.RotZ},
+		} {
+			if !isFinite(f.v) {
+				return fieldErr(at(path, f.field), "sceneformat: %s has non-finite transform", where)
+			}
 		}
 	}
 	if !isFinite(o.YSortOrigin) {
@@ -3890,8 +4015,10 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	if o.ScaleZ != nil && !isFinite(*o.ScaleZ) {
 		return fieldErr(at(path, "scaleZ"), "sceneformat: %s has non-finite scaleZ", where)
 	}
-	if err := validateTransformLimits(at(path, "limits"), where, o.Limits); err != nil {
-		return err
+	if len(o.Limits) > 0 {
+		if err := validateTransformLimits(at(path, "limits"), where, o.Limits); err != nil {
+			return err
+		}
 	}
 	if o.Alpha != nil {
 		if !isFinite(*o.Alpha) || *o.Alpha < 0 || *o.Alpha > 1 {
@@ -4948,24 +5075,31 @@ var meshPrimitives = []string{MeshBox, MeshCapsule, MeshCylinder, MeshPlane, Mes
 // MeshPrimitives returns the built-in primitive names ObjectDoc.Mesh accepts, sorted.
 func MeshPrimitives() []string { return slices.Clone(meshPrimitives) }
 
-// modelExtensions are the file extensions ObjectDoc.Model accepts, compared without case.
-var modelExtensions = []string{".glb", ".gltf", ".obj", ".stl"}
-
 // IsModelPath reports whether p names a model file by its extension, .gltf, .glb, .obj or .stl in any case, as ObjectDoc.Model requires.
 func IsModelPath(p string) bool {
-	return slices.Contains(modelExtensions, strings.ToLower(path.Ext(p)))
+	ext := pathExt(p)
+	switch len(ext) {
+	case 4:
+		return strings.EqualFold(ext, ".glb") || strings.EqualFold(ext, ".obj") || strings.EqualFold(ext, ".stl")
+	case 5:
+		return strings.EqualFold(ext, ".gltf")
+	default:
+		return false
+	}
 }
 
 // IsGridMapPath reports whether p names a 3D grid map file by its extension, .gridmap.yaml or .gridmap.yml in any case, as ObjectDoc.GridMap requires.
 func IsGridMapPath(p string) bool {
-	lower := strings.ToLower(p)
-	return strings.HasSuffix(lower, ".gridmap.yaml") || strings.HasSuffix(lower, ".gridmap.yml")
+	return hasSuffixFold(p, ".gridmap.yaml") || hasSuffixFold(p, ".gridmap.yml")
 }
 
 // IsTerrainPath reports whether p names a terrain file.
 func IsTerrainPath(p string) bool {
-	p = strings.ToLower(p)
-	return strings.HasSuffix(p, ".terrain.yaml") || strings.HasSuffix(p, ".terrain.yml")
+	return hasSuffixFold(p, ".terrain.yaml") || hasSuffixFold(p, ".terrain.yml")
+}
+
+func hasSuffixFold(s, suffix string) bool {
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
 }
 
 // MaxArrayCount is the largest ArrayDoc.Count a scene accepts, which bounds the nodes and drawables one object can expand into.
@@ -5204,10 +5338,13 @@ func validateMorphWeights(version int, p []string, where string, weights map[str
 	if weights == nil {
 		return nil
 	}
-	mp := at(p, "morphWeights")
 	if version < 4 {
-		return fieldErr(mp, "sceneformat: %s: morphWeights needs version 4, not %d", where, version)
+		return fieldErr(at(p, "morphWeights"), "sceneformat: %s: morphWeights needs version 4, not %d", where, version)
 	}
+	if len(weights) == 0 {
+		return nil
+	}
+	mp := at(p, "morphWeights")
 	for _, name := range slices.Sorted(maps.Keys(weights)) {
 		if strings.TrimSpace(name) == "" {
 			return fieldErr(mp, "sceneformat: %s morphWeights contains an empty target name", where)
@@ -5240,10 +5377,13 @@ func validateNodeMasks(version int, p []string, where string, nodeMasks map[stri
 	if nodeMasks == nil {
 		return nil
 	}
-	mp := at(p, "nodeMasks")
 	if version < 4 {
-		return fieldErr(mp, "sceneformat: %s: nodeMasks needs version 4, not %d", where, version)
+		return fieldErr(at(p, "nodeMasks"), "sceneformat: %s: nodeMasks needs version 4, not %d", where, version)
 	}
+	if len(nodeMasks) == 0 {
+		return nil
+	}
+	mp := at(p, "nodeMasks")
 	for _, name := range slices.Sorted(maps.Keys(nodeMasks)) {
 		if strings.TrimSpace(name) == "" {
 			return fieldErr(mp, "sceneformat: %s nodeMasks contains an empty node name", where)
@@ -5263,8 +5403,7 @@ func validateNodeMasks(version int, p []string, where string, nodeMasks map[stri
 }
 
 func isFinite(v float32) bool {
-	f := float64(v)
-	return !math.IsNaN(f) && !math.IsInf(f, 0)
+	return math.Float32bits(v)&0x7f800000 != 0x7f800000
 }
 
 // validateLayerParallax checks the parallax and repeat fields version 3 added on a layer or layerOverride at path.

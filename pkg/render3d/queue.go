@@ -223,18 +223,77 @@ type Queue struct {
 	lodSeen          map[uint64]struct{}
 	prevRangeVisible map[uint64]bool
 	rangeSeen        map[uint64]struct{}
+	visibleIDList    []uint64
 	visibleIDs       map[uint64]struct{}
+	visibleMapBuilt  bool
 }
 
 type queueSortEntry struct {
 	order int
 	key   uint64
-	sub   uint32
+	sub   uint64
+	depth uint32
 	idx   uint32
 }
 
+type frustumCuller struct {
+	planes [6]math3d.Plane
+	negTol [6]float32
+}
+
+func newFrustumCuller(vp math3d.Mat4) frustumCuller {
+	f := math3d.FrustumFromMat4NO(vp)
+	var fc frustumCuller
+	fc.planes = f.Planes
+	for i := range 6 {
+		d := math.Float32frombits(math.Float32bits(f.Planes[i].D) & 0x7fffffff)
+		fc.negTol[i] = -1e-5 * (1 + d)
+	}
+	return fc
+}
+
+func (fc *frustumCuller) intersectsAABB(b math3d.AABB) bool {
+	if b.Min.X > b.Max.X || b.Min.Y > b.Max.Y || b.Min.Z > b.Max.Z {
+		return false
+	}
+	for i := range 6 {
+		p := fc.planes[i]
+		px := b.Min.X
+		if p.Normal.X >= 0 {
+			px = b.Max.X
+		}
+		py := b.Min.Y
+		if p.Normal.Y >= 0 {
+			py = b.Max.Y
+		}
+		pz := b.Min.Z
+		if p.Normal.Z >= 0 {
+			pz = b.Max.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < fc.negTol[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func float32SortKeyAsc(f float32) uint32 {
+	if f != f {
+		// NaN sorts before all finite and infinite values, matching cmp.Compare.
+		return 0
+	}
+	if f == 0 {
+		f = 0
+	}
+	u := math.Float32bits(f)
+	if u&(1<<31) != 0 {
+		return ^u
+	}
+	return u ^ (1 << 31)
+}
+
 func float32SortKeyDesc(f float32) uint32 {
-	if math.IsNaN(float64(f)) {
+	if f != f {
 		return 0xffffffff
 	}
 	if f == 0 {
@@ -258,6 +317,8 @@ func (q *Queue) ResetLODHistory() {
 // last-frame [Queue.Visible] state.
 func (q *Queue) ResetVisibilityHistory() {
 	clear(q.prevRangeVisible)
+	q.visibleIDList = q.visibleIDList[:0]
+	q.visibleMapBuilt = false
 	clear(q.visibleIDs)
 }
 
@@ -265,8 +326,22 @@ func (q *Queue) ResetVisibilityHistory() {
 // shadow mode, frustum, occlusion, and visibility range) on the most recent
 // [Queue.Build] or [Queue.BuildWithOcclusion] call (#1370).
 func (q *Queue) Visible(id uint64) bool {
-	if q == nil || id == 0 || q.visibleIDs == nil {
+	if q == nil || id == 0 {
 		return false
+	}
+	if !q.visibleMapBuilt {
+		if len(q.visibleIDList) == 0 {
+			return false
+		}
+		if q.visibleIDs == nil {
+			q.visibleIDs = make(map[uint64]struct{}, len(q.visibleIDList))
+		} else {
+			clear(q.visibleIDs)
+		}
+		for _, vid := range q.visibleIDList {
+			q.visibleIDs[vid] = struct{}{}
+		}
+		q.visibleMapBuilt = true
 	}
 	_, ok := q.visibleIDs[id]
 	return ok
@@ -279,7 +354,7 @@ func (q *Queue) Visible(id uint64) bool {
 // internal storage (0 steady-state allocs).
 func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32, items []DrawItem) []ResolvedDraw {
 	q.shadowCasters = q.shadowCasters[:0]
-	frustum := math3d.FrustumFromMat4NO(lightViewProj)
+	frustum := newFrustumCuller(lightViewProj)
 	effMask := EffectiveLightMask(shadowMask)
 	for i := range items {
 		item := &items[i]
@@ -292,7 +367,7 @@ func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32,
 			continue
 		}
 		bounds := expandedCullBounds(item.WorldBounds, item.ExtraCullMargin)
-		if !item.SkipFrustumCull && !frustum.IntersectsAABB(bounds) {
+		if !item.SkipFrustumCull && !frustum.intersectsAABB(bounds) {
 			continue
 		}
 		q.shadowCasters = append(q.shadowCasters, ResolvedDraw{
@@ -354,20 +429,19 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 	q.transparentSort = q.transparentSort[:0]
 	q.batches = q.batches[:0]
 	q.transforms = q.transforms[:0]
-	if q.lodSeen != nil {
+	q.visibleIDList = q.visibleIDList[:0]
+	q.visibleMapBuilt = false
+	if len(q.lodSeen) > 0 {
 		clear(q.lodSeen)
 	}
-	if q.rangeSeen != nil {
+	if len(q.rangeSeen) > 0 {
 		clear(q.rangeSeen)
-	}
-	if q.visibleIDs != nil {
-		clear(q.visibleIDs)
 	}
 
 	// Always use the [-1, 1] extraction: it is correct for NO projections and
 	// conservative for ZO ones, while the [0, 1] extraction silently culls the
 	// near half of an NO projection (#546).
-	frustum := math3d.FrustumFromMat4NO(viewProj)
+	frustum := newFrustumCuller(viewProj)
 	layerMask := EffectiveLightMask(q.LayerMask)
 
 	summary := ResourceSummary()
@@ -385,6 +459,12 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		PipelineCount: summary.PipelineCount,
 	}
 
+	opaqueRaw := q.opaqueRaw
+	opaqueSort := q.opaqueSort
+	transparentRaw := q.transparentRaw
+	transparentSort := q.transparentSort
+	visibleIDList := q.visibleIDList
+
 	for i := range items {
 		item := &items[i]
 		if !item.Shadow.DrawsMain() {
@@ -398,7 +478,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		}
 
 		cullBounds := expandedCullBounds(item.WorldBounds, item.ExtraCullMargin)
-		if !item.SkipFrustumCull && !frustum.IntersectsAABB(cullBounds) {
+		if !item.SkipFrustumCull && !frustum.intersectsAABB(cullBounds) {
 			stats.CulledItems++
 			continue
 		}
@@ -518,69 +598,65 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			}
 		}
 
-		clip := viewProj.MulVec4(center.Vec4(1))
-		sortDepth := clip.Z
-		if abs := float32(math.Abs(float64(clip.W))); abs > 1e-9 {
-			sortDepth /= clip.W
+		clipZ := viewProj[2]*center.X + viewProj[6]*center.Y + viewProj[10]*center.Z + viewProj[14]
+		clipW := viewProj[3]*center.X + viewProj[7]*center.Y + viewProj[11]*center.Z + viewProj[15]
+		sortDepth := clipZ
+		if math.Float32frombits(math.Float32bits(clipW)&0x7fffffff) > 1e-9 {
+			sortDepth /= clipW
 		}
 
-		emitDraw := func(dMeshID uint32, dLODIdx int, dFade float32, dInvert, dSecondary bool, dTris, dVerts uint32) {
+		if item.ID != 0 {
+			visibleIDList = append(visibleIDList, item.ID)
+		}
+		stats.VisibleItems++
+
+		lightLayer := item.EffectiveLightLayer()
+		shadowLayer := item.EffectiveShadowLayer()
+
+		if primaryFade > 0 {
 			draw := ResolvedDraw{
 				ID:              item.ID,
-				MeshID:          dMeshID,
+				MeshID:          meshID,
 				MaterialID:      item.MaterialID,
 				PipelineID:      item.PipelineID,
 				Blend:           item.Blend,
 				Shadow:          item.Shadow,
 				NoReceiveShadow: item.NoReceiveShadow,
 				Layer:           layer,
-				LightMask:       item.EffectiveLightLayer(),
-				ShadowMask:      item.EffectiveShadowLayer(),
+				LightMask:       lightLayer,
+				ShadowMask:      shadowLayer,
 				RenderOrder:     item.RenderOrder,
-				Fade:            dFade,
-				InvertDither:    dInvert,
-				LODSecondary:    dSecondary,
-				LODIndex:        dLODIdx,
+				Fade:            primaryFade,
+				InvertDither:    fadeInverted,
+				LODIndex:        lodIdx,
 				Transform:       item.Transform,
 				DistanceSq:      distSq,
 				SortDepth:       sortDepth,
-				Triangles:       dTris,
-				Vertices:        dVerts,
+				Triangles:       tris,
+				Vertices:        verts,
 			}
-			stats.Triangles += uint64(dTris)
-			stats.Vertices += uint64(dVerts)
-
+			stats.Triangles += uint64(tris)
+			stats.Vertices += uint64(verts)
 			if item.Blend == BlendAlphaBlend {
-				idx := uint32(len(q.transparentRaw))
-				q.transparentRaw = append(q.transparentRaw, draw)
-				q.transparentSort = append(q.transparentSort, queueSortEntry{
+				idx := uint32(len(transparentRaw))
+				transparentRaw = append(transparentRaw, draw)
+				transparentSort = append(transparentSort, queueSortEntry{
 					order: draw.RenderOrder,
 					key:   uint64(float32SortKeyDesc(draw.SortDepth))<<32 | uint64(draw.PipelineID),
-					sub:   draw.MaterialID,
+					sub:   uint64(draw.MaterialID)<<32 | uint64(draw.MeshID),
 					idx:   idx,
 				})
 			} else {
-				idx := uint32(len(q.opaqueRaw))
-				q.opaqueRaw = append(q.opaqueRaw, draw)
-				q.opaqueSort = append(q.opaqueSort, queueSortEntry{
+				idx := uint32(len(opaqueRaw))
+				opaqueRaw = append(opaqueRaw, draw)
+				opaqueSort = append(opaqueSort, queueSortEntry{
 					order: draw.RenderOrder,
 					key:   uint64(draw.PipelineID)<<32 | uint64(draw.MaterialID),
-					sub:   draw.MeshID,
+					sub:   uint64(draw.MeshID)<<32 | uint64(draw.Blend),
+					depth: float32SortKeyAsc(draw.SortDepth),
 					idx:   idx,
 				})
 			}
-		}
-
-		if item.ID != 0 {
-			if q.visibleIDs == nil {
-				q.visibleIDs = make(map[uint64]struct{})
-			}
-			q.visibleIDs[item.ID] = struct{}{}
-		}
-		stats.VisibleItems++
-
-		if primaryFade > 0 {
-			emitDraw(meshID, lodIdx, primaryFade, fadeInverted, false, tris, verts)
 		}
 		if secondaryIdx >= 0 && secondaryFade > 0 && !item.LODs[secondaryIdx].Hidden {
 			secLv := item.LODs[secondaryIdx]
@@ -592,13 +668,61 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			if secLv.Vertices > 0 {
 				secVerts = secLv.Vertices
 			}
-			emitDraw(secLv.MeshID, secondaryIdx, secondaryFade, true, true, secTris, secVerts)
+			draw := ResolvedDraw{
+				ID:              item.ID,
+				MeshID:          secLv.MeshID,
+				MaterialID:      item.MaterialID,
+				PipelineID:      item.PipelineID,
+				Blend:           item.Blend,
+				Shadow:          item.Shadow,
+				NoReceiveShadow: item.NoReceiveShadow,
+				Layer:           layer,
+				LightMask:       lightLayer,
+				ShadowMask:      shadowLayer,
+				RenderOrder:     item.RenderOrder,
+				Fade:            secondaryFade,
+				InvertDither:    true,
+				LODSecondary:    true,
+				LODIndex:        secondaryIdx,
+				Transform:       item.Transform,
+				DistanceSq:      distSq,
+				SortDepth:       sortDepth,
+				Triangles:       secTris,
+				Vertices:        secVerts,
+			}
+			stats.Triangles += uint64(secTris)
+			stats.Vertices += uint64(secVerts)
+			if item.Blend == BlendAlphaBlend {
+				idx := uint32(len(transparentRaw))
+				transparentRaw = append(transparentRaw, draw)
+				transparentSort = append(transparentSort, queueSortEntry{
+					order: draw.RenderOrder,
+					key:   uint64(float32SortKeyDesc(draw.SortDepth))<<32 | uint64(draw.PipelineID),
+					sub:   uint64(draw.MaterialID)<<32 | uint64(draw.MeshID),
+					idx:   idx,
+				})
+			} else {
+				idx := uint32(len(opaqueRaw))
+				opaqueRaw = append(opaqueRaw, draw)
+				opaqueSort = append(opaqueSort, queueSortEntry{
+					order: draw.RenderOrder,
+					key:   uint64(draw.PipelineID)<<32 | uint64(draw.MaterialID),
+					sub:   uint64(draw.MeshID)<<32 | uint64(draw.Blend),
+					depth: float32SortKeyAsc(draw.SortDepth),
+					idx:   idx,
+				})
+			}
 		}
 	}
 
-	// Sort compact (order, key, sub, idx) entries instead of swapping 128-byte ResolvedDraw structs directly.
+	q.opaqueRaw = opaqueRaw
+	q.opaqueSort = opaqueSort
+	q.transparentRaw = transparentRaw
+	q.transparentSort = transparentSort
+	q.visibleIDList = visibleIDList
+
+	// Sort compact (order, key, sub, depth, idx) entries instead of swapping 128-byte ResolvedDraw structs directly.
 	// Final tie-break on submission index preserves stable ordering (#546).
-	opaqueRaw := q.opaqueRaw
 	if opaqueCmp := q.OpaqueSort; opaqueCmp != nil {
 		slices.SortFunc(q.opaqueSort, func(a, b queueSortEntry) int {
 			if c := opaqueCmp(opaqueRaw[a.idx], opaqueRaw[b.idx]); c != 0 {
@@ -626,13 +750,13 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				}
 				return 1
 			}
+			if a.depth != b.depth {
+				if a.depth < b.depth {
+					return -1
+				}
+				return 1
+			}
 			da, db := &opaqueRaw[a.idx], &opaqueRaw[b.idx]
-			if c := cmp.Compare(da.Blend, db.Blend); c != 0 {
-				return c
-			}
-			if c := cmp.Compare(da.SortDepth, db.SortDepth); c != 0 {
-				return c
-			}
 			if c := cmp.Compare(da.ID, db.ID); c != 0 {
 				return c
 			}
@@ -640,7 +764,6 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		})
 	}
 
-	transparentRaw := q.transparentRaw
 	if transCmp := q.TransparentSort; transCmp != nil {
 		slices.SortFunc(q.transparentSort, func(a, b queueSortEntry) int {
 			if c := transCmp(transparentRaw[a.idx], transparentRaw[b.idx]); c != 0 {
@@ -669,9 +792,6 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				return 1
 			}
 			da, db := &transparentRaw[a.idx], &transparentRaw[b.idx]
-			if c := cmp.Compare(da.MeshID, db.MeshID); c != 0 {
-				return c
-			}
 			if c := cmp.Compare(da.ID, db.ID); c != 0 {
 				return c
 			}
@@ -733,14 +853,18 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 
 	// Hysteresis history only serves IDs still submitted; evict the rest so
 	// transient IDs do not accumulate (#546).
-	for id := range q.prevLOD {
-		if _, ok := q.lodSeen[id]; !ok {
-			delete(q.prevLOD, id)
+	if len(q.prevLOD) > 0 {
+		for id := range q.prevLOD {
+			if _, ok := q.lodSeen[id]; !ok {
+				delete(q.prevLOD, id)
+			}
 		}
 	}
-	for id := range q.prevRangeVisible {
-		if _, ok := q.rangeSeen[id]; !ok {
-			delete(q.prevRangeVisible, id)
+	if len(q.prevRangeVisible) > 0 {
+		for id := range q.prevRangeVisible {
+			if _, ok := q.rangeSeen[id]; !ok {
+				delete(q.prevRangeVisible, id)
+			}
 		}
 	}
 

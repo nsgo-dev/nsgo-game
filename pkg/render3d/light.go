@@ -1291,11 +1291,12 @@ func (u *LightUniforms) Encode(dst []byte) []byte {
 		panic("render3d: LightUniforms.Encode: dst shorter than LightUniformSize")
 	}
 	dst = dst[:LightUniformSize]
-	putVec4(dst[0:], u.Ambient)
-	binary.LittleEndian.PutUint32(dst[16:], u.DirectionalCount)
-	binary.LittleEndian.PutUint32(dst[20:], u.PointCount)
-	binary.LittleEndian.PutUint32(dst[24:], u.SpotCount)
-	binary.LittleEndian.PutUint32(dst[28:], u.SpotShadowTilesPacked)
+	_ = dst[LightUniformSize-1]
+	putVec4(dst[0:16], u.Ambient)
+	binary.LittleEndian.PutUint32(dst[16:20], u.DirectionalCount)
+	binary.LittleEndian.PutUint32(dst[20:24], u.PointCount)
+	binary.LittleEndian.PutUint32(dst[24:28], u.SpotCount)
+	binary.LittleEndian.PutUint32(dst[28:32], u.SpotShadowTilesPacked)
 	off := 32
 	for i := range MaxDirectionalLights {
 		putVec4(dst[off:], u.Directional[i].ToLight)
@@ -2791,8 +2792,9 @@ func clampRange(v, lo, hi float32) float32 {
 }
 
 func putVec4(b []byte, v math3d.Vec4) {
-	binary.LittleEndian.PutUint32(b[0:], math.Float32bits(v.X))
-	binary.LittleEndian.PutUint32(b[4:], math.Float32bits(v.Y))
-	binary.LittleEndian.PutUint32(b[8:], math.Float32bits(v.Z))
-	binary.LittleEndian.PutUint32(b[12:], math.Float32bits(v.W))
+	_ = b[15]
+	binary.LittleEndian.PutUint32(b[0:4], math.Float32bits(v.X))
+	binary.LittleEndian.PutUint32(b[4:8], math.Float32bits(v.Y))
+	binary.LittleEndian.PutUint32(b[8:12], math.Float32bits(v.Z))
+	binary.LittleEndian.PutUint32(b[12:16], math.Float32bits(v.W))
 }

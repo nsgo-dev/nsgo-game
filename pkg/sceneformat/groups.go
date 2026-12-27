@@ -58,56 +58,126 @@ func cloneStringSlicePtr(in *[]string) *[]string {
 	return &cp
 }
 
-func canonicalGroups(doc *SceneDoc) *SceneDoc {
-	out := *doc
-	out.Overrides = canonicalGroupOverrides(doc.Overrides)
-	if doc.Layers != nil {
-		out.Layers = make([]LayerDoc, len(doc.Layers))
-		for i, l := range doc.Layers {
-			l.Objects = canonicalGroupObjects(l.Objects)
-			out.Layers[i] = l
+func isCanonicalGroupList(in []string) bool {
+	if len(in) == 0 {
+		return in == nil
+	}
+	for i := 1; i < len(in); i++ {
+		if in[i-1] >= in[i] {
+			return false
 		}
 	}
+	return true
+}
+
+func canonicalGroups(doc *SceneDoc) *SceneDoc {
+	ovs, ovsChanged := canonicalGroupOverridesCOW(doc.Overrides)
+	layers, layersChanged := canonicalGroupLayersCOW(doc.Layers)
+	if !ovsChanged && !layersChanged {
+		return doc
+	}
+	out := *doc
+	out.Overrides = ovs
+	out.Layers = layers
 	return &out
 }
 
-func canonicalGroupObjects(objs []ObjectDoc) []ObjectDoc {
-	if objs == nil {
-		return nil
+func canonicalGroupLayersCOW(layers []LayerDoc) ([]LayerDoc, bool) {
+	if layers == nil {
+		return nil, false
 	}
-	out := make([]ObjectDoc, len(objs))
-	for i := range objs {
-		o := objs[i]
-		if len(o.Groups) > 0 {
-			o.Groups = canonicalGroupList(o.Groups)
-		} else {
-			o.Groups = nil
+	var out []LayerDoc
+	for i := range layers {
+		objs, changed := canonicalGroupObjectsCOW(layers[i].Objects)
+		if changed {
+			if out == nil {
+				out = make([]LayerDoc, len(layers))
+				copy(out, layers)
+			}
+			out[i].Objects = objs
 		}
-		o.Overrides = canonicalGroupOverrides(o.Overrides)
-		o.Children = canonicalGroupObjects(o.Children)
-		out[i] = o
 	}
-	return out
+	if out == nil {
+		return layers, false
+	}
+	return out, true
 }
 
-func canonicalGroupOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
-	if ovs == nil {
-		return nil
+func canonicalGroupObjectsCOW(objs []ObjectDoc) ([]ObjectDoc, bool) {
+	if objs == nil {
+		return nil, false
 	}
-	out := make(map[string]ObjectOverride, len(ovs))
+	var out []ObjectDoc
+	for i := range objs {
+		o := &objs[i]
+		groupsChanged := !isCanonicalGroupList(o.Groups)
+		ovs, ovsChanged := canonicalGroupOverridesCOW(o.Overrides)
+		children, childrenChanged := canonicalGroupObjectsCOW(o.Children)
+		if groupsChanged || ovsChanged || childrenChanged {
+			if out == nil {
+				out = make([]ObjectDoc, len(objs))
+				copy(out, objs)
+			}
+			cp := *o
+			if groupsChanged {
+				if len(o.Groups) > 0 {
+					cp.Groups = canonicalGroupList(o.Groups)
+				} else {
+					cp.Groups = nil
+				}
+			}
+			cp.Overrides = ovs
+			cp.Children = children
+			out[i] = cp
+		}
+	}
+	if out == nil {
+		return objs, false
+	}
+	return out, true
+}
+
+func canonicalGroupOverridesCOW(ovs map[string]ObjectOverride) (map[string]ObjectOverride, bool) {
+	if len(ovs) == 0 {
+		return ovs, false
+	}
+	var out map[string]ObjectOverride
 	for k, ov := range ovs {
-		if ov.Groups != nil {
-			if len(*ov.Groups) == 0 {
-				empty := []string{}
-				ov.Groups = &empty
-			} else {
-				norm := canonicalGroupList(*ov.Groups)
-				ov.Groups = &norm
+		if ov.Groups == nil {
+			continue
+		}
+		if len(*ov.Groups) == 0 {
+			if *ov.Groups != nil {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]ObjectOverride, len(ovs))
+				for ek, ev := range ovs {
+					out[ek] = ev
+				}
+			}
+			empty := []string{}
+			ov.Groups = &empty
+			out[k] = ov
+			continue
+		}
+		if isCanonicalGroupList(*ov.Groups) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]ObjectOverride, len(ovs))
+			for ek, ev := range ovs {
+				out[ek] = ev
 			}
 		}
+		norm := canonicalGroupList(*ov.Groups)
+		ov.Groups = &norm
 		out[k] = ov
 	}
-	return out
+	if out == nil {
+		return ovs, false
+	}
+	return out, true
 }
 
 func (s *BuiltScene) addObjectGroups(bo *BuiltObject) {

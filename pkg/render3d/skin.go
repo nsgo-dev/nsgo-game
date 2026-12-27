@@ -495,11 +495,32 @@ func (m SkinnedMesh) IndexFormat() gpu.IndexFormat {
 
 // Bounds returns the axis-aligned box around the unskinned m.Positions in the mesh's own space, or [math3d.AABBEmpty] when m has none. It is not where the mesh is drawn: the skinned pipelines place vertices with the joint matrices, which move, rotate and animate them, so cull and frame a skinned mesh with [SkinnedBounds] instead.
 func (m SkinnedMesh) Bounds() math3d.AABB {
-	b := math3d.AABBEmpty()
-	for _, p := range m.Positions {
-		b = b.ExpandPoint(p)
+	if len(m.Positions) == 0 {
+		return math3d.AABBEmpty()
 	}
-	return b
+	minV := m.Positions[0]
+	maxV := m.Positions[0]
+	for _, p := range m.Positions[1:] {
+		if p.X < minV.X {
+			minV.X = p.X
+		}
+		if p.Y < minV.Y {
+			minV.Y = p.Y
+		}
+		if p.Z < minV.Z {
+			minV.Z = p.Z
+		}
+		if p.X > maxV.X {
+			maxV.X = p.X
+		}
+		if p.Y > maxV.Y {
+			maxV.Y = p.Y
+		}
+		if p.Z > maxV.Z {
+			maxV.Z = p.Z
+		}
+	}
+	return math3d.AABB{Min: minV, Max: maxV}
 }
 
 // SkinnedBounds returns a conservative axis-aligned box around a skinned mesh drawn with joints: the union of bind (the mesh's [SkinnedMesh.Bounds] or [GPUSkinnedMesh.Bounds]) transformed by every joint matrix. Each skinned vertex is a weighted average of the vertex under its joints' matrices, so it lies inside that union for any pose. With an empty joints slice it returns bind unchanged, matching how [GPUSkinPalette] pads unused slots with identity matrices. It does not allocate.
@@ -528,33 +549,81 @@ func (m SkinnedMesh) IndexDataSize() int {
 
 // AppendVertexData appends m's skinned vertices to dst in the little-endian interleaved layout of [SkinnedVertexLayout] and returns the extended slice. Missing normals and UVs are written as zeros; joint weights are normalized via [NormalizeSkinWeights] so every vertex sums to 1. It allocates only when dst lacks capacity for [SkinnedMesh.VertexDataSize] more bytes. Call [SkinnedMesh.Validate] before encoding untrusted data.
 func (m SkinnedMesh) AppendVertexData(dst []byte) []byte {
+	n := len(m.Positions)
+	if n == 0 {
+		return dst
+	}
 	start := len(dst)
-	dst = grow(dst, m.VertexDataSize())
+	dst = grow(dst, n*SkinnedVertexStride)
 	out := dst[start:]
-	hasNormals := len(m.Normals) == len(m.Positions)
-	hasUVs := len(m.UVs) == len(m.Positions)
-	hasJoints := len(m.Joints) == len(m.Positions)
-	hasWeights := len(m.Weights) == len(m.Positions)
-	for i, p := range m.Positions {
-		v := out[i*SkinnedVertexStride : (i+1)*SkinnedVertexStride]
-		putVec3(v[SkinnedPositionOffset:], p)
+	pos := m.Positions
+	hasNormals := len(m.Normals) == n
+	hasUVs := len(m.UVs) == n
+	hasJoints := len(m.Joints) == n
+	hasWeights := len(m.Weights) == n
+
+	if hasNormals && hasUVs && hasJoints && hasWeights {
+		nrm := m.Normals[:n]
+		uvs := m.UVs[:n]
+		jnts := m.Joints[:n]
+		wgts := m.Weights[:n]
+		_ = out[n*SkinnedVertexStride-1]
+		for i, p := range pos {
+			nr := nrm[i]
+			uv := uvs[i]
+			j := jnts[i]
+			w := NormalizeSkinWeights(wgts[i])
+			v := out[:SkinnedVertexStride:SkinnedVertexStride]
+			_ = v[63]
+			binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+			binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+			binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
+			binary.LittleEndian.PutUint32(v[12:16], math.Float32bits(nr.X))
+			binary.LittleEndian.PutUint32(v[16:20], math.Float32bits(nr.Y))
+			binary.LittleEndian.PutUint32(v[20:24], math.Float32bits(nr.Z))
+			binary.LittleEndian.PutUint32(v[24:28], math.Float32bits(uv.X))
+			binary.LittleEndian.PutUint32(v[28:32], math.Float32bits(uv.Y))
+			binary.LittleEndian.PutUint32(v[32:36], uint32(j[0]))
+			binary.LittleEndian.PutUint32(v[36:40], uint32(j[1]))
+			binary.LittleEndian.PutUint32(v[40:44], uint32(j[2]))
+			binary.LittleEndian.PutUint32(v[44:48], uint32(j[3]))
+			binary.LittleEndian.PutUint32(v[48:52], math.Float32bits(w.X))
+			binary.LittleEndian.PutUint32(v[52:56], math.Float32bits(w.Y))
+			binary.LittleEndian.PutUint32(v[56:60], math.Float32bits(w.Z))
+			binary.LittleEndian.PutUint32(v[60:64], math.Float32bits(w.W))
+			out = out[SkinnedVertexStride:]
+		}
+		return dst
+	}
+
+	_ = out[n*SkinnedVertexStride-1]
+	for i, p := range pos {
+		v := out[:SkinnedVertexStride:SkinnedVertexStride]
+		_ = v[63]
+		binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+		binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+		binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
 		if hasNormals {
-			putVec3(v[SkinnedNormalOffset:], m.Normals[i])
+			nr := m.Normals[i]
+			binary.LittleEndian.PutUint32(v[12:16], math.Float32bits(nr.X))
+			binary.LittleEndian.PutUint32(v[16:20], math.Float32bits(nr.Y))
+			binary.LittleEndian.PutUint32(v[20:24], math.Float32bits(nr.Z))
 		} else {
 			clear(v[SkinnedNormalOffset:SkinnedUVOffset])
 		}
 		if hasUVs {
-			binary.LittleEndian.PutUint32(v[SkinnedUVOffset:], math.Float32bits(m.UVs[i].X))
-			binary.LittleEndian.PutUint32(v[SkinnedUVOffset+4:], math.Float32bits(m.UVs[i].Y))
+			uv := m.UVs[i]
+			binary.LittleEndian.PutUint32(v[24:28], math.Float32bits(uv.X))
+			binary.LittleEndian.PutUint32(v[28:32], math.Float32bits(uv.Y))
 		} else {
 			clear(v[SkinnedUVOffset:SkinnedJointsOffset])
 		}
 		if hasJoints {
 			j := m.Joints[i]
-			binary.LittleEndian.PutUint32(v[SkinnedJointsOffset+0:], uint32(j[0]))
-			binary.LittleEndian.PutUint32(v[SkinnedJointsOffset+4:], uint32(j[1]))
-			binary.LittleEndian.PutUint32(v[SkinnedJointsOffset+8:], uint32(j[2]))
-			binary.LittleEndian.PutUint32(v[SkinnedJointsOffset+12:], uint32(j[3]))
+			binary.LittleEndian.PutUint32(v[32:36], uint32(j[0]))
+			binary.LittleEndian.PutUint32(v[36:40], uint32(j[1]))
+			binary.LittleEndian.PutUint32(v[40:44], uint32(j[2]))
+			binary.LittleEndian.PutUint32(v[44:48], uint32(j[3]))
 		} else {
 			clear(v[SkinnedJointsOffset:SkinnedWeightsOffset])
 		}
@@ -562,10 +631,11 @@ func (m SkinnedMesh) AppendVertexData(dst []byte) []byte {
 		if hasWeights {
 			w = NormalizeSkinWeights(m.Weights[i])
 		}
-		binary.LittleEndian.PutUint32(v[SkinnedWeightsOffset+0:], math.Float32bits(w.X))
-		binary.LittleEndian.PutUint32(v[SkinnedWeightsOffset+4:], math.Float32bits(w.Y))
-		binary.LittleEndian.PutUint32(v[SkinnedWeightsOffset+8:], math.Float32bits(w.Z))
-		binary.LittleEndian.PutUint32(v[SkinnedWeightsOffset+12:], math.Float32bits(w.W))
+		binary.LittleEndian.PutUint32(v[48:52], math.Float32bits(w.X))
+		binary.LittleEndian.PutUint32(v[52:56], math.Float32bits(w.Y))
+		binary.LittleEndian.PutUint32(v[56:60], math.Float32bits(w.Z))
+		binary.LittleEndian.PutUint32(v[60:64], math.Float32bits(w.W))
+		out = out[SkinnedVertexStride:]
 	}
 	return dst
 }
@@ -626,27 +696,42 @@ func uploadSkinnedMesh(m SkinnedMesh, opts MeshUpload, create func(gpu.BufferDes
 	if label == "" {
 		label = "skinned mesh"
 	}
+	bp := meshStagingPool.Get().(*[]byte)
+	staging := m.AppendVertexData((*bp)[:0])
 	var err error
 	g.vertices, err = create(gpu.BufferDesc{
 		Label:    label + " vertices",
 		Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
-		Data:     m.AppendVertexData(nil),
+		Data:     staging,
 		Retained: opts.Retained,
 	})
 	if err != nil {
+		if cap(staging) <= maxPooledStagingBytes {
+			*bp = staging[:0]
+			meshStagingPool.Put(bp)
+		}
 		return nil, err
 	}
 	if m.Indexed() {
+		staging = m.AppendIndexData(staging[:0])
 		g.indices, err = create(gpu.BufferDesc{
 			Label:    label + " indices",
 			Usage:    gpu.UsageIndex | gpu.UsageCopyDst,
-			Data:     m.AppendIndexData(nil),
+			Data:     staging,
 			Retained: opts.Retained,
 		})
 		if err != nil {
+			if cap(staging) <= maxPooledStagingBytes {
+				*bp = staging[:0]
+				meshStagingPool.Put(bp)
+			}
 			_ = g.vertices.Close()
 			return nil, err
 		}
+	}
+	if cap(staging) <= maxPooledStagingBytes {
+		*bp = staging[:0]
+		meshStagingPool.Put(bp)
 	}
 	return g, nil
 }
@@ -819,13 +904,23 @@ func SkinJointMatricesWithTransform(doc *gltf.Document, skinIndex int, worldTran
 	return dst, nil
 }
 
+var identitySkinUniformBlock [SkinUniformSize]byte
+
+func init() {
+	ident := math3d.Mat4Identity()
+	for i := range MaxSkinJoints {
+		putMat4(identitySkinUniformBlock[i*64:(i+1)*64], &ident)
+	}
+}
+
 // AppendJointMatrices encodes joints into dst as the fixed [SkinUniformSize] (8192-byte) little-endian uniform block declared by [SkinWGSL], padding slots [len(joints), MaxSkinJoints) with identity matrices. It returns an error wrapping [ErrInvalidSkin] when len(joints) > [MaxSkinJoints] or any matrix entry is non-finite. It performs zero heap allocations when cap(dst)-len(dst) is at least [SkinUniformSize].
 func AppendJointMatrices(dst []byte, joints []math3d.Mat4) ([]byte, error) {
 	if len(joints) > MaxSkinJoints {
 		return dst, fmt.Errorf("%w: %d joints exceed MaxSkinJoints (%d)", ErrInvalidSkin, len(joints), MaxSkinJoints)
 	}
 	for i := range joints {
-		for k, f := range joints[i] {
+		m := &joints[i]
+		for k, f := range m {
 			if !finite(f) {
 				return dst, fmt.Errorf("%w: joint %d matrix element %d is not finite", ErrInvalidSkin, i, k)
 			}
@@ -833,21 +928,34 @@ func AppendJointMatrices(dst []byte, joints []math3d.Mat4) ([]byte, error) {
 	}
 	start := len(dst)
 	dst = grow(dst, SkinUniformSize)
-	out := dst[start:]
+	out := dst[start : start+SkinUniformSize]
 	for i := range joints {
-		putMat4(out[i*64:], &joints[i])
+		putMat4(out[i*64:(i+1)*64], &joints[i])
 	}
-	ident := math3d.Mat4Identity()
-	for i := len(joints); i < MaxSkinJoints; i++ {
-		putMat4(out[i*64:], &ident)
+	if padStart := len(joints) * 64; padStart < SkinUniformSize {
+		copy(out[padStart:], identitySkinUniformBlock[padStart:])
 	}
 	return dst, nil
 }
 
 func putMat4(dst []byte, m *math3d.Mat4) {
-	for i, f := range m {
-		binary.LittleEndian.PutUint32(dst[i*4:], math.Float32bits(f))
-	}
+	_ = dst[63]
+	binary.LittleEndian.PutUint32(dst[0:4], math.Float32bits(m[0]))
+	binary.LittleEndian.PutUint32(dst[4:8], math.Float32bits(m[1]))
+	binary.LittleEndian.PutUint32(dst[8:12], math.Float32bits(m[2]))
+	binary.LittleEndian.PutUint32(dst[12:16], math.Float32bits(m[3]))
+	binary.LittleEndian.PutUint32(dst[16:20], math.Float32bits(m[4]))
+	binary.LittleEndian.PutUint32(dst[20:24], math.Float32bits(m[5]))
+	binary.LittleEndian.PutUint32(dst[24:28], math.Float32bits(m[6]))
+	binary.LittleEndian.PutUint32(dst[28:32], math.Float32bits(m[7]))
+	binary.LittleEndian.PutUint32(dst[32:36], math.Float32bits(m[8]))
+	binary.LittleEndian.PutUint32(dst[36:40], math.Float32bits(m[9]))
+	binary.LittleEndian.PutUint32(dst[40:44], math.Float32bits(m[10]))
+	binary.LittleEndian.PutUint32(dst[44:48], math.Float32bits(m[11]))
+	binary.LittleEndian.PutUint32(dst[48:52], math.Float32bits(m[12]))
+	binary.LittleEndian.PutUint32(dst[52:56], math.Float32bits(m[13]))
+	binary.LittleEndian.PutUint32(dst[56:60], math.Float32bits(m[14]))
+	binary.LittleEndian.PutUint32(dst[60:64], math.Float32bits(m[15]))
 }
 
 // SkinPaletteOptions configures [NewGPUSkinPalette].

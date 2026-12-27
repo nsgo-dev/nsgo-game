@@ -69,7 +69,10 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 
 	extraUVSlots := extraUVPresentMask(ref.ExtraUVs)
 	extraColorSlots := extraColorPresentMask(ref.ExtraColors)
-	customNames := slices.Sorted(maps.Keys(ref.Custom))
+	var customNames []string
+	if len(ref.Custom) > 0 {
+		customNames = slices.Sorted(maps.Keys(ref.Custom))
+	}
 
 	for i := 1; i < len(meshes); i++ {
 		m := meshes[i]

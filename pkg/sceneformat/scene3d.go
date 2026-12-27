@@ -2293,14 +2293,20 @@ func validateCameraFocusRefs(doc *SceneDoc, ids map[string]struct{}) error {
 func validateCameraFocusRefsInList(objs []ObjectDoc, listPath []string, layer string, ids map[string]struct{}) error {
 	for i := range objs {
 		o := &objs[i]
-		op := append(slices.Clip(listPath), strconv.Itoa(i))
-		if o.Camera != nil && o.Camera.DOF != nil && o.Camera.DOF.FocusObject != "" {
+		hasFocus := o.Camera != nil && o.Camera.DOF != nil && o.Camera.DOF.FocusObject != ""
+		if !hasFocus && len(o.Children) == 0 {
+			continue
+		}
+		op := append(listPath, smallItoa(i))
+		if hasFocus {
 			if _, ok := ids[o.Camera.DOF.FocusObject]; !ok {
 				return fieldErr(at(op, "camera", "dof", "focusObject"), "sceneformat: layer %q object %q camera depth-of-field focusObject %q names no object of the scene", layer, o.ID, o.Camera.DOF.FocusObject)
 			}
 		}
-		if err := validateCameraFocusRefsInList(o.Children, append(op, "children"), layer, ids); err != nil {
-			return err
+		if len(o.Children) > 0 {
+			if err := validateCameraFocusRefsInList(o.Children, append(op, "children"), layer, ids); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -2342,19 +2348,26 @@ func attachPathMatchesObject(attach string, ids map[string]struct{}) bool {
 func validateParticlesAttachRefsInList(objs []ObjectDoc, listPath []string, layer string, ids map[string]struct{}) error {
 	for i := range objs {
 		o := &objs[i]
-		op := append(slices.Clip(listPath), strconv.Itoa(i))
-		if o.Particles != nil && o.Particles.Attach != nil && o.Particles.Attach.Object != "" {
+		has2D := o.Particles != nil && o.Particles.Attach != nil && o.Particles.Attach.Object != ""
+		has3D := o.Particles3D != nil && o.Particles3D.Attach != ""
+		if !has2D && !has3D && len(o.Children) == 0 {
+			continue
+		}
+		op := append(listPath, smallItoa(i))
+		if has2D {
 			if _, ok := ids[o.Particles.Attach.Object]; !ok {
 				return fieldErr(at(op, "particles", "attach", "object"), "sceneformat: layer %q object %q particles attach object %q names no object of the scene", layer, o.ID, o.Particles.Attach.Object)
 			}
 		}
-		if o.Particles3D != nil && o.Particles3D.Attach != "" {
+		if has3D {
 			if !attachPathMatchesObject(o.Particles3D.Attach, ids) {
 				return fieldErr(at(op, "particles3d", "attach"), "sceneformat: layer %q object %q particles3d attach %q names no object of the scene", layer, o.ID, o.Particles3D.Attach)
 			}
 		}
-		if err := validateParticlesAttachRefsInList(o.Children, append(op, "children"), layer, ids); err != nil {
-			return err
+		if len(o.Children) > 0 {
+			if err := validateParticlesAttachRefsInList(o.Children, append(op, "children"), layer, ids); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

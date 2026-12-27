@@ -445,42 +445,44 @@ func (u *MaterialUniforms) Encode(dst []byte) []byte {
 		panic("render3d: MaterialUniforms.Encode: dst shorter than MaterialUniformSize")
 	}
 	dst = dst[:MaterialUniformSize]
-	putF32 := func(off int, v float32) {
-		binary.LittleEndian.PutUint32(dst[off:], math.Float32bits(v))
-	}
-	boolF32 := func(b bool) float32 {
-		if b {
-			return 1
-		}
-		return 0
-	}
+	_ = dst[MaterialUniformSize-1]
 	// vec4 base_color_factor (offset 0..15)
-	putF32(0, u.BaseColorFactor[0])
-	putF32(4, u.BaseColorFactor[1])
-	putF32(8, u.BaseColorFactor[2])
-	putF32(12, u.BaseColorFactor[3])
+	binary.LittleEndian.PutUint32(dst[0:4], math.Float32bits(u.BaseColorFactor[0]))
+	binary.LittleEndian.PutUint32(dst[4:8], math.Float32bits(u.BaseColorFactor[1]))
+	binary.LittleEndian.PutUint32(dst[8:12], math.Float32bits(u.BaseColorFactor[2]))
+	binary.LittleEndian.PutUint32(dst[12:16], math.Float32bits(u.BaseColorFactor[3]))
 	// vec4 emissive_factor (offset 16..31): rgb = emissive, w = normal_scale
-	putF32(16, u.EmissiveFactor[0])
-	putF32(20, u.EmissiveFactor[1])
-	putF32(24, u.EmissiveFactor[2])
-	putF32(28, u.NormalScale)
+	binary.LittleEndian.PutUint32(dst[16:20], math.Float32bits(u.EmissiveFactor[0]))
+	binary.LittleEndian.PutUint32(dst[20:24], math.Float32bits(u.EmissiveFactor[1]))
+	binary.LittleEndian.PutUint32(dst[24:28], math.Float32bits(u.EmissiveFactor[2]))
+	binary.LittleEndian.PutUint32(dst[28:32], math.Float32bits(u.NormalScale))
 	// vec4 params (offset 32..47): metallic, roughness, occlusion_strength, alpha_cutoff
-	putF32(32, u.MetallicFactor)
-	putF32(36, u.RoughnessFactor)
-	putF32(40, u.OcclusionStrength)
-	putF32(44, u.AlphaCutoff)
+	binary.LittleEndian.PutUint32(dst[32:36], math.Float32bits(u.MetallicFactor))
+	binary.LittleEndian.PutUint32(dst[36:40], math.Float32bits(u.RoughnessFactor))
+	binary.LittleEndian.PutUint32(dst[40:44], math.Float32bits(u.OcclusionStrength))
+	binary.LittleEndian.PutUint32(dst[44:48], math.Float32bits(u.AlphaCutoff))
 	// vec4 flags (offset 48..63): alpha_mode, double_sided, has_normal_map, has_emissive_map
-	putF32(48, float32(u.AlphaMode))
-	putF32(52, boolF32(u.DoubleSided))
-	putF32(56, boolF32(u.HasNormalMap))
-	putF32(60, boolF32(u.HasEmissiveMap))
+	binary.LittleEndian.PutUint32(dst[48:52], math.Float32bits(float32(u.AlphaMode)))
+	var doubleSidedBits, hasNormalBits, hasEmissiveBits uint32
+	if u.DoubleSided {
+		doubleSidedBits = 0x3f800000
+	}
+	if u.HasNormalMap {
+		hasNormalBits = 0x3f800000
+	}
+	if u.HasEmissiveMap {
+		hasEmissiveBits = 0x3f800000
+	}
+	binary.LittleEndian.PutUint32(dst[52:56], doubleSidedBits)
+	binary.LittleEndian.PutUint32(dst[56:60], hasNormalBits)
+	binary.LittleEndian.PutUint32(dst[60:64], hasEmissiveBits)
 	// vec4<u32> visibility (offset 64..79): layer, dissolve_u16 | no_receive_shadow_bit18 | invert_bit31, alpha_hash, depth_layer (f32 bits)
-	binary.LittleEndian.PutUint32(dst[64:], EffectiveLayer(u.Layer))
+	binary.LittleEndian.PutUint32(dst[64:68], EffectiveLayer(u.Layer))
 	visY := encodeVisibilityDither(u.VisibilityFade, u.InvertDither)
 	if u.NoReceiveShadow {
 		visY |= VisibilityNoReceiveShadowBit
 	}
-	binary.LittleEndian.PutUint32(dst[68:], visY)
+	binary.LittleEndian.PutUint32(dst[68:72], visY)
 	var matFlags uint32
 	if u.AlphaHash {
 		matFlags |= MaterialFlagAlphaHash
@@ -497,8 +499,8 @@ func (u *MaterialUniforms) Encode(dst []byte) []byte {
 	if u.Dithering {
 		matFlags |= MaterialFlagDithering
 	}
-	binary.LittleEndian.PutUint32(dst[72:], matFlags)
-	binary.LittleEndian.PutUint32(dst[76:], math.Float32bits(ClampDepthLayer(u.DepthLayer)))
+	binary.LittleEndian.PutUint32(dst[72:76], matFlags)
+	binary.LittleEndian.PutUint32(dst[76:80], math.Float32bits(ClampDepthLayer(u.DepthLayer)))
 	return dst
 }
 

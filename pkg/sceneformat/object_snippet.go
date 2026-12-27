@@ -118,7 +118,8 @@ func parseObjectSnippet(data []byte, children []ObjectDoc, opts ParseOptions) (*
 // checkObjectSnippet runs the per-object checks of parse on objs, one object whose YAML is objNode.
 func checkObjectSnippet(data []byte, objs []ObjectDoc, objNode *yaml.Node, inSeq bool, opts ParseOptions) error {
 	currentCameraID := ""
-	if err := validateObjects(CurrentVersion, nil, objectSnippetLayer, "", false, objs, 1, map[string]struct{}{}, &currentCameraID, false, false, nil, nil); err != nil {
+	var seen validateSeen
+	if err := validateObjects(CurrentVersion, nil, objectSnippetLayer, "", false, objs, 1, map[string]struct{}{}, &currentCameraID, &seen, false, false, nil, nil); err != nil {
 		var fe *FieldError
 		if !errors.As(err, &fe) {
 			return err

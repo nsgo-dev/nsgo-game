@@ -730,7 +730,7 @@ func (f Frustum) ContainsPoint(p Vec3) bool {
 
 // tolerance is the rounding slack allowed outside plane, relative to its distance from the origin, so a point exactly on a far plane 1000 units away is not culled by float32 error in the extracted plane (#546).
 func (p Plane) tolerance() float32 {
-	return 1e-5 * (1 + float32(math.Abs(float64(p.D))))
+	return 1e-5 * (1 + math.Float32frombits(math.Float32bits(p.D)&0x7fffffff))
 }
 
 // IntersectsSphere reports whether sphere s lies inside or intersects f.
@@ -774,9 +774,9 @@ func (f Frustum) IntersectsAABB(b AABB) bool {
 
 // IsFinite reports whether every component of v is neither NaN nor an infinity.
 func (v Vec3) IsFinite() bool {
-	return !math.IsNaN(float64(v.X)) && !math.IsInf(float64(v.X), 0) &&
-		!math.IsNaN(float64(v.Y)) && !math.IsInf(float64(v.Y), 0) &&
-		!math.IsNaN(float64(v.Z)) && !math.IsInf(float64(v.Z), 0)
+	return math.Float32bits(v.X)&0x7f800000 != 0x7f800000 &&
+		math.Float32bits(v.Y)&0x7f800000 != 0x7f800000 &&
+		math.Float32bits(v.Z)&0x7f800000 != 0x7f800000
 }
 
 // IsFinite reports whether both corners are finite. A NaN bound is not empty

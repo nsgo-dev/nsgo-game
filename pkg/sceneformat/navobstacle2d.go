@@ -792,13 +792,21 @@ func validateNav2DComponents(doc *SceneDoc, reg *ComponentRegistry) error {
 	visit = func(layerName string, base []string, objs []ObjectDoc) error {
 		for i := range objs {
 			o := &objs[i]
+			if len(o.Components) == 0 && len(o.Overrides) == 0 && len(o.Children) == 0 {
+				continue
+			}
 			op := append(base, smallItoa(i))
-			where := fmt.Sprintf("layer %q object %q", layerName, o.ID)
-			if err := checkMap(o.ID, o.Components, at(op, "components"), where, skipNavRegion, skipNavObstacle, skipNavLink); err != nil {
-				return err
+			if len(o.Components) > 0 {
+				where := fmt.Sprintf("layer %q object %q", layerName, o.ID)
+				if err := checkMap(o.ID, o.Components, at(op, "components"), where, skipNavRegion, skipNavObstacle, skipNavLink); err != nil {
+					return err
+				}
 			}
 			if len(o.Overrides) > 0 {
 				for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
+					if len(o.Overrides[id].Components) == 0 {
+						continue
+					}
 					ovWhere := fmt.Sprintf("layer %q object %q override %q", layerName, o.ID, id)
 					if err := checkMap(o.ID+"/"+id, o.Overrides[id].Components, at(op, "overrides", id, "components"), ovWhere, false, false, false); err != nil {
 						return err
