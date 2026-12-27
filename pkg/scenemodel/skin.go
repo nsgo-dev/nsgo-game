@@ -423,8 +423,28 @@ func (e *skinBindBoundsEntry) reuse(joints []math3d.Mat4) (math3d.AABB, bool) {
 	return math3d.AABB{Min: e.bounds.Min.Sub(pad), Max: e.bounds.Max.Add(pad)}, true
 }
 
-// bindBounds returns the box joints pose d's parts into, from b.skinBindBounds when an earlier instance of the model already posed the same node.
+// skinBindBoundsReach returns the largest absolute coordinate of d's skinned
+// parts' rest vertices on each axis, for skinBindBoundsEntry.reach.
+func skinBindBoundsReach(d *Drawable) math3d.Vec3 {
+	var reach math3d.Vec3
+	for i := range d.Parts {
+		if d.Parts[i].Skin == nil {
+			continue
+		}
+		for _, p := range d.Parts[i].Mesh.Positions {
+			reach = math3d.Vec3{X: max(reach.X, abs32(p.X)), Y: max(reach.Y, abs32(p.Y)), Z: max(reach.Z, abs32(p.Z))}
+		}
+	}
+	return reach
+}
+
+// bindBounds returns the box joints pose d's parts into, from b.assets (or
+// b.skinBindBounds without *Assets) when an earlier instance of the model
+// already posed the same node.
 func (b *builder) bindBounds(key skinBindBoundsKey, d *Drawable, joints []math3d.Mat4) math3d.AABB {
+	if b.assets != nil {
+		return b.assets.skinBindBounds(key, d, joints)
+	}
 	entry, cached := b.skinBindBounds[key]
 	if cached {
 		if bounds, ok := entry.reuse(joints); ok {
@@ -435,15 +455,7 @@ func (b *builder) bindBounds(key skinBindBoundsKey, d *Drawable, joints []math3d
 	if cached {
 		return bounds
 	}
-	var reach math3d.Vec3
-	for i := range d.Parts {
-		if d.Parts[i].Skin == nil {
-			continue
-		}
-		for _, p := range d.Parts[i].Mesh.Positions {
-			reach = math3d.Vec3{X: max(reach.X, abs32(p.X)), Y: max(reach.Y, abs32(p.Y)), Z: max(reach.Z, abs32(p.Z))}
-		}
-	}
+	reach := skinBindBoundsReach(d)
 	if b.skinBindBounds == nil {
 		b.skinBindBounds = make(map[skinBindBoundsKey]skinBindBoundsEntry)
 	}

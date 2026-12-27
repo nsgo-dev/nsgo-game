@@ -10,8 +10,10 @@ import (
 	"io"
 	"io/fs"
 	pathpkg "path"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	_ "golang.org/x/image/webp" // decode the WebP textures material files name
 
@@ -19,6 +21,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/lfs"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
@@ -128,6 +131,7 @@ type Assets struct {
 	materials *resource.Library
 
 	mu               sync.Mutex
+	cacheGen         uint64
 	models           map[string]*gltf.Document
 	scenes           map[string]*sceneformat.SceneDoc
 	gridMaps         map[string]*world3d.GridMapDoc
@@ -149,7 +153,24 @@ type Assets struct {
 	simplifiedMeshes map[meshKey]render3d.Mesh
 	simplifyHits     uint64
 	simplifyMisses   uint64
-	packedImages     bool
+	packedImages bool
+
+	primMu             sync.RWMutex
+	primCacheGen       uint64
+	gltfPrimMeshes     map[gltfPrimMeshKey]cachedGLTFPrimMesh
+	gltfPrimInflight   map[gltfPrimMeshKey]*primMeshCall
+	gltfPrimSkins      map[gltfPrimSkinKey]*PartSkin
+	gltfSkinLoss       map[gltfPrimKey]render3d.SkinInfluenceLoss
+	gltfSkinBindBounds map[skinBindBoundsKey]skinBindBoundsEntry
+	primMeshHits       atomic.Uint64
+	primMeshMisses     atomic.Uint64
+	primTangentGens    atomic.Uint64
+	primSkinHits       atomic.Uint64
+	primSkinMisses     atomic.Uint64
+	skinLossHits       atomic.Uint64
+	skinLossMisses     atomic.Uint64
+	skinBoundsHits     atomic.Uint64
+	skinBoundsMisses   atomic.Uint64
 }
 
 // KeepImagesPacked makes a leave the pictures inside glTF models packed, as [render3d.EncodedImage]s, and returns a. Without it each of them is decoded while Build runs and stays decoded in memory for the life of a and of every Built scene, next to the texture on the GPU; with it a [Renderer] decodes a few at a time, each for its upload alone. A picture that is damaged behind its header then fails NewRenderer instead of Build, and a scene added again is decoded again.
@@ -162,29 +183,100 @@ func (a *Assets) KeepImagesPacked() *Assets {
 	return a
 }
 
+type primMeshCall struct {
+	done  chan struct{}
+	entry cachedGLTFPrimMesh
+	err   error
+}
+
+type gltfPrimCacheStats struct {
+	MeshHits         uint64
+	MeshMisses       uint64
+	TangentGens      uint64
+	SkinHits         uint64
+	SkinMisses       uint64
+	SkinLossHits     uint64
+	SkinLossMisses   uint64
+	SkinBoundsHits   uint64
+	SkinBoundsMisses uint64
+}
+
+var errPrimMeshPanicked = errors.New("scenemodel: primitive mesh build panicked")
+
 // NewAssets returns Assets that read from fsys, rooted at the project root.
 func NewAssets(fsys fs.FS) *Assets {
 	return &Assets{
-		fsys:             fsys,
-		materials:        resource.NewLibrary(fsys),
-		models:           make(map[string]*gltf.Document),
-		scenes:           make(map[string]*sceneformat.SceneDoc),
-		gridMaps:         make(map[string]*world3d.GridMapDoc),
-		terrains:         make(map[string]*TerrainAsset),
-		shaders:          make(map[string][]byte),
-		images:           make(map[string]image.Image),
-		encodedImages:    make(map[string]cachedEncodedImage),
-		ktx2s:            make(map[string][]byte),
-		sidecars:         make(map[string]*importsettings.File),
-		sidecarLoaded:    make(map[string]bool),
-		hdrs:             make(map[string]*render3d.HDRImage),
-		luts:             make(map[string]*image.NRGBA),
-		lightProbes:      make(map[string]*render3d.LightProbeGrid),
-		lightmapSidecars: make(map[string]*render3d.LightmapSidecarDoc),
-		rawBytes:         make(map[string][]byte),
-		gltfTextures:     make(map[textureKey]*Texture),
-		fileTextures:     make(map[fileTexKey]*Texture),
-		simplifiedMeshes: make(map[meshKey]render3d.Mesh),
+		fsys:               fsys,
+		materials:          resource.NewLibrary(fsys),
+		models:             make(map[string]*gltf.Document),
+		scenes:             make(map[string]*sceneformat.SceneDoc),
+		gridMaps:           make(map[string]*world3d.GridMapDoc),
+		terrains:           make(map[string]*TerrainAsset),
+		shaders:            make(map[string][]byte),
+		images:             make(map[string]image.Image),
+		encodedImages:      make(map[string]cachedEncodedImage),
+		ktx2s:              make(map[string][]byte),
+		sidecars:           make(map[string]*importsettings.File),
+		sidecarLoaded:      make(map[string]bool),
+		hdrs:               make(map[string]*render3d.HDRImage),
+		luts:               make(map[string]*image.NRGBA),
+		lightProbes:        make(map[string]*render3d.LightProbeGrid),
+		lightmapSidecars:   make(map[string]*render3d.LightmapSidecarDoc),
+		rawBytes:           make(map[string][]byte),
+		gltfTextures:       make(map[textureKey]*Texture),
+		fileTextures:       make(map[fileTexKey]*Texture),
+		simplifiedMeshes:   make(map[meshKey]render3d.Mesh),
+		gltfPrimMeshes:     make(map[gltfPrimMeshKey]cachedGLTFPrimMesh),
+		gltfPrimSkins:      make(map[gltfPrimSkinKey]*PartSkin),
+		gltfSkinLoss:       make(map[gltfPrimKey]render3d.SkinInfluenceLoss),
+		gltfSkinBindBounds: make(map[skinBindBoundsKey]skinBindBoundsEntry),
+	}
+}
+
+// Clear drops every cached asset, decoded texture, simplified LOD mesh, and
+// built glTF primitive mesh, tangent, skin influence, skin influence loss, and
+// bind-pose bounds entry from a so subsequent loads and builds re-read files
+// from a's file system and rebuild derived geometry cleanly.
+func (a *Assets) Clear() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.cacheGen++
+	clear(a.models)
+	clear(a.scenes)
+	clear(a.gridMaps)
+	clear(a.terrains)
+	clear(a.shaders)
+	clear(a.shaderGraphs)
+	clear(a.images)
+	clear(a.encodedImages)
+	clear(a.ktx2s)
+	clear(a.sidecars)
+	clear(a.sidecarLoaded)
+	clear(a.hdrs)
+	clear(a.luts)
+	clear(a.lightProbes)
+	clear(a.lightmapSidecars)
+	clear(a.rawBytes)
+	clear(a.gltfTextures)
+	clear(a.fileTextures)
+	clear(a.simplifiedMeshes)
+	a.mu.Unlock()
+
+	a.primMu.Lock()
+	a.primCacheGen++
+	clear(a.gltfPrimMeshes)
+	clear(a.gltfPrimInflight)
+	clear(a.gltfPrimSkins)
+	clear(a.gltfSkinLoss)
+	clear(a.gltfSkinBindBounds)
+	a.primMu.Unlock()
+
+	if a.materials != nil {
+		for _, p := range a.materials.Paths() {
+			a.materials.Release(p)
+		}
 	}
 }
 
@@ -764,6 +856,7 @@ func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int) (*Tex
 		return tex, nil
 	}
 	packed := a.packedImages
+	gen := a.cacheGen
 	a.mu.Unlock()
 
 	tex, err := decodeGLTFTexture(doc, t, imgIdx, key, packed)
@@ -776,10 +869,12 @@ func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int) (*Tex
 		a.mu.Unlock()
 		return existing, nil
 	}
-	if a.gltfTextures == nil {
-		a.gltfTextures = make(map[textureKey]*Texture)
+	if a.cacheGen == gen {
+		if a.gltfTextures == nil {
+			a.gltfTextures = make(map[textureKey]*Texture)
+		}
+		a.gltfTextures[key] = tex
 	}
-	a.gltfTextures[key] = tex
 	a.mu.Unlock()
 	return tex, nil
 }
@@ -791,6 +886,7 @@ func (a *Assets) fileTexture(key fileTexKey, load func() (*Texture, error)) (*Te
 		a.mu.Unlock()
 		return tex, nil
 	}
+	gen := a.cacheGen
 	a.mu.Unlock()
 
 	tex, err := load()
@@ -803,10 +899,12 @@ func (a *Assets) fileTexture(key fileTexKey, load func() (*Texture, error)) (*Te
 	if existing, ok := a.fileTextures[key]; ok {
 		return existing, nil
 	}
-	if a.fileTextures == nil {
-		a.fileTextures = make(map[fileTexKey]*Texture)
+	if a.cacheGen == gen {
+		if a.fileTextures == nil {
+			a.fileTextures = make(map[fileTexKey]*Texture)
+		}
+		a.fileTextures[key] = tex
 	}
-	a.fileTextures[key] = tex
 	return tex, nil
 }
 
@@ -818,6 +916,7 @@ func (a *Assets) simplifiedMesh(key meshKey, build func() (render3d.Mesh, error)
 		a.mu.Unlock()
 		return m, nil
 	}
+	gen := a.cacheGen
 	a.mu.Unlock()
 
 	m, err := build()
@@ -831,10 +930,12 @@ func (a *Assets) simplifiedMesh(key meshKey, build func() (render3d.Mesh, error)
 		a.mu.Unlock()
 		return existing, nil
 	}
-	if a.simplifiedMeshes == nil {
-		a.simplifiedMeshes = make(map[meshKey]render3d.Mesh)
+	if a.cacheGen == gen {
+		if a.simplifiedMeshes == nil {
+			a.simplifiedMeshes = make(map[meshKey]render3d.Mesh)
+		}
+		a.simplifiedMeshes[key] = m
 	}
-	a.simplifiedMeshes[key] = m
 	a.simplifyMisses++
 	a.mu.Unlock()
 	return m, nil
@@ -845,6 +946,211 @@ func (a *Assets) simplifiedMeshStats() (hits, misses uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.simplifyHits, a.simplifyMisses
+}
+
+// gltfPrimMesh returns the immutable cached primitive mesh and tangent presence
+// for key across Build, BuildObject, and BuildPrefab calls sharing a.
+// Concurrent misses for the same key deduplicate through gltfPrimInflight so
+// expensive MikkTSpace tangent generation runs once outside primMu. Callers
+// must clone mutable slices via ownPrimitiveMesh before exposing the mesh on a Part.
+func (a *Assets) gltfPrimMesh(key gltfPrimMeshKey, compute func(alt cachedGLTFPrimMesh, hasAlt bool) (cachedGLTFPrimMesh, bool, error)) (cachedGLTFPrimMesh, bool, error) {
+	a.primMu.RLock()
+	if c, ok := a.gltfPrimMeshes[key]; ok {
+		a.primMu.RUnlock()
+		a.primMeshHits.Add(1)
+		return c, true, nil
+	}
+	a.primMu.RUnlock()
+
+	a.primMu.Lock()
+	if c, ok := a.gltfPrimMeshes[key]; ok {
+		a.primMu.Unlock()
+		a.primMeshHits.Add(1)
+		return c, true, nil
+	}
+	if call, ok := a.gltfPrimInflight[key]; ok {
+		a.primMu.Unlock()
+		<-call.done
+		if call.err != nil {
+			return cachedGLTFPrimMesh{}, false, call.err
+		}
+		a.primMeshHits.Add(1)
+		return call.entry, true, nil
+	}
+	var (
+		alt    cachedGLTFPrimMesh
+		hasAlt bool
+	)
+	for _, ak := range altGLTFPrimMeshKeys(key) {
+		if c, ok := a.gltfPrimMeshes[ak]; ok {
+			alt, hasAlt = c, true
+			break
+		}
+	}
+	gen := a.primCacheGen
+	call := &primMeshCall{done: make(chan struct{})}
+	if a.gltfPrimInflight == nil {
+		a.gltfPrimInflight = make(map[gltfPrimMeshKey]*primMeshCall)
+	}
+	a.gltfPrimInflight[key] = call
+	a.primMu.Unlock()
+
+	var (
+		entry     cachedGLTFPrimMesh
+		genTang   bool
+		err       error
+		completed bool
+	)
+	defer func() {
+		a.primMu.Lock()
+		if a.gltfPrimInflight[key] == call {
+			delete(a.gltfPrimInflight, key)
+		}
+		if completed && err == nil && a.primCacheGen == gen {
+			if a.gltfPrimMeshes == nil {
+				a.gltfPrimMeshes = make(map[gltfPrimMeshKey]cachedGLTFPrimMesh)
+			}
+			a.gltfPrimMeshes[key] = entry
+		}
+		a.primMu.Unlock()
+		call.entry = entry
+		if !completed && err == nil {
+			call.err = errPrimMeshPanicked
+		} else {
+			call.err = err
+		}
+		close(call.done)
+	}()
+
+	entry, genTang, err = compute(alt, hasAlt)
+	completed = true
+	if err != nil {
+		return cachedGLTFPrimMesh{}, false, err
+	}
+	a.primMeshMisses.Add(1)
+	if genTang {
+		a.primTangentGens.Add(1)
+	}
+	return entry, false, nil
+}
+
+// gltfPrimSkin returns the immutable cached PartSkin for key across builds
+// sharing a. Callers must clone its slices before exposing it on a Part.
+func (a *Assets) gltfPrimSkin(key gltfPrimSkinKey, compute func() (*PartSkin, error)) (*PartSkin, bool, error) {
+	a.primMu.RLock()
+	if ps, ok := a.gltfPrimSkins[key]; ok {
+		a.primMu.RUnlock()
+		a.primSkinHits.Add(1)
+		return ps, true, nil
+	}
+	gen := a.primCacheGen
+	a.primMu.RUnlock()
+
+	ps, err := compute()
+	if err != nil {
+		return nil, false, err
+	}
+
+	a.primMu.Lock()
+	if existing, ok := a.gltfPrimSkins[key]; ok {
+		a.primMu.Unlock()
+		a.primSkinHits.Add(1)
+		return existing, true, nil
+	}
+	if a.primCacheGen == gen {
+		if a.gltfPrimSkins == nil {
+			a.gltfPrimSkins = make(map[gltfPrimSkinKey]*PartSkin)
+		}
+		a.gltfPrimSkins[key] = ps
+	}
+	a.primMu.Unlock()
+	a.primSkinMisses.Add(1)
+	return ps, false, nil
+}
+
+// gltfPrimSkinLoss returns the cached skin influence loss for key across builds sharing a.
+func (a *Assets) gltfPrimSkinLoss(key gltfPrimKey, compute func() render3d.SkinInfluenceLoss) render3d.SkinInfluenceLoss {
+	a.primMu.RLock()
+	if loss, ok := a.gltfSkinLoss[key]; ok {
+		a.primMu.RUnlock()
+		a.skinLossHits.Add(1)
+		return loss
+	}
+	gen := a.primCacheGen
+	a.primMu.RUnlock()
+
+	loss := compute()
+
+	a.primMu.Lock()
+	if existing, ok := a.gltfSkinLoss[key]; ok {
+		a.primMu.Unlock()
+		a.skinLossHits.Add(1)
+		return existing
+	}
+	if a.primCacheGen == gen {
+		if a.gltfSkinLoss == nil {
+			a.gltfSkinLoss = make(map[gltfPrimKey]render3d.SkinInfluenceLoss)
+		}
+		a.gltfSkinLoss[key] = loss
+	}
+	a.primMu.Unlock()
+	a.skinLossMisses.Add(1)
+	return loss
+}
+
+// skinBindBounds returns the cached bind-pose AABB for key when joints match
+// within skinBindBoundsTolerance, computing and caching it outside primMu on miss.
+func (a *Assets) skinBindBounds(key skinBindBoundsKey, d *Drawable, joints []math3d.Mat4) math3d.AABB {
+	a.primMu.RLock()
+	entry, cached := a.gltfSkinBindBounds[key]
+	gen := a.primCacheGen
+	a.primMu.RUnlock()
+
+	if cached {
+		if bounds, ok := entry.reuse(joints); ok {
+			a.skinBoundsHits.Add(1)
+			return bounds
+		}
+		return d.skinnedBounds(joints)
+	}
+
+	bounds := d.skinnedBounds(joints)
+	reach := skinBindBoundsReach(d)
+
+	a.primMu.Lock()
+	if existing, ok := a.gltfSkinBindBounds[key]; ok {
+		a.primMu.Unlock()
+		if rb, ok := existing.reuse(joints); ok {
+			a.skinBoundsHits.Add(1)
+			return rb
+		}
+		return bounds
+	}
+	if a.primCacheGen == gen {
+		if a.gltfSkinBindBounds == nil {
+			a.gltfSkinBindBounds = make(map[skinBindBoundsKey]skinBindBoundsEntry)
+		}
+		a.gltfSkinBindBounds[key] = skinBindBoundsEntry{joints: slices.Clone(joints), bounds: bounds, reach: reach}
+	}
+	a.primMu.Unlock()
+	a.skinBoundsMisses.Add(1)
+	return bounds
+}
+
+// gltfPrimCacheStats reports the cache hit, miss, and tangent generation counts
+// of glTF primitive meshes, skins, skin loss, and bind-pose bounds on a.
+func (a *Assets) gltfPrimCacheStats() gltfPrimCacheStats {
+	return gltfPrimCacheStats{
+		MeshHits:         a.primMeshHits.Load(),
+		MeshMisses:       a.primMeshMisses.Load(),
+		TangentGens:      a.primTangentGens.Load(),
+		SkinHits:         a.primSkinHits.Load(),
+		SkinMisses:       a.primSkinMisses.Load(),
+		SkinLossHits:     a.skinLossHits.Load(),
+		SkinLossMisses:   a.skinLossMisses.Load(),
+		SkinBoundsHits:   a.skinBoundsHits.Load(),
+		SkinBoundsMisses: a.skinBoundsMisses.Load(),
+	}
 }
 
 // check returns why a cannot read path, or nil.

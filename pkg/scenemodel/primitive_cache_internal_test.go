@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -382,7 +383,7 @@ func TestGLTFPrimitiveCacheKeepsTangentsPerUVSet(t *testing.T) {
 	first, second := Material{NormalTexture: &Texture{}}, Material{NormalTexture: &Texture{}}
 	second.SlotUVs.Normal.UVSet = 1
 	for i, mat := range []*Material{&first, &second, {}, &second, &first} {
-		mesh, _, ok, err := g.cachedPrimitiveMesh(0, 0, "tri", prim, nil, nil, -1, mat)
+		mesh, _, ok, err := g.cachedPrimitiveMesh(0, 0, "tri", prim, nil, nil, -1, gltfUVSets{}, mat)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -548,5 +549,349 @@ func TestGLTFPrimitiveCacheInstancesOwnTheirData(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAssetsGLTFPrimitiveCacheReusesAcrossBuilds(t *testing.T) {
+	doc := makeNormalMappedSkinnedDoc(t, 12, 8)
+	matFS := fstest.MapFS{
+		"materials/plain.material.yaml": {Data: []byte("type: material\nversion: 1\nname: Plain\nbaseColor: '#cccccc'\n")},
+	}
+	assets := NewAssets(matFS)
+	assets.models["models/hero.glb"] = doc
+
+	normScene := makeRepeatedInstancesScene("models/hero.glb", 1)
+	b1, err := Build(normScene, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("first Build: %v", err)
+	}
+	s1 := assets.gltfPrimCacheStats()
+	if s1.MeshMisses != 1 || s1.MeshHits != 0 || s1.TangentGens != 1 {
+		t.Fatalf("after first Build: mesh stats = %+v, want misses=1 hits=0 tangentGens=1", s1)
+	}
+	if s1.SkinMisses != 1 || s1.SkinHits != 0 || s1.SkinLossMisses != 1 || s1.SkinBoundsMisses != 1 {
+		t.Fatalf("after first Build: skin stats = %+v, want skin/loss/bounds misses=1", s1)
+	}
+
+	// Second Build through builder directly must incur zero primitive/tangent/skin rebuilds.
+	root2 := scene3d.NewScene().Root()
+	nodes2, err := sceneformat.BuildNodes3D(normScene, root2)
+	if err != nil {
+		t.Fatalf("BuildNodes3D: %v", err)
+	}
+	bld2 := newBuilder(&Built{Nodes3D: *nodes2, Models: make(map[string]*Model), models: assets}, assets)
+	obj := &normScene.Layers[0].Objects[0]
+	if err := bld2.object(obj, nil, nodes2.Objects[obj.ID], "world", nil); err != nil {
+		t.Fatalf("second builder object: %v", err)
+	}
+	if bld2.primMeshBuilds != 0 || bld2.primTangentGens != 0 || bld2.primSkinBuilds != 0 {
+		t.Fatalf("second Build rebuilt geometry: meshBuilds=%d tangentGens=%d skinBuilds=%d, want 0/0/0",
+			bld2.primMeshBuilds, bld2.primTangentGens, bld2.primSkinBuilds)
+	}
+	assertPartsBitIdentical(t, "second_build", bld2.built.Drawables[0].Parts[0], b1.Drawables[0].Parts[0])
+	if bld2.built.Models["char_0"].SkinInfluenceLoss != b1.Models["char_0"].SkinInfluenceLoss {
+		t.Fatalf("second Build SkinInfluenceLoss mismatch: got %+v, want %+v",
+			bld2.built.Models["char_0"].SkinInfluenceLoss, b1.Models["char_0"].SkinInfluenceLoss)
+	}
+	s2 := assets.gltfPrimCacheStats()
+	if s2.MeshMisses != 1 || s2.MeshHits != 1 || s2.TangentGens != 1 {
+		t.Fatalf("after second Build: stats = %+v, want misses=1 hits=1 tangentGens=1", s2)
+	}
+	if s2.SkinHits != 1 || s2.SkinLossHits != 1 || s2.SkinBoundsHits != 1 {
+		t.Fatalf("after second Build: skin/loss/bounds hits = %d/%d/%d, want 1/1/1",
+			s2.SkinHits, s2.SkinLossHits, s2.SkinBoundsHits)
+	}
+
+	// BuildObject sharing the same Assets must also hit the cache without rebuilding tangents.
+	bo, err := BuildObject(&sceneformat.ObjectDoc{ID: "obj_hero", Model: "models/hero.glb"}, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("BuildObject: %v", err)
+	}
+	assertPartsBitIdentical(t, "build_object", bo.Drawables[0].Parts[0], b1.Drawables[0].Parts[0])
+	s3 := assets.gltfPrimCacheStats()
+	if s3.MeshMisses != 1 || s3.MeshHits != 2 || s3.TangentGens != 1 || s3.SkinHits != 2 || s3.SkinBoundsHits != 2 {
+		t.Fatalf("after BuildObject: stats = %+v", s3)
+	}
+
+	// A non-tangent material variant on a subsequent Build reuses the cached base mesh (0 primitiveMesh builds)
+	// and caches the non-tangent variant for later Builds.
+	plainScene := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:       "plain_0",
+				Model:    "models/hero.glb",
+				Material: "materials/plain.material.yaml",
+			}},
+		}},
+	}
+	rootPlain := scene3d.NewScene().Root()
+	nodesPlain, err := sceneformat.BuildNodes3D(plainScene, rootPlain)
+	if err != nil {
+		t.Fatalf("BuildNodes3D plain: %v", err)
+	}
+	bldPlain := newBuilder(&Built{Nodes3D: *nodesPlain, Models: make(map[string]*Model), models: assets}, assets)
+	plainObj := &plainScene.Layers[0].Objects[0]
+	if err := bldPlain.object(plainObj, nil, nodesPlain.Objects[plainObj.ID], "world", nil); err != nil {
+		t.Fatalf("plain builder object: %v", err)
+	}
+	if bldPlain.primMeshBuilds != 0 || bldPlain.primTangentGens != 0 || bldPlain.primSkinBuilds != 0 {
+		t.Fatalf("plain variant rebuilt base mesh/tangents/skin: %d/%d/%d, want 0/0/0",
+			bldPlain.primMeshBuilds, bldPlain.primTangentGens, bldPlain.primSkinBuilds)
+	}
+	if got := len(bldPlain.built.Drawables[0].Parts[0].Mesh.Tangents); got != 0 {
+		t.Fatalf("plain variant tangents = %d, want 0", got)
+	}
+	if _, err := Build(plainScene, scene3d.NewScene().Root(), assets); err != nil {
+		t.Fatalf("second plain Build: %v", err)
+	}
+	s4 := assets.gltfPrimCacheStats()
+	if s4.TangentGens != 1 || s4.MeshMisses != 2 || s4.MeshHits != 3 {
+		t.Fatalf("after plain variant Builds: stats = %+v, want tangentGens=1 misses=2 hits=3", s4)
+	}
+}
+
+func TestAssetsGLTFPrimitiveCacheConcurrentBuilds(t *testing.T) {
+	glb := encodeNormalMappedSphereGLB(t, 16, 10)
+	skinnedDoc := makeNormalMappedSkinnedDoc(t, 16, 10)
+	assets := NewAssets(fstest.MapFS{"models/prop.glb": {Data: glb}})
+	assets.models["models/hero.glb"] = skinnedDoc
+
+	scene := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "prop", Model: "models/prop.glb", X: 0},
+				{ID: "hero", Model: "models/hero.glb", X: 3},
+			},
+		}},
+	}
+
+	// Build an independent reference on a separate Assets for parity checking.
+	refAssets := NewAssets(fstest.MapFS{"models/prop.glb": {Data: glb}})
+	refAssets.models["models/hero.glb"] = skinnedDoc
+	ref, err := Build(scene, scene3d.NewScene().Root(), refAssets)
+	if err != nil {
+		t.Fatalf("reference Build: %v", err)
+	}
+
+	const workers = 8
+	const iters = 3
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Go(func() {
+			for range iters {
+				built, err := Build(scene, scene3d.NewScene().Root(), assets)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if len(built.Drawables) != len(ref.Drawables) {
+					errs <- fmt.Errorf("drawables = %d, want %d", len(built.Drawables), len(ref.Drawables))
+					return
+				}
+				for i := range built.Drawables {
+					got := built.Drawables[i].Parts[0]
+					want := ref.Drawables[i].Parts[0]
+					if !slices.Equal(got.Mesh.Tangents, want.Mesh.Tangents) || !slices.Equal(got.Mesh.Positions, want.Mesh.Positions) {
+						errs <- fmt.Errorf("drawable %d mismatch under concurrent Build", i)
+						return
+					}
+					if (got.Skin == nil) != (want.Skin == nil) {
+						errs <- fmt.Errorf("drawable %d skin nil mismatch", i)
+						return
+					}
+					if got.Skin != nil && (!slices.Equal(got.Skin.Joints, want.Skin.Joints) || !slices.Equal(got.Skin.Weights, want.Skin.Weights)) {
+						errs <- fmt.Errorf("drawable %d skin data mismatch", i)
+						return
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	stats := assets.gltfPrimCacheStats()
+	if stats.TangentGens != 2 {
+		t.Fatalf("concurrent TangentGens = %d, want 2 (1 per model via singleflight)", stats.TangentGens)
+	}
+	if stats.MeshMisses != 2 || stats.MeshHits != workers*iters*2-2 {
+		t.Fatalf("concurrent mesh stats = %+v, want misses=2 hits=%d", stats, workers*iters*2-2)
+	}
+	if stats.SkinHits == 0 || stats.SkinLossHits == 0 || stats.SkinBoundsHits == 0 {
+		t.Fatalf("expected concurrent skin/loss/bounds cache hits, got %+v", stats)
+	}
+}
+
+func TestAssetsGLTFPrimitiveCacheInstanceIsolationAcrossBuilds(t *testing.T) {
+	for variant := range 4 {
+		flat, bakedUVs := variant&1 != 0, variant&2 != 0
+		t.Run(fmt.Sprintf("flat=%v/bakedUVs=%v", flat, bakedUVs), func(t *testing.T) {
+			doc := makeNormalMappedSkinnedDoc(t, 8, 6)
+			prim := &doc.Meshes[0].Primitives[0]
+			n := len(prim.Positions)
+			prim.TexCoords1 = slices.Clone(prim.TexCoords0)
+			prim.TexCoords = [][]math3d.Vec2{prim.TexCoords0, prim.TexCoords1, slices.Clone(prim.TexCoords0)}
+			prim.Colors = [][]math3d.Vec4{prim.Colors0, slices.Clone(prim.Colors0)}
+			mask := make([]float32, n)
+			for i := range mask {
+				mask[i] = float32(i) / float32(n)
+			}
+			prim.Custom = map[string]gltf.CustomAttribute{"_MASK": {Components: 1, ComponentType: gltf.ComponentFloat, Data: mask}}
+			if flat {
+				prim.Normals = nil
+			}
+			if bakedUVs {
+				gm := &doc.Materials[0]
+				transform := &gltf.TextureTransform{Offset: [2]float32{0.25, 0}, Scale: [2]float32{2, 2}}
+				gm.BaseColorTexture = &gltf.TextureRef{TextureIndex: 0, Transform: transform}
+				normal := *gm.NormalTexture
+				normal.Transform = transform
+				gm.NormalTexture = &normal
+			}
+
+			scene := makeRepeatedInstancesScene("models/hero.glb", 1)
+			ref, err := Build(scene, scene3d.NewScene().Root(), staticModelResolver{"models/hero.glb": doc})
+			if err != nil {
+				t.Fatalf("reference Build: %v", err)
+			}
+			want := ref.Drawables[0].Parts[0]
+
+			assets := NewAssets(fstest.MapFS{})
+			assets.models["models/hero.glb"] = doc
+
+			// Build 1 populates the cache; mutating it in place and calling GeometryChanged
+			// must not corrupt the cached entry on Assets.
+			b1, err := Build(scene, scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("first Build: %v", err)
+			}
+			overwritePart(&b1.Drawables[0].Parts[0], flat, bakedUVs)
+			b1.GeometryChanged(b1.Drawables[0])
+
+			// Build 2 reads from cache; it must match the untouched reference.
+			b2, err := Build(scene, scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("second Build: %v", err)
+			}
+			got2 := b2.Drawables[0].Parts[0]
+			want2 := want
+			want2.MeshID = got2.MeshID
+			assertPartsBitIdentical(t, "build2", got2, want2)
+			if !reflect.DeepEqual(got2.Mesh, want2.Mesh) {
+				t.Fatal("build2 mesh was corrupted by mutating build1")
+			}
+
+			// Mutating Build 2 must likewise leave Build 3 untouched.
+			overwritePart(&b2.Drawables[0].Parts[0], flat, bakedUVs)
+			b2.GeometryChanged(b2.Drawables[0])
+			b3, err := Build(scene, scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("third Build: %v", err)
+			}
+			got3 := b3.Drawables[0].Parts[0]
+			want3 := want
+			want3.MeshID = got3.MeshID
+			assertPartsBitIdentical(t, "build3", got3, want3)
+			if !reflect.DeepEqual(got3.Mesh, want3.Mesh) {
+				t.Fatal("build3 mesh was corrupted by mutating build2")
+			}
+		})
+	}
+}
+
+func TestAssetsGLTFPrimitiveCacheClearAndReload(t *testing.T) {
+	glbV1 := encodeNormalMappedSphereGLB(t, 8, 6)
+	glbV2 := encodeNormalMappedSphereGLB(t, 16, 10)
+	fsys := fstest.MapFS{"models/prop.glb": {Data: glbV1}}
+	assets := NewAssets(fsys)
+	scene := makeRepeatedInstancesScene("models/prop.glb", 1)
+
+	b1, err := Build(scene, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build v1 #1: %v", err)
+	}
+	v1Verts := len(b1.Drawables[0].Parts[0].Mesh.Positions)
+	assertBuiltHasTangents(t, b1, 1)
+
+	b2, err := Build(scene, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build v1 #2: %v", err)
+	}
+	if len(b2.Drawables[0].Parts[0].Mesh.Positions) != v1Verts {
+		t.Fatalf("Build v1 #2 verts = %d, want %d", len(b2.Drawables[0].Parts[0].Mesh.Positions), v1Verts)
+	}
+	sBefore := assets.gltfPrimCacheStats()
+	if sBefore.TangentGens != 1 || sBefore.MeshHits != 1 || sBefore.MeshMisses != 1 {
+		t.Fatalf("before Clear: stats = %+v, want tangentGens=1 hits=1 misses=1", sBefore)
+	}
+
+	// Replace the underlying model file and clear Assets.
+	fsys["models/prop.glb"] = &fstest.MapFile{Data: glbV2}
+	assets.Clear()
+
+	assets.primMu.RLock()
+	cachedAfterClear := len(assets.gltfPrimMeshes) + len(assets.gltfPrimSkins) + len(assets.gltfSkinLoss) + len(assets.gltfSkinBindBounds)
+	assets.primMu.RUnlock()
+	if cachedAfterClear != 0 {
+		t.Fatalf("after Clear: %d cached primitive/skin/bounds entries remain, want 0", cachedAfterClear)
+	}
+
+	b3, err := Build(scene, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build v2 #1: %v", err)
+	}
+	v2Verts := len(b3.Drawables[0].Parts[0].Mesh.Positions)
+	if v2Verts == v1Verts {
+		t.Fatalf("after Clear and reload, got stale vertex count %d", v2Verts)
+	}
+	assertBuiltHasTangents(t, b3, 1)
+	sAfter := assets.gltfPrimCacheStats()
+	if sAfter.TangentGens != 2 || sAfter.MeshMisses != 2 {
+		t.Fatalf("after Clear+Build v2: stats = %+v, want tangentGens=2 misses=2", sAfter)
+	}
+
+	// Next Build hits the reloaded cache entry.
+	b4, err := Build(scene, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build v2 #2: %v", err)
+	}
+	if len(b4.Drawables[0].Parts[0].Mesh.Positions) != v2Verts {
+		t.Fatalf("Build v2 #2 verts = %d, want %d", len(b4.Drawables[0].Parts[0].Mesh.Positions), v2Verts)
+	}
+	sFinal := assets.gltfPrimCacheStats()
+	if sFinal.TangentGens != 2 || sFinal.MeshHits != 2 {
+		t.Fatalf("after Build v2 #2: stats = %+v, want tangentGens=2 hits=2", sFinal)
+	}
+
+	// Interleaving Clear with concurrent Builds must stay race-free.
+	var wg sync.WaitGroup
+	errs := make(chan error, 5)
+	for range 4 {
+		wg.Go(func() {
+			for range 4 {
+				if _, err := Build(scene, scene3d.NewScene().Root(), assets); err != nil {
+					errs <- err
+					return
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 4 {
+			assets.Clear()
+		}
+	})
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Build/Clear: %v", err)
 	}
 }
