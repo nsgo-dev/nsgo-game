@@ -96,7 +96,8 @@ jobs:
     name: Test (Linux)
     needs: scope
     runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
-    timeout-minutes: 90
+    # On GitHub's runner, with no Go cache, the root module's tests took 62 to 89 minutes over five runs (2026-12-26 and 12-27), and the rest of the job 19 to 24.
+    timeout-minutes: 150
     # The Postgres stores' tests skip without a database, so the job gives them one.
     services:
       postgres:
@@ -175,7 +176,11 @@ jobs:
         with:
           path: ~/.cache/actionlint
           key: ${{ steps.actionlint.outputs.cache-primary-key }}
-      # Never pass -short here: TestGeneratedProjectCIWorkflowRuns, which runs the generated project's CI, runs only in this step. internal/gamecli builds and tests a project from every template, which takes it past go test's default 10-minute package timeout; the package alone has needed over 25 minutes on a slow runner, so it gets 40 within the job's 90. REQUIRE_BUN_E2E makes the Go ServerWorld to TypeScript decoder test fail rather than skip without Bun.
+      # The editor, launcher and game commands' tests each run go build . at once, from an empty build cache on GitHub's runner, and compiled the same packages four times over while everything after them, internal/gamecli first, waited. Building them once here took four cores from 11 minutes to 7 for those tests.
+      - name: Build the main packages the tests build
+        if: needs.scope.outputs.full == 'true'
+        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./apps/launcher ./cmd/game ./cmd/nsgo-game
+      # Never pass -short here: TestGeneratedProjectCIWorkflowRuns, which runs the generated project's CI, runs only in this step. internal/gamecli builds and tests a project from every template, which takes it past go test's default 10-minute package timeout; the package alone has needed 28 to over 40 minutes, so it gets 60 within the job's 150. REQUIRE_BUN_E2E makes the Go ServerWorld to TypeScript decoder test fail rather than skip without Bun.
       - name: Test
         if: needs.scope.outputs.full == 'true'
         env:
@@ -183,12 +188,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRE_ACTIONLINT: "1"
           REQUIRE_BUN_E2E: "1"
-        run: go tool nsgo test ./... -- -timeout=40m
-      # The tools module (changelog, agenteval, gameschema, gameapi) is its own module, which ./... from the root does not reach; go tool nsgo test takes one directory, so it tests the module root.
+        run: go tool nsgo test ./... -- -timeout=60m
+      # The tools module (changelog, agenteval, gameschema, gameapi) is its own module, which ./... from the root does not reach; go tool nsgo test takes one directory, so it tests the module root. gameschema alone takes 7 to 10 minutes, go test's default timeout.
       - name: Test the tools module
         if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         working-directory: tools
-        run: go tool nsgo test ./...
+        run: go tool nsgo test ./... -- -timeout=20m
       # Each store's tests run on their own against the one database, as the stores share table names.
       - name: Test the Postgres stores
         if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
@@ -631,6 +636,9 @@ jobs:
           RUN: ${{ needs.scope.outputs.windows_run }}
         run: |
           set -euo pipefail
+          # The free space of each drive before and after, as a full one fails whichever test writes next.
+          df -h || true
+          trap 'df -h || true' EXIT
           mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES" | tr -d '\r')
           if [ -z "$RUN" ]; then
             echo "Testing ${#packages[@]} pattern(s): ${packages[*]}"
@@ -652,6 +660,7 @@ jobs:
           name: backend-parity-diffs-windows
           path: ${{ runner.temp }}/parity-diffs-windows
           if-no-files-found: ignore
+      # gameschema alone has taken over go test's default 10-minute timeout on this runner.
       - name: Test the tools module
         if: ${{ !cancelled() && needs.scope.outputs.windows_tools != '[]' }}
         working-directory: tools
@@ -662,13 +671,13 @@ jobs:
           set -euo pipefail
           mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES" | tr -d '\r')
           if [ -z "$RUN" ]; then
-            go tool nsgo test "${packages[@]}"
+            go tool nsgo test "${packages[@]}" -- -timeout=20m
             exit
           fi
           go tool nsgo test "${packages[@]}" -- '-run=^$'
           mapfile -t run < <(jq -r '.[]' <<<"$RUN" | tr -d '\r')
           if [ "${#run[@]}" -gt 0 ]; then
-            go tool nsgo test "${run[@]}"
+            go tool nsgo test "${run[@]}" -- -timeout=20m
           fi
       # A template's .gitattributes keeps canonical YAML files on LF when a Windows teammate clones a project created with game new under Git for Windows' default core.autocrlf=true, so the template is committed into a fresh repository and cloned that way.
       - name: Test a template cloned with core.autocrlf=true
