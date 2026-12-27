@@ -2034,6 +2034,9 @@ type SSAOPass struct {
 	closed         bool
 }
 
+// aoFormat is the format of the ambient occlusion textures of [SSAOPass] and [GTAOPass]. Every shader reads their red channel alone.
+const aoFormat = gpu.FormatR8Unorm
+
 // NewSSAOPass creates a scope-owned [SSAOPass] on dev.
 func NewSSAOPass(cx *core.Scope, dev *gpu.Device, opts SSAOPassOptions) (*SSAOPass, error) {
 	if err := postValidateSize(opts.Width, opts.Height); err != nil {
@@ -2191,13 +2194,13 @@ func (p *SSAOPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) err
 		disposeScope(nextScope)
 		return err
 	}
-	ssaoPipe, err := createPostPipeline(nextScope, dev, p.label+".pipe", shaders.ssao, "fs_ssao", ssaoLayout, gpu.FormatRGBA8Unorm)
+	ssaoPipe, err := createPostPipeline(nextScope, dev, p.label+".pipe", shaders.ssao, "fs_ssao", ssaoLayout, aoFormat)
 	if err != nil {
 		_ = postCloseAll(ssaoLayout, blurLayout, compLayout)
 		disposeScope(nextScope)
 		return err
 	}
-	blurPipe, err := createPostPipeline(nextScope, dev, p.label+".blur.pipe", shaders.ssaoBlur, "fs_ssao_blur", blurLayout, gpu.FormatRGBA8Unorm)
+	blurPipe, err := createPostPipeline(nextScope, dev, p.label+".blur.pipe", shaders.ssaoBlur, "fs_ssao_blur", blurLayout, aoFormat)
 	if err != nil {
 		_ = postCloseAll(ssaoPipe, ssaoLayout, blurLayout, compLayout)
 		disposeScope(nextScope)
@@ -2269,7 +2272,7 @@ func (p *SSAOPass) allocTargets(dev *gpu.Device) error {
 		Label:       p.label + ".raw",
 		Width:       aoW,
 		Height:      aoH,
-		ColorFormat: gpu.FormatRGBA8Unorm,
+		ColorFormat: aoFormat,
 		Retained:    p.retained,
 	})
 	if err != nil {
@@ -2279,7 +2282,7 @@ func (p *SSAOPass) allocTargets(dev *gpu.Device) error {
 		Label:       p.label + ".blur",
 		Width:       aoW,
 		Height:      aoH,
-		ColorFormat: gpu.FormatRGBA8Unorm,
+		ColorFormat: aoFormat,
 		Retained:    p.retained,
 	})
 	if err != nil {
@@ -2288,8 +2291,8 @@ func (p *SSAOPass) allocTargets(dev *gpu.Device) error {
 	}
 	_ = postCloseAll(p.cachedBlurBG, p.cachedCompBG, p.aoRawRT, p.aoBlurRT)
 	p.trackedTargets.release()
-	p.trackedTargets.addRenderTarget(p.cx, p.label+".raw", "post_target", aoW, aoH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
-	p.trackedTargets.addRenderTarget(p.cx, p.label+".blur", "post_target", aoW, aoH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	p.trackedTargets.addRenderTarget(p.cx, p.label+".raw", "post_target", aoW, aoH, aoFormat, gpu.FormatUndefined, 1)
+	p.trackedTargets.addRenderTarget(p.cx, p.label+".blur", "post_target", aoW, aoH, aoFormat, gpu.FormatUndefined, 1)
 	p.aoRawRT = rawRT
 	p.aoBlurRT = blurRT
 	p.aoW = aoW
@@ -2340,7 +2343,7 @@ func (p *SSAOPass) Height() uint32 {
 	return p.height
 }
 
-// AOTexture returns the most recently computed ambient occlusion texture (blurred when BlurRadius > 0, raw otherwise).
+// AOTexture returns the most recently computed ambient occlusion texture (blurred when BlurRadius > 0, raw otherwise), which holds it in its red channel.
 func (p *SSAOPass) AOTexture() *gpu.Texture {
 	if p == nil || p.closed {
 		return nil

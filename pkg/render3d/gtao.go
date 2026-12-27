@@ -983,12 +983,12 @@ func NewGTAOPass(cx *core.Scope, dev *gpu.Device, opts GTAOPassOptions) (*GTAOPa
 		if err != nil {
 			return
 		}
-		p.evalPipe, err = createPostPipelineRetained(baseScope, dev, label+".eval.pipe", evalMod, "fs_gtao", p.evalLayout, gpu.FormatRGBA8Unorm, opts.Retained)
+		p.evalPipe, err = createPostPipelineRetained(baseScope, dev, label+".eval.pipe", evalMod, "fs_gtao", p.evalLayout, aoFormat, opts.Retained)
 		if err != nil {
 			return
 		}
 		p.baseTrk.addPipeline(baseScope, label+".eval.pipe", gtaoResourceOwner)
-		p.blurPipe, err = createPostPipelineRetained(baseScope, dev, label+".blur.pipe", blurMod, "fs_gtao_blur", p.blurLayout, gpu.FormatRGBA8Unorm, opts.Retained)
+		p.blurPipe, err = createPostPipelineRetained(baseScope, dev, label+".blur.pipe", blurMod, "fs_gtao_blur", p.blurLayout, aoFormat, opts.Retained)
 		if err != nil {
 			return
 		}
@@ -1133,24 +1133,24 @@ func (p *GTAOPass) allocTargets(dev *gpu.Device, w, h uint32, deferOld bool) err
 			Label:       p.label + ".raw",
 			Width:       aoW,
 			Height:      aoH,
-			ColorFormat: gpu.FormatRGBA8Unorm,
+			ColorFormat: aoFormat,
 			Retained:    p.retained,
 		})
 		if err != nil {
 			return
 		}
-		nextTrack.addRenderTarget(nextScope, p.label+".raw", gtaoResourceOwner, aoW, aoH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+		nextTrack.addRenderTarget(nextScope, p.label+".raw", gtaoResourceOwner, aoW, aoH, aoFormat, gpu.FormatUndefined, 1)
 		blurRT, err = dev.CreateRenderTarget(nextScope, gpu.RenderTargetDesc{
 			Label:       p.label + ".blur",
 			Width:       aoW,
 			Height:      aoH,
-			ColorFormat: gpu.FormatRGBA8Unorm,
+			ColorFormat: aoFormat,
 			Retained:    p.retained,
 		})
 		if err != nil {
 			return
 		}
-		nextTrack.addRenderTarget(nextScope, p.label+".blur", gtaoResourceOwner, aoW, aoH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+		nextTrack.addRenderTarget(nextScope, p.label+".blur", gtaoResourceOwner, aoW, aoH, aoFormat, gpu.FormatUndefined, 1)
 	})
 	if err != nil {
 		nextTrack.release()
@@ -1471,7 +1471,7 @@ func (p *GTAOPass) Height() uint32 {
 	return p.height
 }
 
-// AOTexture returns the most recently computed ambient occlusion texture (denoised when BlurRadius > 0, raw otherwise).
+// AOTexture returns the most recently computed ambient occlusion texture (denoised when BlurRadius > 0, raw otherwise), which holds it in its red channel.
 func (p *GTAOPass) AOTexture() *gpu.Texture {
 	if p == nil || p.closed {
 		return nil
