@@ -81,7 +81,7 @@ func TestSimplifyMeshWeldsRounding(t *testing.T) {
 				if got := len(out.Indices) / 3; got > target {
 					t.Errorf("target %d: kept %d triangles", target, got)
 				}
-				if v := meshVolume(out, tc.at); math.Abs(v-1) > 1e-4 {
+				if v := meshVolume(out, tc.at); !(math.Abs(v-1) <= 1e-4) {
 					t.Errorf("target %d: volume %.5f, want 1", target, v)
 				}
 			}

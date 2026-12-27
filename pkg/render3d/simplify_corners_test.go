@@ -267,7 +267,7 @@ func TestSimplifyMeshHardCorners(t *testing.T) {
 				}
 				assertClosedManifold(t, tc.name, out)
 				assertConsistentWinding(t, out)
-				if v := signedVolume(out); v <= 0 {
+				if v := signedVolume(out); !(v > 0) {
 					t.Errorf("signed volume %v, want the faces to look outwards", v)
 				}
 				for i, n := range out.Normals {
@@ -288,7 +288,7 @@ func TestSimplifyMeshHardCorners(t *testing.T) {
 					}
 				}
 				if slices.Contains(tc.exact, ratio) {
-					if d := max(maxSurfaceDistance(tc.mesh, out), maxSurfaceDistance(out, tc.mesh)); d > 1e-6 {
+					if d := max(maxSurfaceDistance(tc.mesh, out), maxSurfaceDistance(out, tc.mesh)); !(d <= 1e-6) {
 						t.Errorf("surface moved by %v, want it kept", d)
 					}
 				}
@@ -326,10 +326,10 @@ func TestSimplifyMeshHardEdgedBand(t *testing.T) {
 					for _, y := range []float64{bandHeight - 0.02, bandHeight, bandHeight + 0.02} {
 						band := outerRadius(out, y, a, func(p float32) bool { return p >= 8 })
 						body := outerRadius(out, y, a, func(p float32) bool { return p < 8 })
-						if band < 0 || body < 0 {
+						if !(band >= 0) || !(body >= 0) {
 							t.Fatalf("gap at %d degrees, height %v: band %v, cylinder %v", deg, y, band, body)
 						}
-						if band <= body {
+						if !(band > body) {
 							t.Fatalf("band at %v lies inside the cylinder at %v, %d degrees, height %v", band, body, deg, y)
 						}
 					}
@@ -337,7 +337,7 @@ func TestSimplifyMeshHardEdgedBand(t *testing.T) {
 				for i, n := range out.Normals {
 					// The sides of the band face along the axis and everything else away from it.
 					part := out.Custom["_PART"].Data[i]
-					if side := part == 8 || part == 10; side && math.Abs(float64(n.Y)) < 0.999 || !side && math.Abs(float64(n.Y)) > 0.001 {
+					if side := part == 8 || part == 10; side && !(math.Abs(float64(n.Y)) >= 0.999) || !side && !(math.Abs(float64(n.Y)) <= 0.001) {
 						t.Fatalf("vertex %d of part %v has normal %v, averaged across a hard edge", i, part, n)
 					}
 				}
@@ -371,7 +371,7 @@ func TestSimplifyMeshBandLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := maxSurfaceDistance(src, bounded); d > 2*maxError {
+	if d := maxSurfaceDistance(src, bounded); !(d <= 2*maxError) {
 		t.Errorf("MaxError %v gave up surface %v away", maxError, d)
 	}
 	if got, all := len(bounded.Indices), len(src.Indices); got >= all*3/4 {
@@ -407,7 +407,7 @@ func TestSimplifyMeshChartCorners(t *testing.T) {
 			for k := range 3 {
 				uv := out.UVs[out.Indices[i+k]]
 				chart[k] = math.Floor(float64(uv.X))
-				if fx := float64(uv.X) - chart[k]; fx > 0.5 || uv.Y < 0 || uv.Y > 0.5 {
+				if fx := float64(uv.X) - chart[k]; !(fx <= 0.5) || !(uv.Y >= 0) || !(uv.Y <= 0.5) {
 					t.Fatalf("ratio %v: UV %v lies outside every chart", ratio, uv)
 				}
 			}
@@ -617,7 +617,7 @@ func TestSimplifyMeshKeepsSheetOutline(t *testing.T) {
 								}
 							}
 						}
-						if want := float64(n * n); math.Abs(area-want) > 1e-4*want {
+						if want := float64(n * n); !(math.Abs(area-want) <= 1e-4*want) {
 							t.Errorf("covers %.2f%% of its ground", 100*area/want)
 						}
 						if len(corners) != 4 {
@@ -666,10 +666,10 @@ func TestSimplifyMeshLargeFan(t *testing.T) {
 	ordered := visits(256, false)
 	for _, shuffled := range []bool{false, true} {
 		small, large := visits(256, shuffled), visits(512, shuffled)
-		if large > 5*small {
+		if !(large <= 5*small) {
 			t.Errorf("shuffled %v: %.0f visits for 256 segments and %.0f for 512, %.1f times as many", shuffled, small, large, large/small)
 		}
-		if small > 1.5*ordered {
+		if !(small <= 1.5*ordered) {
 			t.Errorf("shuffled %v: %.0f visits against %.0f in order", shuffled, small, ordered)
 		}
 	}
