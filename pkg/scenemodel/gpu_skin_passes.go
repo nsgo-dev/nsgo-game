@@ -102,8 +102,8 @@ func (pr *partRecord) gpuSkinned(lod int) bool {
 
 // meshFor returns the mesh the GPU skins for level lod, the finest one while the level has none.
 func (s *partSkinState) meshFor(lod int) *render3d.GPUFullSkinnedMesh {
-	if lod > 0 && lod < len(s.lodGPUMeshes) && s.lodGPUMeshes[lod] != nil && s.lodGPUMeshes[lod].Valid() {
-		return s.lodGPUMeshes[lod]
+	if lod > 0 && lod < len(s.lodGPUMeshes) && s.lodGPUMeshes[lod] != nil && s.lodGPUMeshes[lod].gpu != nil && s.lodGPUMeshes[lod].gpu.Valid() {
+		return s.lodGPUMeshes[lod].gpu
 	}
 	return s.gpuMesh
 }
@@ -111,10 +111,10 @@ func (s *partSkinState) meshFor(lod int) *render3d.GPUFullSkinnedMesh {
 // outlineMeshFor returns the outline mesh the GPU skins for level lod, or nil when it has none.
 func (s *partSkinState) outlineMeshFor(lod int) *render3d.GPUFullSkinnedMesh {
 	lod = max(lod, 0)
-	if lod >= len(s.outlines) || !s.outlines[lod].mesh.Valid() {
+	if lod >= len(s.outlines) || s.outlines[lod].entry == nil || !s.outlines[lod].entry.gpu.Valid() {
 		return nil
 	}
-	return s.outlines[lod].mesh
+	return s.outlines[lod].entry.gpu
 }
 
 // bindDraw sets bg, a group ensurePartGPUSkinDrawGroupWithClip made, at group with the bones of the frame's pose.
@@ -130,33 +130,35 @@ func skinnedMeshTriangles(m *render3d.GPUFullSkinnedMesh) uint32 {
 	return m.VertexCount() / 3
 }
 
-// ensureGPUSkinOutline makes the outline mesh of level li of an outlined part, once its shared outline mesh is ready and again when that one is replaced. The CPU path smooths the posed normals; here the rest normals are smoothed and then skinned, which gives the same normals where the pose is rigid: smoothing weights a face's normal by its corner angle, which a bend or stretch between joints changes, and vertices sharing a position may have different weights.
+// ensureGPUSkinOutline acquires the shared smoothed outline mesh of level li of an outlined part, caching and reference-counting it across instances with identical rest geometry, skinning weights and outline width weights. The CPU path smooths the posed normals; here the rest normals are smoothed and then skinned, which gives the same normals where the pose is rigid: smoothing weights a face's normal by its corner angle, which a bend or stretch between joints changes, and vertices sharing a position may have different weights.
 func (r *Renderer) ensureGPUSkinOutline(pr *partRecord, li int) error {
 	if !pr.hasOutline || pr.isUnskinnedLOD(li) {
 		return nil
 	}
-	mesh, ps, slot := &pr.part.Mesh, pr.part.Skin, pr.meshSlot
+	mesh, ps, colors := &pr.part.Mesh, pr.part.Skin, pr.part.VertexColors
 	if li > 0 {
-		if li >= len(pr.part.LODs) || li >= len(pr.lodSlots) {
+		if li >= len(pr.part.LODs) {
 			return nil
 		}
-		mesh, ps, slot = &pr.part.LODs[li].Mesh, pr.part.LODs[li].Skin, pr.lodSlots[li]
+		mesh, ps, colors = &pr.part.LODs[li].Mesh, pr.part.LODs[li].Skin, pr.part.LODs[li].VertexColors
 	}
-	if int(slot) >= len(r.meshes) || r.meshes[slot] == nil || r.meshes[slot].outlineGPU == nil {
+	if ps == nil || len(mesh.Positions) == 0 {
 		return nil
 	}
-	sm, s := r.meshes[slot], pr.skin
-	if li < len(s.outlines) && s.outlines[li].src == sm.outlineGPU && s.outlines[li].mesh.Valid() {
+	s := pr.skin
+	outCh := outlineChannel(&pr.part.Material, true)
+	weights := outlineVertexWeights(colors, outCh, len(mesh.Positions))
+	key := r.makeGPUSkinMeshKey(pr, li, mesh, ps, nil, true, outCh, weights)
+	if li < len(s.outlines) && s.outlines[li].entry != nil && s.outlines[li].key == key && s.outlines[li].entry.gpu.Valid() {
 		return nil
 	}
-	rest := withVertexUVs(*mesh, s.uvSet)
-	smoothed, err := smoothOutlineMesh(rest, sm.outlineWeights)
-	if err != nil {
-		smoothed = rest
-	}
-	gm, err := render3d.UploadFullSkinnedMesh(nil, r.dev, partToFullSkinnedMesh(&smoothed, ps, nil, len(pr.drawable.Skin.Joints)), render3d.MeshUpload{
-		Label:    fmt.Sprintf("%s.gpu_skin.%s.outline%d", r.label, pr.drawable.Object, li),
-		Retained: r.opts.Retained,
+	entry, err := r.acquireSharedGPUSkinMesh(key, fmt.Sprintf("%s.gpu_skin.%s.outline%d", r.label, pr.drawable.Object, li), func() (render3d.SkinnedMesh, error) {
+		rest := withVertexUVs(*mesh, s.uvSet)
+		smoothed, sErr := smoothOutlineMesh(rest, weights)
+		if sErr != nil {
+			smoothed = rest
+		}
+		return partToFullSkinnedMesh(&smoothed, ps, nil, len(pr.drawable.Skin.Joints)), nil
 	})
 	if err != nil {
 		return err
@@ -164,10 +166,10 @@ func (r *Renderer) ensureGPUSkinOutline(pr *partRecord, li int) error {
 	for len(s.outlines) <= li {
 		s.outlines = append(s.outlines, gpuSkinOutline{})
 	}
-	if old := s.outlines[li].mesh; old != nil {
-		_ = old.Close()
+	if old := s.outlines[li].entry; old != nil {
+		_ = r.releaseSharedGPUSkinMesh(old)
 	}
-	s.outlines[li] = gpuSkinOutline{mesh: gm, src: sm.outlineGPU}
+	s.outlines[li] = gpuSkinOutline{entry: entry, key: key}
 	return nil
 }
 

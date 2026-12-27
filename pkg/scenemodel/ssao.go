@@ -643,7 +643,8 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 			continue
 		}
 		mesh := r.meshes[rd.MeshID]
-		if mesh == nil {
+		skinned := pr.gpuSkinned(rd.LODIndex)
+		if !skinned && mesh == nil {
 			continue
 		}
 		depthID := ssaoDepthPipeIndex(rd.PipelineID)
@@ -651,7 +652,7 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 		masked := rd.Blend == render3d.BlendAlphaMask || rd.Fade < 1
 		var pipe *gpu.Pipeline
 		if colored {
-			if mesh.colored == nil {
+			if !skinned && mesh.colored == nil {
 				continue
 			}
 			if masked {
@@ -660,7 +661,7 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 				pipe = r.depthColoredPipes[depthID]
 			}
 		} else {
-			if mesh.gpu == nil {
+			if !skinned && mesh.gpu == nil {
 				continue
 			}
 			if masked {
@@ -680,7 +681,6 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 			matGroup = r.materials[pr.matSlot].group
 		}
 		drawPipe, drawBG := r.partDrawPipelineAndGroup(pass, pr, pd, rd.MeshID, pipe)
-		skinned := pr.gpuSkinned(rd.LODIndex)
 		if skinned {
 			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)
 		}

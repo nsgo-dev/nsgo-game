@@ -1,66 +1,170 @@
 package scenemodel
 
 import (
+	"math"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// unpackWorkers is how many packed pictures unpackAhead holds decoded at once.
+// unpackWorkers is how many packed pictures unpackAhead holds decoded (and pre-mipped) at once.
 const unpackWorkers = 3
 
-// unpackAhead decodes the packed pictures of a scene in the background, a few ahead of the renderer that uploads them one after another, so a scene loads as fast as with pictures decoded beforehand and never holds more than unpackWorkers of them.
+var (
+	unpackSRGBOnce        sync.Once
+	unpackSRGBToLinearLUT [256]float64
+	unpackLinearToSRGBThr [255]float64
+	unpackLinearToSRGBCrs [512]uint8
+)
+
+func ensureUnpackSRGBLUTs() {
+	unpackSRGBOnce.Do(func() {
+		for i := range 256 {
+			s := float64(i) / 255.0
+			if s <= 0.04045 {
+				unpackSRGBToLinearLUT[i] = s / 12.92
+			} else {
+				unpackSRGBToLinearLUT[i] = math.Pow((s+0.055)/1.055, 2.4)
+			}
+		}
+		for k := 1; k <= 255; k++ {
+			s := (float64(k) - 0.5) / 255.0
+			if s <= 0.04045 {
+				unpackLinearToSRGBThr[k-1] = s / 12.92
+			} else {
+				unpackLinearToSRGBThr[k-1] = math.Pow((s+0.055)/1.055, 2.4)
+			}
+		}
+		k := 0
+		for b := range 512 {
+			v := float64(b) / 512.0
+			for k < 255 && v >= unpackLinearToSRGBThr[k] {
+				k++
+			}
+			unpackLinearToSRGBCrs[b] = uint8(k)
+		}
+	})
+}
+
+// unpackSpec describes a packed texture and the upload parameters (color space
+// and alpha-coverage cutoff) that determine its mipmap chain.
+type unpackSpec struct {
+	tex      *Texture
+	srgb     bool
+	coverage float32
+}
+
+type unpackKey struct {
+	tex      *Texture
+	srgb     bool
+	coverage uint32
+}
+
+func makeUnpackKey(t *Texture, srgb bool, coverage float32) unpackKey {
+	return unpackKey{tex: t, srgb: srgb, coverage: math.Float32bits(coverage)}
+}
+
+type unpackResult struct {
+	buf  render3d.PixelBuffer
+	mips []render3d.PixelBuffer // populated when t.Mipmaps && coverage == 0 && mipLevels > 1
+}
+
+// unpackAhead decodes the packed pictures of a scene—and builds their CPU mipmap chains when mipmapped—in the background, a few ahead of the renderer that uploads them one after another, so the UI thread only writes texture bytes and never holds more than unpackWorkers decoded pictures at once.
 type unpackAhead struct {
 	mu    sync.Mutex
-	jobs  map[*Texture]*unpackJob
-	slots chan struct{} // one for each picture that is being decoded or waits for its upload
+	jobs  map[unpackKey]*unpackJob
+	slots chan struct{} // one for each picture that is being decoded/mipped or waits for its upload
 	quit  chan struct{}
 }
 
 type unpackJob struct {
 	done chan struct{} // nil until a worker starts it
-	buf  render3d.PixelBuffer
+	res  unpackResult
 	err  error
 }
 
 // packedTextures lists the textures of drawables that unpackAhead can prepare, in the order in which a renderer uploads them.
-func packedTextures(drawables []*Drawable) []*Texture {
-	var out []*Texture
-	seen := map[*Texture]bool{}
+func packedTextures(drawables []*Drawable) []unpackSpec {
+	var out []unpackSpec
+	seen := map[unpackKey]bool{}
+	add := func(t *Texture, srgb bool, coverage float32) {
+		if t == nil || t.Precision != render3d.TexturePrecision8 || (t.KTX2 != nil && len(t.KTX2.Bytes) > 0) {
+			return
+		}
+		if _, ok := t.Image.(*render3d.EncodedImage); !ok {
+			return
+		}
+		k := makeUnpackKey(t, srgb, coverage)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, unpackSpec{tex: t, srgb: srgb, coverage: coverage})
+	}
+	visitMaterial := func(m *Material) {
+		if m == nil {
+			return
+		}
+		add(m.BaseColorTexture, true, baseColorCoverage(m))
+		srgb := materialMapsSRGB(m)
+		for i, t := range materialMaps(m) {
+			add(t, srgb[i], 0)
+		}
+		add(transmissionTexture(m), false, 0)
+		add(transThicknessTexture(m), false, 0)
+		add(m.NormalTexture, false, 0)
+		add(m.HeightTexture, false, 0)
+		if m.HasOutline() {
+			add(m.OutlineWidthSource.Texture, false, 0)
+		}
+	}
 	for _, d := range drawables {
+		if d == nil {
+			continue
+		}
 		for i := range d.Parts {
-			eachMaterialPicture(&d.Parts[i].Material, func(t *Texture) {
-				if t == nil || seen[t] || t.Precision != render3d.TexturePrecision8 {
-					return
+			p := &d.Parts[i]
+			visitMaterial(&p.Material)
+			for li := range p.LODs {
+				lv := &p.LODs[li]
+				if lv.Material != nil {
+					visitMaterial(lv.Material)
 				}
-				seen[t] = true
-				if _, ok := t.Image.(*render3d.EncodedImage); ok {
-					out = append(out, t)
+				for x := range lv.Extra {
+					if lv.Extra[x].Material != nil {
+						visitMaterial(lv.Extra[x].Material)
+					}
 				}
-			})
+			}
 		}
 	}
 	return out
 }
 
-// newUnpackAhead starts to decode textures in their order. It returns nil, which take and stop accept, when there are none.
-func newUnpackAhead(textures []*Texture) *unpackAhead {
-	if len(textures) == 0 {
+// newUnpackAhead starts to decode (and pre-mip) textures in their order. It returns nil, which take and stop accept, when there are none.
+func newUnpackAhead(specs []unpackSpec) *unpackAhead {
+	if len(specs) == 0 {
 		return nil
 	}
-	u := &unpackAhead{jobs: make(map[*Texture]*unpackJob, len(textures)), slots: make(chan struct{}, unpackWorkers), quit: make(chan struct{})}
-	for _, t := range textures {
-		u.jobs[t] = &unpackJob{}
+	u := &unpackAhead{
+		jobs:  make(map[unpackKey]*unpackJob, len(specs)),
+		slots: make(chan struct{}, unpackWorkers),
+		quit:  make(chan struct{}),
+	}
+	for _, sp := range specs {
+		u.jobs[makeUnpackKey(sp.tex, sp.srgb, sp.coverage)] = &unpackJob{}
 	}
 	go func() {
-		for _, t := range textures {
+		for _, sp := range specs {
 			select {
 			case u.slots <- struct{}{}:
 			case <-u.quit:
 				return
 			}
+			k := makeUnpackKey(sp.tex, sp.srgb, sp.coverage)
 			u.mu.Lock()
-			job := u.jobs[t]
+			job := u.jobs[k]
 			if job != nil {
 				job.done = make(chan struct{})
 			}
@@ -69,31 +173,41 @@ func newUnpackAhead(textures []*Texture) *unpackAhead {
 				<-u.slots
 				continue
 			}
-			go func() {
-				defer close(job.done)
-				job.buf, job.err = render3d.PixelBufferFromImageRGBA8(t.Image)
-			}()
+			go func(spec unpackSpec, j *unpackJob) {
+				defer close(j.done)
+				buf, err := render3d.PixelBufferFromImageRGBA8(spec.tex.Image)
+				if err != nil {
+					j.err = err
+					return
+				}
+				var mips []render3d.PixelBuffer
+				if spec.tex.Mipmaps && spec.coverage == 0 {
+					mips = buildRGBA8MipChain(buf, spec.srgb)
+				}
+				j.res = unpackResult{buf: buf, mips: mips}
+			}(sp, job)
 		}
 	}()
 	return u
 }
 
-// take hands over the pixels of t and makes room for the next picture. ok is false when no worker has started t, which the caller then decodes itself: waiting could last forever, as all slots may hold pictures it uploads later.
-func (u *unpackAhead) take(t *Texture) (buf render3d.PixelBuffer, ok bool, err error) {
+// take hands over the decoded pixels (and precomputed mip chain, if built) of t and makes room for the next picture. ok is false when no worker has started t, which the caller then decodes itself: waiting could last forever, as all slots may hold pictures it uploads later.
+func (u *unpackAhead) take(t *Texture, srgb bool, coverage float32) (res unpackResult, ok bool, err error) {
 	if u == nil {
-		return render3d.PixelBuffer{}, false, nil
+		return unpackResult{}, false, nil
 	}
+	k := makeUnpackKey(t, srgb, coverage)
 	u.mu.Lock()
-	job := u.jobs[t]
-	delete(u.jobs, t)
+	job := u.jobs[k]
+	delete(u.jobs, k)
 	started := job != nil && job.done != nil
 	u.mu.Unlock()
 	if !started {
-		return render3d.PixelBuffer{}, false, nil
+		return unpackResult{}, false, nil
 	}
 	<-job.done
 	<-u.slots
-	return job.buf, true, job.err
+	return job.res, true, job.err
 }
 
 // stop ends the decoding of pictures nobody took.
@@ -101,4 +215,220 @@ func (u *unpackAhead) stop() {
 	if u != nil {
 		close(u.quit)
 	}
+}
+
+// buildRGBA8MipChain computes the full CPU mipmap chain for a tightly packed
+// RGBA8 PixelBuffer, producing levels byte-identical to render3d.UploadTexturePixels
+// (box-filtered in linear light when srgb is true, and linearly in RGBA otherwise).
+// Returns nil when the image has only one mip level (1x1) or invalid dimensions.
+func buildRGBA8MipChain(base render3d.PixelBuffer, srgb bool) []render3d.PixelBuffer {
+	if base.Width <= 0 || base.Height <= 0 {
+		return nil
+	}
+	mipLevels := gpu.MaxMipLevels(uint32(base.Width), uint32(base.Height))
+	if mipLevels <= 1 {
+		return nil
+	}
+	const bpp = 4
+	w, h := base.Width, base.Height
+	rowBytes := w * bpp
+	stride := base.Stride
+	if stride == 0 {
+		stride = rowBytes
+	}
+
+	var lvl0Pixels []byte
+	if stride == rowBytes {
+		lvl0Pixels = base.Pixels[:rowBytes*h]
+	} else {
+		lvl0Pixels = make([]byte, rowBytes*h)
+		for y := range h {
+			copy(lvl0Pixels[y*rowBytes:(y+1)*rowBytes], base.Pixels[y*stride:y*stride+rowBytes])
+		}
+	}
+
+	if srgb {
+		ensureUnpackSRGBLUTs()
+	}
+
+	// Allocate a single contiguous backing buffer for mip levels 1..mipLevels-1.
+	totalBytes := 0
+	cw, ch := w, h
+	for lvl := uint32(1); lvl < mipLevels; lvl++ {
+		cw, ch = max(1, cw>>1), max(1, ch>>1)
+		totalBytes += cw * ch * bpp
+	}
+	backing := make([]byte, totalBytes)
+
+	levels := make([]render3d.PixelBuffer, mipLevels)
+	levels[0] = render3d.PixelBuffer{
+		Width:  w,
+		Height: h,
+		Stride: rowBytes,
+		Format: gpu.FormatRGBA8Unorm,
+		Pixels: lvl0Pixels,
+	}
+
+	cur := lvl0Pixels
+	curW, curH := w, h
+	off := 0
+	for lvl := uint32(1); lvl < mipLevels; lvl++ {
+		nextW := max(1, curW>>1)
+		nextH := max(1, curH>>1)
+		nBytes := nextW * nextH * bpp
+		dst := backing[off : off+nBytes]
+		off += nBytes
+		downsampleRGBA8BoxInto(dst, cur, curW, curH, nextW, nextH, srgb)
+		levels[lvl] = render3d.PixelBuffer{
+			Width:  nextW,
+			Height: nextH,
+			Stride: nextW * bpp,
+			Format: gpu.FormatRGBA8Unorm,
+			Pixels: dst,
+		}
+		cur = dst
+		curW, curH = nextW, nextH
+	}
+	return levels
+}
+
+// downsampleRGBA8BoxInto mirrors render3d's downsamplePixelsBoxInto for tightly
+// packed RGBA8 (bpp=4) so precomputed mip levels match UploadTexturePixels byte-for-byte.
+func downsampleRGBA8BoxInto(dst, src []byte, srcW, srcH, dstW, dstH int, srgb bool) {
+	const bpp = 4
+	srcRow := srcW * bpp
+	dstRow := dstW * bpp
+
+	// Fast path for even dimensions: exact 2x2 box average.
+	if srcW == dstW*2 && srcH == dstH*2 {
+		if srgb {
+			for dy := range dstH {
+				sy0 := dy * 2 * srcRow
+				sy1 := sy0 + srcRow
+				dOff := dy * dstRow
+				for dx := range dstW {
+					sx0 := dx * 8
+					i00 := sy0 + sx0
+					i10 := i00 + 4
+					i01 := sy1 + sx0
+					i11 := i01 + 4
+					out := dOff + dx*4
+					dst[out+0] = unpackLinearToSRGBByteFast((unpackSRGBToLinearLUT[src[i00+0]] + unpackSRGBToLinearLUT[src[i10+0]] + unpackSRGBToLinearLUT[src[i01+0]] + unpackSRGBToLinearLUT[src[i11+0]]) * 0.25)
+					dst[out+1] = unpackLinearToSRGBByteFast((unpackSRGBToLinearLUT[src[i00+1]] + unpackSRGBToLinearLUT[src[i10+1]] + unpackSRGBToLinearLUT[src[i01+1]] + unpackSRGBToLinearLUT[src[i11+1]]) * 0.25)
+					dst[out+2] = unpackLinearToSRGBByteFast((unpackSRGBToLinearLUT[src[i00+2]] + unpackSRGBToLinearLUT[src[i10+2]] + unpackSRGBToLinearLUT[src[i01+2]] + unpackSRGBToLinearLUT[src[i11+2]]) * 0.25)
+					sumA := int(src[i00+3]) + int(src[i10+3]) + int(src[i01+3]) + int(src[i11+3])
+					dst[out+3] = byte((sumA + 2) >> 2)
+				}
+			}
+			return
+		}
+		for dy := range dstH {
+			sy0 := dy * 2 * srcRow
+			sy1 := sy0 + srcRow
+			dOff := dy * dstRow
+			for dx := range dstW {
+				sx0 := dx * 8
+				i00 := sy0 + sx0
+				i10 := i00 + 4
+				i01 := sy1 + sx0
+				i11 := i01 + 4
+				out := dOff + dx*4
+				dst[out+0] = byte((int(src[i00+0]) + int(src[i10+0]) + int(src[i01+0]) + int(src[i11+0]) + 2) >> 2)
+				dst[out+1] = byte((int(src[i00+1]) + int(src[i10+1]) + int(src[i01+1]) + int(src[i11+1]) + 2) >> 2)
+				dst[out+2] = byte((int(src[i00+2]) + int(src[i10+2]) + int(src[i01+2]) + int(src[i11+2]) + 2) >> 2)
+				dst[out+3] = byte((int(src[i00+3]) + int(src[i10+3]) + int(src[i01+3]) + int(src[i11+3]) + 2) >> 2)
+			}
+		}
+		return
+	}
+
+	// General area-weighted box filter for odd or 1-texel-tall/wide dimensions.
+	scaleX := float64(srcW) / float64(dstW)
+	scaleY := float64(srcH) / float64(dstH)
+	for dy := range dstH {
+		sy0 := float64(dy) * scaleY
+		sy1 := float64(dy+1) * scaleY
+		iy0 := int(math.Floor(sy0))
+		iy1 := min(srcH-1, int(math.Ceil(sy1))-1)
+		for dx := range dstW {
+			sx0 := float64(dx) * scaleX
+			sx1 := float64(dx+1) * scaleX
+			ix0 := int(math.Floor(sx0))
+			ix1 := min(srcW-1, int(math.Ceil(sx1))-1)
+
+			var sum [4]float64
+			var sumW float64
+			for sy := iy0; sy <= iy1; sy++ {
+				wy := min(float64(sy+1), sy1) - max(float64(sy), sy0)
+				if wy <= 0 {
+					continue
+				}
+				rOff := sy * srcRow
+				for sx := ix0; sx <= ix1; sx++ {
+					wx := min(float64(sx+1), sx1) - max(float64(sx), sx0)
+					if wx <= 0 {
+						continue
+					}
+					w := wx * wy
+					off := rOff + sx*bpp
+					if srgb {
+						sum[0] += unpackSRGBToLinearLUT[src[off+0]] * w
+						sum[1] += unpackSRGBToLinearLUT[src[off+1]] * w
+						sum[2] += unpackSRGBToLinearLUT[src[off+2]] * w
+						sum[3] += float64(src[off+3]) * w
+					} else {
+						sum[0] += float64(src[off+0]) * w
+						sum[1] += float64(src[off+1]) * w
+						sum[2] += float64(src[off+2]) * w
+						sum[3] += float64(src[off+3]) * w
+					}
+					sumW += w
+				}
+			}
+			if sumW <= 0 {
+				continue
+			}
+			invW := 1.0 / sumW
+			out := dy*dstRow + dx*bpp
+			if srgb {
+				dst[out+0] = unpackLinearToSRGBByteFast(sum[0] * invW)
+				dst[out+1] = unpackLinearToSRGBByteFast(sum[1] * invW)
+				dst[out+2] = unpackLinearToSRGBByteFast(sum[2] * invW)
+				dst[out+3] = unpackClampByte(int(math.Round(sum[3] * invW)))
+			} else {
+				dst[out+0] = unpackClampByte(int(math.Round(sum[0] * invW)))
+				dst[out+1] = unpackClampByte(int(math.Round(sum[1] * invW)))
+				dst[out+2] = unpackClampByte(int(math.Round(sum[2] * invW)))
+				dst[out+3] = unpackClampByte(int(math.Round(sum[3] * invW)))
+			}
+		}
+	}
+}
+
+func unpackLinearToSRGBByteFast(v float64) uint8 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 255
+	}
+	b := int(v * 512.0)
+	if b > 511 {
+		b = 511
+	}
+	k := int(unpackLinearToSRGBCrs[b])
+	for k < 255 && v >= unpackLinearToSRGBThr[k] {
+		k++
+	}
+	return uint8(k)
+}
+
+func unpackClampByte(v int) uint8 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return uint8(v)
 }

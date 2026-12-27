@@ -323,6 +323,10 @@ type sharedMesh struct {
 	slotUVGen uint64
 	// vertexInputs are the buffers of custom material vertex inputs (render3d.VertexInputSlot) the parts drawing this mesh declare, one per distinct input list.
 	vertexInputs []meshVertexInputs
+	// deferredSkin marks a skinned part's CPU-skinning slot whose mutable vertex buffers
+	// were skipped at registration because GPU bone-texture skinning handles the part;
+	// ensureCPUSkinMeshSlot materializes them lazily if runtime state falls back to CPU skinning.
+	deferredSkin bool
 }
 
 type sharedTexture struct {
@@ -410,6 +414,7 @@ type sharedMaterialMap struct {
 }
 
 type partRecord struct {
+	built    *Built
 	drawable *Drawable
 	part     *Part
 	// uvSet is the UV set the part's meshes hold as their vertex UVs: the one the maps of its material share (vertexUVSet), which syncVertexUVSets keeps in step with a live material.
@@ -785,6 +790,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			skinned := p.Skin != nil && d.Skin != nil
 			partColored := drawsVertexColors(p)
 			uvSet := vertexUVSet(&p.Material)
+			gpuSkinEligible := skinned && r.canGPUSkinAtRegister(b, d, p, matSlot, level)
 			var (
 				meshSlot    uint32
 				meshPending int
@@ -801,7 +807,11 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						return rollback(fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: %w", d.Object, di, pi, level, err))
 					}
 				}
-				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh, uvSet: uvSet}, p.Mesh, p.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync && p.cloth == nil && p.softBody == nil)
+				if gpuSkinEligible {
+					meshSlot = r.allocDeferredSkinMeshSlot(meshResKey{skinned: p, outlineChannel: outCh, uvSet: uvSet})
+				} else {
+					meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh, uvSet: uvSet}, p.Mesh, p.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync && p.cloth == nil && p.softBody == nil)
+				}
 			} else if p.morph != nil {
 				partMM = partMorph(p)
 				meshSlot, err = r.acquireMorphMesh(d.Object, *partMM, d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material, uvSet)
@@ -835,7 +845,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						// The record's own level is its Mesh, posed as the part; a level it does not draw is hidden, so it holds the same slot.
 						lSlot = meshSlot
 						r.meshes[meshSlot].refs++
-						if hasOutline {
+						if hasOutline && !r.meshes[meshSlot].deferredSkin {
 							r.meshes[meshSlot].outlineRefs++
 						}
 					case lv.Skin == nil || len(lv.Skin.Joints) != len(lv.Mesh.Positions) || len(lv.Skin.Weights) != len(lv.Mesh.Positions):
@@ -845,7 +855,15 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 							lErr = fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: %w", d.Object, di, pi, li, err)
 							break
 						}
-						lSlot, lPending, lErr = r.acquireMesh(d.Object, meshResKey{skinned: p, skinnedLOD: li, outlineChannel: outCh, uvSet: uvSet}, lv.Mesh, lv.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync)
+						if gpuSkinEligible {
+							if err := lv.Mesh.Validate(); err != nil {
+								lErr = fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: %w", d.Object, di, pi, li, err)
+								break
+							}
+							lSlot = r.allocDeferredSkinMeshSlot(meshResKey{skinned: p, skinnedLOD: li, outlineChannel: outCh, uvSet: uvSet})
+						} else {
+							lSlot, lPending, lErr = r.acquireMesh(d.Object, meshResKey{skinned: p, skinnedLOD: li, outlineChannel: outCh, uvSet: uvSet}, lv.Mesh, lv.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync)
+						}
 						lodSkins[li] = newPartSkinState(true, uvSet)
 					}
 					if lErr != nil {
@@ -1018,6 +1036,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				softRev, softTopo = p.softBody.revision, p.softBody.topology
 			}
 			r.handles[slot].parts = append(r.handles[slot].parts, partRecord{
+				built:      b,
 				drawable:   d,
 				part:       p,
 				uvSet:      uvSet,
@@ -1047,6 +1066,12 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				lodLevel:   level,
 				lodItem:    item,
 			})
+			if gpuSkinEligible {
+				pr := &r.handles[slot].parts[len(r.handles[slot].parts)-1]
+				if err := r.preacquirePartGPUSkin(pr); err != nil {
+					return rollback(fmt.Errorf("scenemodel: object %q gpu skinned mesh: %w", d.Object, err))
+				}
+			}
 		}
 		// The records of a drawable with a part hidden at some level switch level together (lodSync).
 		records := r.handles[slot].parts[firstRecord:]
@@ -1114,7 +1139,7 @@ func (r *Renderer) releasePart(pr *partRecord) {
 	r.releasePerMaterialPart(pr)
 	r.releaseSurfaceMapPart(pr.part)
 	if pr.skin != nil {
-		_ = pr.skin.closeGPU()
+		_ = r.releasePartSkinGPU(pr.skin)
 		delete(r.gpuSkin.states, pr.skin)
 	}
 	if pr.crossFade != nil {
@@ -1194,6 +1219,65 @@ func (r *Renderer) allocMatSlot() uint32 {
 
 func (r *Renderer) needsUncoloredGeometry() bool {
 	return r.dirShadow != nil || r.csm != nil || r.vsmShadow != nil || r.spotShadow != nil || r.pointShadow != nil || (r.built != nil && r.built.Environment.HasSSR)
+}
+
+// canGPUSkinAtRegister reports whether a skinned part p is eligible for GPU bone-texture
+// skinning at registration time, matching cpuSkinReason so we can skip uploading unused
+// per-part CPU-skinning vertex buffers and pre-acquire the shared GPUFullSkinnedMesh.
+func (r *Renderer) canGPUSkinAtRegister(b *Built, d *Drawable, p *Part, matSlot uint32, level int) bool {
+	if level != 0 || r.opts.DisableGPUSkinning || r.activeOverrideMaterial() != nil {
+		return false
+	}
+	if r.dev == nil || !r.dev.SupportsFormat(gpu.FormatRGBA32Float) || p == nil || p.Skin == nil || d == nil || d.Skin == nil {
+		return false
+	}
+	if n := len(d.Skin.Joints); n == 0 || n > render3d.MaxBoneTextureJoints {
+		return false
+	}
+	if p.cloth != nil || p.softBody != nil {
+		return false
+	}
+	if partMorph(p) != nil || partHasLODMorph(p) {
+		return false
+	}
+	if hasNodeMeshCollider(d.Node) || hasNodeMeshCollider(d.Skin.Node) {
+		return false
+	}
+	if drawsTransmission(&p.Material) {
+		return false
+	}
+	if b != nil && b.HasLightmaps() && p.Lightmap != nil {
+		return false
+	}
+	if int(matSlot) < len(r.materials) {
+		if mat := r.materials[matSlot]; mat != nil && (mat.custom != nil || mat.nodeShader != nil) {
+			return false
+		}
+	}
+	m := &p.Material
+	if drawsFeatures(m) || drawsClearcoatMaps(m) || hasPerMaterialShading(m) || (drawsSurfaceMaps(m) && !drawsToon(m)) || drawsSlotUVs(m) {
+		return false
+	}
+	if r.vsmShadow != nil || r.hasContactShadows() || (r.transShadow != nil && isColoredShadowCaster(m)) {
+		return false
+	}
+	return true
+}
+
+// allocDeferredSkinMeshSlot reserves a lightweight sharedMesh slot for a GPU-skinned part
+// without uploading mutable CPU-skinning vertex buffers.
+func (r *Renderer) allocDeferredSkinMeshSlot(key meshResKey) uint32 {
+	slot := r.allocMeshSlot()
+	sm := &sharedMesh{
+		key:          key,
+		slot:         slot,
+		refs:         1,
+		state:        resReady,
+		deferredSkin: true,
+	}
+	r.meshes[slot] = sm
+	r.meshByKey[key] = slot
+	return slot
 }
 
 func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights []float32, evalMesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline bool, mat *Material, uvSet uint8) (uint32, error) {
@@ -1898,10 +1982,13 @@ func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool, covera
 		Precision:           t.Precision,
 		AlphaCoverageCutoff: coverage,
 	}
-	if buf, ok, err := r.unpacking.take(t); err != nil {
+	if res, ok, err := r.unpacking.take(t, srgb, coverage); err != nil {
 		return nil, err
 	} else if ok {
-		return render3d.UploadTexturePixels(nil, r.dev, buf, opts)
+		if len(res.mips) > 0 {
+			return render3d.UploadTextureMips(nil, r.dev, res.mips, opts)
+		}
+		return render3d.UploadTexturePixels(nil, r.dev, res.buf, opts)
 	}
 	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
 }

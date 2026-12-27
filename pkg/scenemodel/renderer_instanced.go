@@ -63,6 +63,9 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 	}
 	for pi := range d.Parts {
 		p := &d.Parts[pi]
+		if err := p.checkNotDropped(); err != nil {
+			return fail(fmt.Errorf("object %q part %d: %w", d.Object, pi, err))
+		}
 		if !p.meshKey.valid && b.Meshes > 0 && int(p.MeshID) >= b.Meshes {
 			return fail(fmt.Errorf("scenemodel: object %q mesh ID %d is out of range for %d meshes", d.Object, p.MeshID, b.Meshes))
 		}

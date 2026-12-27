@@ -596,7 +596,8 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 		}
 		mat := r.materials[rd.MaterialID]
 		mesh := r.meshes[rd.MeshID]
-		if mat == nil || mat.outlineGroup == nil || mat.group == nil || mesh == nil || mesh.outlineGPU == nil {
+		gpuSkinned := pr.gpuSkinned(rd.LODIndex)
+		if mat == nil || mat.outlineGroup == nil || mat.group == nil || (!gpuSkinned && (mesh == nil || mesh.outlineGPU == nil)) {
 			continue
 		}
 		pipeIdx := 0
@@ -610,7 +611,7 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 		pd := r.partDrawFor(pr, rd)
 		var skinMesh *render3d.GPUFullSkinnedMesh
 		drawPipe, drawBG := r.partDrawPipelineAndGroup(pass, pr, pd, rd.MeshID, pipe)
-		if pr.gpuSkinned(rd.LODIndex) {
+		if gpuSkinned {
 			skinMesh = pr.skin.outlineMeshFor(rd.LODIndex)
 			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)
 			if skinMesh == nil {

@@ -57,6 +57,9 @@ func (r *Renderer) movePartToUVSet(he *handleEntry, pr *partRecord, set uint8, r
 	mat := recordMaterial(pr)
 	acquire := func(old uint32, mesh *render3d.Mesh, colors []math3d.Vec4, mm *render3d.MorphMesh, weights []float32) (uint32, error) {
 		sm := r.meshes[old]
+		if sm.deferredSkin {
+			return r.allocDeferredSkinMeshSlot(sm.key.withUVSet(set, p)), nil
+		}
 		if sm.morph != nil && mm != nil {
 			return r.acquireMorphMesh(d.Object, *mm, weights, *mesh, colors, sm.colored != nil, pr.hasOutline, mat, set)
 		}
@@ -81,7 +84,7 @@ func (r *Renderer) movePartToUVSet(he *handleEntry, pr *partRecord, set uint8, r
 		slot := meshSlot
 		if old == pr.meshSlot || li >= len(p.LODs) {
 			r.meshes[meshSlot].refs++
-			if pr.hasOutline {
+			if pr.hasOutline && !r.meshes[meshSlot].deferredSkin {
 				r.meshes[meshSlot].outlineRefs++
 			}
 		} else {
@@ -115,7 +118,7 @@ func (r *Renderer) movePartToUVSet(he *handleEntry, pr *partRecord, set uint8, r
 	}
 	if pr.skin != nil {
 		// The new meshes are at rest, and the GPU-skinned ones hold the old set: the part is posed from nothing.
-		_ = pr.skin.closeGPU()
+		_ = r.releasePartSkinGPU(pr.skin)
 		delete(r.gpuSkin.states, pr.skin)
 		pr.skin = newPartSkinState(true, set)
 	}
@@ -136,6 +139,9 @@ func (r *Renderer) movePartToUVSet(he *handleEntry, pr *partRecord, set uint8, r
 func (r *Renderer) moveInstancedPartToUVSet(d *Drawable, gp *gpuInstancedPart, set uint8, ref handleRef) error {
 	if !r.meshReadyForUVSet(gp.meshSlot, set, gp.part) {
 		return nil
+	}
+	if err := gp.part.checkNotDropped(); err != nil {
+		return fmt.Errorf("object %q: %w", d.Object, err)
 	}
 	var (
 		p    = gp.part

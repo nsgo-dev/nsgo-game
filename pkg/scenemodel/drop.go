@@ -17,7 +17,7 @@ type droppedData struct {
 	tangents, colors bool
 }
 
-// DropUploadedData frees the copies in b of what a [Renderer] has uploaded to the GPU, which take about as much memory there again: the pixels of the material textures, and the normals, UVs, colors and tangents of rigid parts. Positions and indices stay, for bounds, picking and colliders, and so does everything of parts with a skin, morph targets, a lightmap, a cloth or a soft body, which the renderer reads again.
+// DropUploadedData frees the copies in b of what a [Renderer] has uploaded to the GPU, which take about as much memory there again: the pixels of the material textures, and the normals, UVs, colors and tangents of rigid parts (including their rigid LOD levels and instanced drawables). Positions and indices stay, for bounds, picking and colliders, and so does everything of parts with a skin, morph targets, a lightmap, a cloth or a soft body, which the renderer reads again.
 //
 // [Model.Doc] becomes a copy without the file's buffers and the vertices of its meshes; its nodes, skins, materials and animations stay.
 //
@@ -34,6 +34,12 @@ func (b *Built) DropUploadedData() {
 		}
 		t.Encoded = nil
 	}
+	dropLOD := func(lv *PartLOD) {
+		if lv.Skin == nil && lv.morph == nil {
+			lv.Mesh = render3d.Mesh{Positions: lv.Mesh.Positions, Indices: lv.Mesh.Indices}
+			lv.VertexColors = nil
+		}
+	}
 	for _, d := range b.Drawables {
 		if d == nil {
 			continue
@@ -41,12 +47,30 @@ func (b *Built) DropUploadedData() {
 		for i := range d.Parts {
 			p := &d.Parts[i]
 			eachMaterialPicture(&p.Material, drop)
-			if p.dropped != nil || p.Skin != nil || p.morph != nil || p.Lightmap != nil || p.cloth != nil || p.softBody != nil || len(p.LODs) > 0 || d.Instances != nil {
+			for li := range p.LODs {
+				lv := &p.LODs[li]
+				if lv.Material != nil {
+					eachMaterialPicture(lv.Material, drop)
+				}
+				for x := range lv.Extra {
+					if lv.Extra[x].Material != nil {
+						eachMaterialPicture(lv.Extra[x].Material, drop)
+					}
+				}
+			}
+			if p.dropped != nil || p.Skin != nil || p.morph != nil || p.Lightmap != nil || p.cloth != nil || p.softBody != nil {
 				continue
 			}
 			p.dropped = &droppedData{tangents: hasTangents(p), colors: len(p.VertexColors) > 0}
 			p.Mesh = render3d.Mesh{Positions: p.Mesh.Positions, Indices: p.Mesh.Indices}
 			p.VertexColors = nil
+			for li := range p.LODs {
+				lv := &p.LODs[li]
+				dropLOD(lv)
+				for x := range lv.Extra {
+					dropLOD(&lv.Extra[x])
+				}
+			}
 		}
 	}
 	if a, ok := b.models.(*Assets); ok {
@@ -67,13 +91,22 @@ func (b *Built) DropUploadedData() {
 // forget drops the models and everything made from them and from picture files, so that the next use loads them again.
 func (a *Assets) forget() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	clear(a.models)
 	clear(a.images)
 	clear(a.encodedImages)
 	clear(a.gltfTextures)
 	clear(a.fileTextures)
 	clear(a.simplifiedMeshes)
+	a.mu.Unlock()
+
+	a.primMu.Lock()
+	a.primCacheGen++
+	clear(a.gltfPrimMeshes)
+	clear(a.gltfPrimInflight)
+	clear(a.gltfPrimSkins)
+	clear(a.gltfSkinLoss)
+	clear(a.gltfSkinBindBounds)
+	a.primMu.Unlock()
 }
 
 // withoutGeometry returns a copy of doc that shares everything with it but the buffers and the vertices, which it lacks.

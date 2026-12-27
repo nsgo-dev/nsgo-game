@@ -664,8 +664,9 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 		}
 		mat := r.materials[rd.MaterialID]
 		mesh := r.meshes[rd.MeshID]
+		skinned := pr.gpuSkinned(rd.LODIndex)
 		// A custom shader part's output is written as the shader returns it, so SSR does not reflect on it.
-		if mat == nil || mat.group == nil || mat.custom != nil || mesh == nil || mesh.gpu == nil {
+		if mat == nil || mat.group == nil || mat.custom != nil || (!skinned && (mesh == nil || mesh.gpu == nil)) {
 			continue
 		}
 		roughGroup := s.whiteGroup
@@ -674,7 +675,6 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 		}
 		pipe := s.normalPipes[ssrNormalPipeIndex(rd.PipelineID)]
 		drawPipe, drawBG := r.partDrawPipelineAndGroup(pass, pr, pd, rd.MeshID, pipe)
-		skinned := pr.gpuSkinned(rd.LODIndex)
 		if skinned {
 			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)
 		}
