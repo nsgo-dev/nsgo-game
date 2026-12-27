@@ -17,9 +17,9 @@ const (
 	taauResourceOwner   = "upscale"
 	taauInitialRingCap  = 32
 	taauMaxBGCache      = 8
-	easuUniformSize     = 3 * 16            // 48 bytes
-	rcasUniformSize     = 2 * 16            // 32 bytes
-	taauUniformSize     = 4*64 + 12*16      // 448 bytes
+	easuUniformSize     = 3 * 16       // 48 bytes
+	rcasUniformSize     = 2 * 16       // 32 bytes
+	taauUniformSize     = 4*64 + 12*16 // 448 bytes
 	taauMaxUniformSize  = taauUniformSize
 	taauMinPhaseCount   = 8
 	taauMaxPhaseCount   = 64
@@ -1824,9 +1824,7 @@ func (u *taauUpscaler) close() error {
 	}
 	var first error
 	if u.ringGroup != nil {
-		if err := u.ringGroup.Close(); err != nil && first == nil {
-			first = err
-		}
+		first = u.ringGroup.Close()
 		u.ringGroup = nil
 	}
 	if u.ringBuf != nil {

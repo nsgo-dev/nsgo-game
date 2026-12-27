@@ -283,9 +283,9 @@ func TestMorphMovesSecondUVSet(t *testing.T) {
 func TestTurnedCutoutCastsTurnedShadow(t *testing.T) {
 	for _, kind := range []uvSetKind{uvSetRigid, uvSetSkinned} {
 		s := uvSetScene{kind: kind, maps: "be", mask: true, noBlocker: true}
-		built, part := s.build(t)
+		built, _ := s.build(t)
 		want := renderUVSetScene(t, built, kind)
-		built, part = s.build(t)
+		built, part := s.build(t)
 		// The coordinates turn back by as much as the material turns them.
 		turn := render3d.UVTransform{Rotation: 0.7, Offset: [2]float32{0.25, 0.1}}
 		sin, cos := math.Sincos(-0.7)

@@ -1762,9 +1762,7 @@ func (t *DynamicResolutionTarget) Close() error {
 	t.closed = true
 	var first error
 	if t.upscaler != nil {
-		if err := t.upscaler.close(); err != nil && first == nil {
-			first = err
-		}
+		first = t.upscaler.close()
 		t.upscaler = nil
 	}
 	if err := t.flushRetiredOffscreen(); err != nil && first == nil {
