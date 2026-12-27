@@ -139,12 +139,12 @@ func withPrimitiveTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4
 
 // drawsNormalMap reports whether Renderer draws p with its material's normal or height map: shadesNormalMap, and p's mesh has tangents.
 func drawsNormalMap(p *Part) bool {
-	return shadesNormalMap(&p.Material) && len(p.Mesh.Tangents) > 0 && len(p.Mesh.Tangents) == len(p.Mesh.Positions)
+	return shadesNormalMap(&p.Material) && hasTangents(p)
 }
 
 // drawsVertexColors reports whether Renderer draws p with its glTF COLOR_0 or envelope-skinned vertex colors: it has VertexColors, is not transmissive (the transmissive shader reads the plain vertex layout, so glass draws without vertex colors) and has no custom Shader (render3d.CustomMaterial reads the plain vertex layout too).
 func drawsVertexColors(p *Part) bool {
-	return len(p.VertexColors) > 0 && !drawsTransmission(&p.Material) && p.Material.Shader == nil
+	return (len(p.VertexColors) > 0 || p.dropped != nil && p.dropped.colors) && !drawsTransmission(&p.Material) && p.Material.Shader == nil
 }
 
 // partPipeline is the render3d.DrawItem PipelineID Renderer gives p: DrawPipeline of its material, with toonPipelineBit when it draws with cel shading (and then never its normal map), normalMapPipelineBit when it draws its normal map and coloredPipelineBit when it draws vertex colors.

@@ -88,6 +88,9 @@ func ExportUSDZ(b *Built, w io.Writer, opts USDZExportOptions) error {
 	if w == nil {
 		return errors.New("scenemodel: nil writer")
 	}
+	if err := b.checkNotDropped(); err != nil {
+		return err
+	}
 	return newUSDZExporter(b, opts).export(w)
 }
 

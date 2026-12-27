@@ -140,6 +140,9 @@ func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if w == nil {
 		return errors.New("scenemodel: nil writer")
 	}
+	if err := b.checkNotDropped(); err != nil {
+		return err
+	}
 	return newGLBExporter(b, opts).export(w)
 }
 

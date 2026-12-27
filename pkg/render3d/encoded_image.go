@@ -49,8 +49,11 @@ func (e *EncodedImage) At(x, y int) color.Color {
 	return e.img.At(x, y)
 }
 
-// unpacked returns img, or the decoded picture of an EncodedImage.
+// unpacked returns img, the decoded picture of an EncodedImage, or an error for a DroppedImage.
 func unpacked(img image.Image) (image.Image, error) {
+	if _, ok := img.(*DroppedImage); ok {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidTexture, ErrImageDropped)
+	}
 	e, ok := img.(*EncodedImage)
 	if !ok {
 		return img, nil

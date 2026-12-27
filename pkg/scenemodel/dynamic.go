@@ -753,6 +753,9 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		for _, pl := range partRecordLevels(d) {
 			pi, level, item := pl[0], pl[1], pl[2]
 			p := &d.Parts[pi]
+			if err := p.checkNotDropped(); err != nil {
+				return rollback(fmt.Errorf("object %q part %d: %w", d.Object, pi, err))
+			}
 			var lodSrc *Part
 			if level > 0 {
 				lodSrc, p = p, lodItemPart(p, level, item)

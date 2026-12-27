@@ -51,6 +51,9 @@ func (r *Renderer) movePartToUVSet(he *handleEntry, pr *partRecord, set uint8, r
 			return nil
 		}
 	}
+	if err := p.checkNotDropped(); err != nil {
+		return fmt.Errorf("object %q: %w", d.Object, err)
+	}
 	mat := recordMaterial(pr)
 	acquire := func(old uint32, mesh *render3d.Mesh, colors []math3d.Vec4, mm *render3d.MorphMesh, weights []float32) (uint32, error) {
 		sm := r.meshes[old]

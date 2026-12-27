@@ -722,6 +722,8 @@ type Part struct {
 	softBody *SoftBody
 	// droppedVariants describes the variants left out of Variants because their material reads other UVs than the mesh carries, for ExportGLB to report as "material_variant".
 	droppedVariants []string
+	// dropped is set once DropUploadedData freed the part's vertex attributes.
+	dropped *droppedData
 }
 
 // PartVariant is the material a [Part] draws with under one KHR_materials_variants variant. It reads the part's UVs, which follow the base color texture of the part's own Material.
@@ -4483,13 +4485,14 @@ func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key text
 		if err != nil {
 			return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
 		}
+		// A copy, so that a texture does not hold the whole model file.
+		raw = bytes.Clone(raw)
 		img, err := render3d.NewEncodedImage(raw)
 		if err != nil {
 			return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
 		}
 		tex := &Texture{Name: name, Image: img, Sampler: opts, Mipmaps: mips, key: key, gltfLabel: name, gltfImageName: rawName}
 		if mime := mimeTypeForImageFormat(format); mime != "" {
-			// raw is part of doc, which a keeps.
 			tex.Encoded = &EncodedImage{Bytes: raw, MimeType: mime}
 		}
 		return tex, nil

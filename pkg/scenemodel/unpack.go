@@ -29,16 +29,15 @@ func packedTextures(drawables []*Drawable) []*Texture {
 	seen := map[*Texture]bool{}
 	for _, d := range drawables {
 		for i := range d.Parts {
-			m := &d.Parts[i].Material
-			for _, t := range []*Texture{m.BaseColorTexture, m.MetallicRoughnessTexture, m.NormalTexture, m.OcclusionTexture, m.EmissiveTexture} {
+			eachMaterialPicture(&d.Parts[i].Material, func(t *Texture) {
 				if t == nil || seen[t] || t.Precision != render3d.TexturePrecision8 {
-					continue
+					return
 				}
 				seen[t] = true
 				if _, ok := t.Image.(*render3d.EncodedImage); ok {
 					out = append(out, t)
 				}
-			}
+			})
 		}
 	}
 	return out
