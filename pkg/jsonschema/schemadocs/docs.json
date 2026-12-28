@@ -14202,6 +14202,7 @@
 		"afterimageBGKey.kind": "1 = accum, 2 = output",
 		"alphaCoverage": "alphaCoverage keeps the alpha-tested coverage of every mip level at the base level's (Castaño, \"Computing Alpha Mipmaps\"): averaging alpha makes thin opaque features of cutout textures (foliage, fences, hair cards) fall below the cutoff and vanish with distance, so each box-filtered level gets its alpha scaled until the share of its bilinearly filtered alpha passing the test matches the base level's. Coverage is measured on 4x4 bilinear samples per texel footprint, as a linearly filtered sampler reconstructs the texture, rather than on the texels themselves: a uniform scale cannot split texels of equal alpha, and a texel just at the cutoff passes a point test but almost nothing once filtered.",
 		"alphaCoverage.hist": "hist counts the samples of a level by the smallest scale bucket that lets them pass, reused across levels.",
+		"alphaCoverage.histPtr": "hist counts the samples of a level by the smallest scale bucket that lets them pass, reused across levels.",
 		"alphaCoverage.ref": "ref is the cutoff in 8-bit alpha units (cutoff * 255).",
 		"alphaCoverage.share": "share is the fraction of base level samples that pass the test.",
 		"analyzedGraph": "analyzedGraph holds the validated, topologically sorted, stage-partitioned, and type-resolved representation of a ShaderGraph.",
