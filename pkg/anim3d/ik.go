@@ -165,9 +165,9 @@ func SolveTwoBoneIK(root, mid, end, target, pole math3d.Vec3) (newMid, newEnd ma
 	}
 	hingeAxis := dir.Cross(bendDir).Norm()
 
-	minDist := float32(math.Abs(float64(l1 - l2)))
-	maxDist := l1 + l2
-	d := math3d.Clamp(dist, minDist, maxDist)
+	// The angle is worked out in float64: at full stretch or fold its cosine is 1 or -1, and a float32 one off by its last bit has a sine of 5e-4, which bends the limb.
+	a, b := float64(l1), float64(l2)
+	d := min(max(float64(dist), math.Abs(a-b)), a+b)
 
 	if d < eps {
 		// l1 ≈ l2 and target ≈ root: fold completely toward pole.
@@ -175,12 +175,11 @@ func SolveTwoBoneIK(root, mid, end, target, pole math3d.Vec3) (newMid, newEnd ma
 		newEnd = newMid.Sub(bendDir.Scale(l2))
 	} else {
 		// Law of cosines for angle at root between dir and upper bone.
-		cosA := (l1*l1 + d*d - l2*l2) / (2 * l1 * d)
-		cosA = math3d.Clamp(cosA, -1, 1)
-		sinA := float32(math.Sqrt(math.Max(0, 1-float64(cosA*cosA))))
+		cosA := min(max((a*a+d*d-b*b)/(2*a*d), -1), 1)
+		sinA := math.Sqrt((1 - cosA) * (1 + cosA))
 
-		newMid = root.Add(dir.Scale(l1 * cosA)).Add(bendDir.Scale(l1 * sinA))
-		newEnd = root.Add(dir.Scale(d))
+		newMid = root.Add(dir.Scale(float32(a * cosA))).Add(bendDir.Scale(float32(a * sinA)))
+		newEnd = root.Add(dir.Scale(float32(d)))
 	}
 
 	newUpper := newMid.Sub(root)

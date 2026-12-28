@@ -2,6 +2,7 @@ package anim3d_test
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -341,6 +342,31 @@ func TestSolveTwoBoneIK(t *testing.T) {
 			t.Fatalf("newEnd = %v, want root %v", newEnd, root)
 		}
 	})
+}
+
+// TestSolveTwoBoneIKStraight holds limbs whose target is out of reach, or too close to reach, to the line of the target: a bend there comes from rounding alone.
+func TestSolveTwoBoneIKStraight(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5237, 0))
+	pole := math3d.Vec3{Y: 1}
+	for i := range 20000 {
+		l1, l2 := 0.1+0.5*rng.Float32(), 0.1+0.5*rng.Float32()
+		if i == 0 {
+			l1, l2 = 0.32093206, 0.38810182
+		}
+		mid, end := math3d.Vec3{X: l1}, math3d.Vec3{X: l1 + l2}
+		for name, x := range map[string]float32{"far": 1.1 * (l1 + l2), "near": 0.5 * (l1 - l2)} {
+			if x < 0 {
+				x = -x
+			}
+			if x < 1e-3 {
+				continue
+			}
+			got, _, _, _ := anim3d.SolveTwoBoneIK(math3d.Vec3{}, mid, end, math3d.Vec3{X: x}, pole)
+			if !(got.Y < 1e-6 && got.Y > -1e-6) {
+				t.Fatalf("%s target %v of bones %v and %v: mid %v is off the line by %v", name, x, l1, l2, got, got.Y)
+			}
+		}
+	}
 }
 
 func TestSolveFABRIK(t *testing.T) {
