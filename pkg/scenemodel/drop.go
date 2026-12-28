@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -17,7 +18,7 @@ type droppedData struct {
 	tangents, colors bool
 }
 
-// DropUploadedData frees the copies in b of what a [Renderer] has uploaded to the GPU, which take about as much memory there again: the pixels of the material textures, and the normals, UVs, colors and tangents of rigid parts (including their rigid LOD levels and instanced drawables). Positions and indices stay, for bounds, picking and colliders, and so does everything of parts with a skin, morph targets, a lightmap, a cloth or a soft body, which the renderer reads again.
+// DropUploadedData frees the copies in b of what a [Renderer] has uploaded to the GPU, which take about as much memory there again: the pixels of the material textures, the normals, UVs, colors and tangents of rigid parts (including their rigid LOD levels and instanced drawables), and the normals, UVs, colors, tangents and skin influence slices of GPU-skinned parts (and GPU-skinned LOD levels) once their immutable GPU skin buffers have been uploaded. Positions and indices stay, for bounds, picking and colliders, and so does everything of parts that require CPU skinning, morph targets, a lightmap, a cloth or a soft body, which the renderer reads again.
 //
 // [Model.Doc] becomes a copy without the file's buffers and the vertices of its meshes; its nodes, skins, materials and animations stay.
 //
@@ -35,10 +36,21 @@ func (b *Built) DropUploadedData() {
 		t.Encoded = nil
 	}
 	dropLOD := func(lv *PartLOD) {
-		if lv.Skin == nil && lv.morph == nil {
+		if lv.morph != nil {
+			return
+		}
+		if lv.Skin != nil {
+			if !lv.gpuSkinUploaded || lv.cpuSkinRequired {
+				return
+			}
 			lv.Mesh = render3d.Mesh{Positions: lv.Mesh.Positions, Indices: lv.Mesh.Indices}
 			lv.VertexColors = nil
+			// Replace with an empty PartSkin rather than nil so cpuSkinReason still treats the part as skinned without mutating aliased caches.
+			lv.Skin = &PartSkin{}
+			return
 		}
+		lv.Mesh = render3d.Mesh{Positions: lv.Mesh.Positions, Indices: lv.Mesh.Indices}
+		lv.VertexColors = nil
 	}
 	for _, d := range b.Drawables {
 		if d == nil {
@@ -58,7 +70,24 @@ func (b *Built) DropUploadedData() {
 					}
 				}
 			}
-			if p.dropped != nil || p.Skin != nil || p.morph != nil || p.Lightmap != nil || p.cloth != nil || p.softBody != nil {
+			if p.dropped != nil || p.morph != nil || p.Lightmap != nil || p.cloth != nil || p.softBody != nil {
+				continue
+			}
+			if p.Skin != nil {
+				if !p.gpuSkinUploaded || p.cpuSkinRequired {
+					continue
+				}
+				p.dropped = &droppedData{tangents: hasTangents(p), colors: len(p.VertexColors) > 0}
+				p.Mesh = render3d.Mesh{Positions: p.Mesh.Positions, Indices: p.Mesh.Indices}
+				p.VertexColors = nil
+				p.Skin = &PartSkin{}
+				for li := range p.LODs {
+					lv := &p.LODs[li]
+					dropLOD(lv)
+					for x := range lv.Extra {
+						dropLOD(&lv.Extra[x])
+					}
+				}
 				continue
 			}
 			p.dropped = &droppedData{tangents: hasTangents(p), colors: len(p.VertexColors) > 0}
@@ -116,6 +145,17 @@ func (a *Assets) forget() {
 func withoutGeometry(doc *gltf.Document) *gltf.Document {
 	out := *doc
 	out.Buffers = nil
+	out.BufferViews = nil
+	out.Accessors = nil
+	if len(doc.Images) > 0 {
+		imgs := slices.Clone(doc.Images)
+		for i := range imgs {
+			if strings.HasPrefix(imgs[i].URI, "data:") {
+				imgs[i].URI = ""
+			}
+		}
+		out.Images = imgs
+	}
 	out.Meshes = slices.Clone(doc.Meshes)
 	for i := range out.Meshes {
 		prims := make([]gltf.Primitive, len(out.Meshes[i].Primitives))
@@ -127,9 +167,37 @@ func withoutGeometry(doc *gltf.Document) *gltf.Document {
 	return &out
 }
 
-// eachMaterialPicture calls f with the textures of m that most models have, some of them nil.
+// eachMaterialPicture calls f with every uploaded texture on m, some of them nil.
 func eachMaterialPicture(m *Material, f func(*Texture)) {
-	for _, t := range [...]*Texture{m.BaseColorTexture, m.MetallicRoughnessTexture, m.NormalTexture, m.OcclusionTexture, m.EmissiveTexture} {
+	for _, t := range [...]*Texture{
+		m.BaseColorTexture,
+		m.MetallicRoughnessTexture,
+		m.NormalTexture,
+		m.OcclusionTexture,
+		m.EmissiveTexture,
+		m.HeightTexture,
+		m.TransmissionTexture,
+		m.ThicknessTexture,
+		m.OutlineWidthSource.Texture,
+		m.Toon.ShadeMultiplyTexture,
+		m.Toon.ShadingShiftTexture,
+		m.Toon.MatcapTexture,
+		m.Toon.RimMultiplyTexture,
+		m.Toon.UVAnimationMaskTexture,
+		m.ClearcoatTexture,
+		m.ClearcoatRoughnessTexture,
+		m.ClearcoatNormalTexture,
+		m.SheenColorTexture,
+		m.SheenRoughnessTexture,
+		m.SubsurfaceTexture,
+		m.SubsurfaceColorTexture,
+		m.AnisotropyTexture,
+		m.SpecularTexture,
+		m.SpecularColorTexture,
+		m.IridescenceTexture,
+		m.IridescenceThicknessTexture,
+		m.DisplacementTexture,
+	} {
 		f(t)
 	}
 }

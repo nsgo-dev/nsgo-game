@@ -668,6 +668,9 @@ type Texture struct {
 	// Encoded, so ExportGLB detects replacements or in-place pixel mutations.
 	sourceImageHash    uint64
 	hasSourceImageHash bool
+	// maxDim caps decoded width and height at upload time when Assets.MaxTextureDimension
+	// is combined with Assets.KeepImagesPacked (0 means uncapped).
+	maxDim int
 }
 
 // SourceName returns the own name of the glTF image t was decoded from, which ExportGLB writes as the image's name while Name keeps the label Build gave it, such as "wood" for "image 0 (wood)". It returns "" for an unnamed image and for a texture that does not come from a glTF image.
@@ -729,6 +732,10 @@ type Part struct {
 	droppedVariants []string
 	// dropped is set once DropUploadedData freed the part's vertex attributes.
 	dropped *droppedData
+	// gpuSkinUploaded is set once a Renderer uploaded this skinned part's immutable GPU skin buffers.
+	// cpuSkinRequired is set if any Renderer needs this part's CPU skinning attributes at runtime.
+	gpuSkinUploaded bool
+	cpuSkinRequired bool
 }
 
 // PartVariant is the material a [Part] draws with under one KHR_materials_variants variant. It reads the part's UVs, which follow the base color texture of the part's own Material.
@@ -1989,18 +1996,22 @@ type textureKey struct {
 	image     int
 	sampler   int
 	file      fileTexKey
+	maxDim    int
+	srgb      bool
 	valid     bool
 }
 
 // gltfTextureDigestKey deduplicates byte-identical embedded glTF textures across
 // distinct models when their resolved sampler behavior, mipmap state, packing
-// mode, container kind, and upload precision match.
+// mode, container kind, dimension cap, and upload precision match.
 type gltfTextureDigestKey struct {
 	digest    [32]byte
 	sampler   render3d.SamplerOptions
 	mipmaps   bool
 	packed    bool
 	ktx2      bool
+	maxDim    int
+	srgb      bool
 	precision render3d.TexturePrecision
 }
 
@@ -4472,14 +4483,14 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			m.Toon = mtoonToToonShading(mt, m.BaseColor)
 			m.RenderQueueOffset = mt.RenderQueueOffsetNumber
 			if mt.ShadeMultiplyTexture != nil {
-				tex, err := g.gltfTexture(mt.ShadeMultiplyTexture.TextureIndex)
+				tex, err := g.gltfTexture(mt.ShadeMultiplyTexture.TextureIndex, true)
 				if err != nil {
 					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon shade multiply texture: %w", mi, gm.Name, err)
 				}
 				m.Toon.ShadeMultiplyTexture = tex
 			}
 			if mt.ShadingShiftTexture != nil {
-				tex, err := g.gltfTexture(mt.ShadingShiftTexture.TextureIndex)
+				tex, err := g.gltfTexture(mt.ShadingShiftTexture.TextureIndex, false)
 				if err != nil {
 					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon shading shift texture: %w", mi, gm.Name, err)
 				}
@@ -4487,21 +4498,21 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				m.Toon.ShadingShiftTextureScale = mt.ShadingShiftTexture.Scale
 			}
 			if mt.MatcapTexture != nil {
-				tex, err := g.gltfTexture(mt.MatcapTexture.TextureIndex)
+				tex, err := g.gltfTexture(mt.MatcapTexture.TextureIndex, true)
 				if err != nil {
 					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon matcap texture: %w", mi, gm.Name, err)
 				}
 				m.Toon.MatcapTexture = tex
 			}
 			if mt.RimMultiplyTexture != nil {
-				tex, err := g.gltfTexture(mt.RimMultiplyTexture.TextureIndex)
+				tex, err := g.gltfTexture(mt.RimMultiplyTexture.TextureIndex, true)
 				if err != nil {
 					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon rim multiply texture: %w", mi, gm.Name, err)
 				}
 				m.Toon.RimMultiplyTexture = tex
 			}
 			if mt.UVAnimationMaskTexture != nil {
-				tex, err := g.gltfTexture(mt.UVAnimationMaskTexture.TextureIndex)
+				tex, err := g.gltfTexture(mt.UVAnimationMaskTexture.TextureIndex, false)
 				if err != nil {
 					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon uv animation mask texture: %w", mi, gm.Name, err)
 				}
@@ -4523,7 +4534,7 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 					m.OutlineColor = math3d.Vec4{X: oc.X, Y: oc.Y, Z: oc.Z, W: 1}
 				}
 				if m.OutlineWidth > 0 && mt.OutlineWidthMultiplyTexture != nil {
-					tex, err := g.gltfTexture(mt.OutlineWidthMultiplyTexture.TextureIndex)
+					tex, err := g.gltfTexture(mt.OutlineWidthMultiplyTexture.TextureIndex, false)
 					if err != nil {
 						return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon outline width texture: %w", mi, gm.Name, err)
 					}
@@ -4539,18 +4550,18 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		if gm.Transmission != nil {
 			m.Transmission = gm.Transmission.Factor
 			if gm.Transmission.Texture != nil {
-				m.TransmissionTexture, err = g.gltfTexture(gm.Transmission.Texture.TextureIndex)
+				m.TransmissionTexture, err = g.gltfTexture(gm.Transmission.Texture.TextureIndex, false)
 				if err != nil {
 					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) transmission texture: %w", mi, gm.Name, err)
 				}
 			}
 		}
-		lobeTexture := func(ref *gltf.TextureRef, dst **Texture, slot string) error {
+		lobeTexture := func(ref *gltf.TextureRef, dst **Texture, slot string, srgb bool) error {
 			if ref == nil {
 				return nil
 			}
 			var err error
-			if *dst, err = g.gltfTexture(ref.TextureIndex); err != nil {
+			if *dst, err = g.gltfTexture(ref.TextureIndex, srgb); err != nil {
 				return fmt.Errorf("material %d (%q) %s: %w", mi, gm.Name, slot, err)
 			}
 			return nil
@@ -4558,13 +4569,13 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		if gm.Clearcoat != nil {
 			m.Clearcoat = gm.Clearcoat.Factor
 			m.ClearcoatRoughness = gm.Clearcoat.RoughnessFactor
-			if err := lobeTexture(gm.Clearcoat.Texture, &m.ClearcoatTexture, "clearcoat texture"); err != nil {
+			if err := lobeTexture(gm.Clearcoat.Texture, &m.ClearcoatTexture, "clearcoat texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
-			if err := lobeTexture(gm.Clearcoat.RoughnessTexture, &m.ClearcoatRoughnessTexture, "clearcoat roughness texture"); err != nil {
+			if err := lobeTexture(gm.Clearcoat.RoughnessTexture, &m.ClearcoatRoughnessTexture, "clearcoat roughness texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
-			if err := lobeTexture(gm.Clearcoat.NormalTexture, &m.ClearcoatNormalTexture, "clearcoat normal texture"); err != nil {
+			if err := lobeTexture(gm.Clearcoat.NormalTexture, &m.ClearcoatNormalTexture, "clearcoat normal texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
 			if gm.Clearcoat.NormalTexture != nil {
@@ -4573,43 +4584,43 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		}
 		if sh := gm.Sheen; sh != nil {
 			m.Sheen = render3d.SheenFeature{Color: [3]float32{sh.ColorFactor.X, sh.ColorFactor.Y, sh.ColorFactor.Z}, Roughness: sh.RoughnessFactor}
-			if err := lobeTexture(sh.ColorTexture, &m.SheenColorTexture, "sheen color texture"); err != nil {
+			if err := lobeTexture(sh.ColorTexture, &m.SheenColorTexture, "sheen color texture", true); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
-			if err := lobeTexture(sh.RoughnessTexture, &m.SheenRoughnessTexture, "sheen roughness texture"); err != nil {
+			if err := lobeTexture(sh.RoughnessTexture, &m.SheenRoughnessTexture, "sheen roughness texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
 		}
 		if dt := gm.DiffuseTransmission; dt != nil {
 			m.Subsurface = render3d.SubsurfaceFeature{Amount: dt.Factor, Color: [3]float32{dt.ColorFactor.X, dt.ColorFactor.Y, dt.ColorFactor.Z}}
-			if err := lobeTexture(dt.Texture, &m.SubsurfaceTexture, "diffuse transmission texture"); err != nil {
+			if err := lobeTexture(dt.Texture, &m.SubsurfaceTexture, "diffuse transmission texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
-			if err := lobeTexture(dt.ColorTexture, &m.SubsurfaceColorTexture, "diffuse transmission color texture"); err != nil {
+			if err := lobeTexture(dt.ColorTexture, &m.SubsurfaceColorTexture, "diffuse transmission color texture", true); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
 		}
 		if an := gm.Anisotropy; an != nil {
 			m.Anisotropy = render3d.AnisotropyFeature{Strength: an.Strength, Rotation: an.Rotation}
-			if err := lobeTexture(an.Texture, &m.AnisotropyTexture, "anisotropy texture"); err != nil {
+			if err := lobeTexture(an.Texture, &m.AnisotropyTexture, "anisotropy texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
 		}
 		if sp := gm.Specular; sp != nil {
 			m.Specular = MaterialSpecular{Enabled: true, Factor: sp.Factor, Color: sp.ColorFactor}
-			if err := lobeTexture(sp.Texture, &m.SpecularTexture, "specular texture"); err != nil {
+			if err := lobeTexture(sp.Texture, &m.SpecularTexture, "specular texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
-			if err := lobeTexture(sp.ColorTexture, &m.SpecularColorTexture, "specular color texture"); err != nil {
+			if err := lobeTexture(sp.ColorTexture, &m.SpecularColorTexture, "specular color texture", true); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
 		}
 		if ir := gm.Iridescence; ir != nil {
 			m.Iridescence = MaterialIridescence{Factor: ir.Factor, IOR: ir.IOR, ThicknessMinimum: ir.ThicknessMinimum, ThicknessMaximum: ir.ThicknessMaximum}
-			if err := lobeTexture(ir.Texture, &m.IridescenceTexture, "iridescence texture"); err != nil {
+			if err := lobeTexture(ir.Texture, &m.IridescenceTexture, "iridescence texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
-			if err := lobeTexture(ir.ThicknessTexture, &m.IridescenceThicknessTexture, "iridescence thickness texture"); err != nil {
+			if err := lobeTexture(ir.ThicknessTexture, &m.IridescenceThicknessTexture, "iridescence thickness texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
 		}
@@ -4618,7 +4629,7 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		}
 		if v := gm.Volume; v != nil {
 			m.Volume = MaterialVolume{ThicknessFactor: v.ThicknessFactor, AttenuationDistance: v.AttenuationDistance, AttenuationColor: v.AttenuationColor}
-			if err := lobeTexture(v.ThicknessTexture, &m.ThicknessTexture, "thickness texture"); err != nil {
+			if err := lobeTexture(v.ThicknessTexture, &m.ThicknessTexture, "thickness texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
 			// Diffuse shading needs one radius. Keep its approximation separate from the original optics.
@@ -4632,39 +4643,39 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		// Without a map or with a factor of 0 the extension only shifts the whole surface by a constant, which is not relief and is left out.
 		if d := gm.Displacement; d != nil && d.Texture != nil && d.Factor != 0 {
 			m.Displacement = render3d.DisplacementFeature{Scale: d.Factor, Midlevel: -d.Offset / d.Factor}
-			if err := lobeTexture(d.Texture, &m.DisplacementTexture, "displacement texture"); err != nil {
+			if err := lobeTexture(d.Texture, &m.DisplacementTexture, "displacement texture", false); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
 		}
 		if gm.BaseColorTexture != nil {
-			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex)
+			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex, true)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) base color texture: %w", mi, gm.Name, err)
 			}
 			m.BaseColorTexture = tex
 		}
 		if gm.MetallicRoughnessTexture != nil {
-			m.MetallicRoughnessTexture, err = g.gltfTexture(gm.MetallicRoughnessTexture.TextureIndex)
+			m.MetallicRoughnessTexture, err = g.gltfTexture(gm.MetallicRoughnessTexture.TextureIndex, false)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) metallic-roughness texture: %w", mi, gm.Name, err)
 			}
 		}
 		if gm.NormalTexture != nil {
-			m.NormalTexture, err = g.gltfTexture(gm.NormalTexture.TextureIndex)
+			m.NormalTexture, err = g.gltfTexture(gm.NormalTexture.TextureIndex, false)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) normal texture: %w", mi, gm.Name, err)
 			}
 			m.NormalScale = gm.NormalTexture.Scale
 		}
 		if gm.OcclusionTexture != nil {
-			m.OcclusionTexture, err = g.gltfTexture(gm.OcclusionTexture.TextureIndex)
+			m.OcclusionTexture, err = g.gltfTexture(gm.OcclusionTexture.TextureIndex, false)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) occlusion texture: %w", mi, gm.Name, err)
 			}
 			m.OcclusionStrength = gm.OcclusionTexture.Strength
 		}
 		if gm.EmissiveTexture != nil {
-			m.EmissiveTexture, err = g.gltfTexture(gm.EmissiveTexture.TextureIndex)
+			m.EmissiveTexture, err = g.gltfTexture(gm.EmissiveTexture.TextureIndex, true)
 			if err != nil {
 				return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) emissive texture: %w", mi, gm.Name, err)
 			}
@@ -4681,6 +4692,8 @@ type preparedGLTFTexture struct {
 	mipmaps   bool
 	packed    bool
 	ktx2      bool
+	maxDim    int
+	srgb      bool
 	name      string
 	rawName   string
 	digestKey gltfTextureDigestKey
@@ -4722,7 +4735,7 @@ func collectSceneModelPaths(doc *sceneformat.SceneDoc, builtObjects map[string]*
 // prepareGLTFTexture resolves the glTF sampler, extracts the raw embedded image
 // or KTX2 bytes, and computes its content-deduplication key before any pixel
 // decoding occurs.
-func prepareGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, packed bool) (preparedGLTFTexture, error) {
+func prepareGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, packed bool, maxDim int, srgb bool) (preparedGLTFTexture, error) {
 	var s gltf.Sampler
 	if t.Sampler >= 0 && t.Sampler < len(doc.Samplers) {
 		s = doc.Samplers[t.Sampler]
@@ -4760,22 +4773,32 @@ func prepareGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, packed 
 			return preparedGLTFTexture{}, fmt.Errorf("gltf: image %d is a KTX2 texture (KHR_texture_basisu); use ImageKTX2 instead of DecodeImage", imgIdx)
 		}
 	}
+	effMaxDim := 0
+	if !isKTX2 && maxDim > 0 {
+		effMaxDim = maxDim
+	}
+	effPacked := packed && !isKTX2
+	digestSRGB := effMaxDim > 0 && !effPacked && srgb
 	samplerKey := opts
 	samplerKey.Label = ""
 	return preparedGLTFTexture{
 		raw:     raw,
 		sampler: opts,
 		mipmaps: mips,
-		packed:  packed && !isKTX2,
+		packed:  effPacked,
 		ktx2:    isKTX2,
+		maxDim:  effMaxDim,
+		srgb:    srgb,
 		name:    name,
 		rawName: rawName,
 		digestKey: gltfTextureDigestKey{
 			digest:    sha256.Sum256(raw),
 			sampler:   samplerKey,
 			mipmaps:   mips,
-			packed:    packed && !isKTX2,
+			packed:    effPacked,
 			ktx2:      isKTX2,
+			maxDim:    effMaxDim,
+			srgb:      digestSRGB,
 			precision: render3d.TexturePrecision8,
 		},
 	}, nil
@@ -4785,9 +4808,10 @@ func prepareGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, packed 
 // by prepareGLTFTexture into a *Texture.
 func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTexture) (*Texture, error) {
 	if prep.ktx2 {
+		// Copy out of doc.Buffers so the texture does not pin the whole GLB binary chunk.
 		return &Texture{
 			Name:          prep.name,
-			KTX2:          &KTX2Data{Bytes: prep.raw},
+			KTX2:          &KTX2Data{Bytes: bytes.Clone(prep.raw)},
 			Sampler:       prep.sampler,
 			Mipmaps:       prep.mipmaps,
 			key:           key,
@@ -4814,6 +4838,7 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 			key:           key,
 			gltfLabel:     prep.name,
 			gltfImageName: prep.rawName,
+			maxDim:        prep.maxDim,
 		}
 		if mime := mimeTypeForImageFormat(format); mime != "" {
 			tex.Encoded = &EncodedImage{Bytes: raw, MimeType: mime}
@@ -4825,8 +4850,14 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 		return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
 	}
 	var enc *EncodedImage
-	if mime := mimeTypeForImageFormat(format); mime != "" {
-		enc = &EncodedImage{Bytes: bytes.Clone(prep.raw), MimeType: mime}
+	scaled := false
+	if prep.maxDim > 0 {
+		img, scaled = downscaleImage(img, prep.maxDim, prep.srgb)
+	}
+	if !scaled {
+		if mime := mimeTypeForImageFormat(format); mime != "" {
+			enc = &EncodedImage{Bytes: bytes.Clone(prep.raw), MimeType: mime}
+		}
 	}
 	tex := &Texture{
 		Name:          prep.name,
@@ -4846,7 +4877,7 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 
 // decodeGLTFTexture decodes the image (or keeps the encoded KTX2 container, and with packed any other image as a render3d.EncodedImage) and sampler of the glTF texture t, whose image index is imgIdx.
 func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key textureKey, packed bool) (*Texture, error) {
-	prep, err := prepareGLTFTexture(doc, t, imgIdx, packed)
+	prep, err := prepareGLTFTexture(doc, t, imgIdx, packed, 0, false)
 	if err != nil {
 		return nil, err
 	}
@@ -5013,9 +5044,9 @@ func isGLTFImageKTX2(img gltf.Image) bool {
 }
 
 // gltfTexture returns the decoded image or KTX2 container and sampler of the model's texture ti, or nil for a texture without an image.
-func (g *gltfObject) gltfTexture(ti int) (*Texture, error) {
+func (g *gltfObject) gltfTexture(ti int, srgb bool) (*Texture, error) {
 	if g.assets != nil {
-		return g.assets.gltfTexture(g.modelPath, g.doc, ti)
+		return g.assets.gltfTexture(g.modelPath, g.doc, ti, srgb)
 	}
 	t, imgIdx, err := gltfTextureImage(g.doc, ti)
 	if err != nil || imgIdx < 0 {
@@ -5025,7 +5056,7 @@ func (g *gltfObject) gltfTexture(ti int) (*Texture, error) {
 	if tex, ok := g.textures[key]; ok {
 		return tex, nil
 	}
-	prep, err := prepareGLTFTexture(g.doc, t, imgIdx, false)
+	prep, err := prepareGLTFTexture(g.doc, t, imgIdx, false, 0, srgb)
 	if err != nil {
 		return nil, err
 	}

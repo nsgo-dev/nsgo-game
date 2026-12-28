@@ -157,6 +157,7 @@ type Assets struct {
 	simplifyHits         uint64
 	simplifyMisses       uint64
 	packedImages         bool
+	maxTexDim            int
 
 	primMu             sync.RWMutex
 	primCacheGen       uint64
@@ -183,6 +184,28 @@ func (a *Assets) KeepImagesPacked() *Assets {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.packedImages = true
+	return a
+}
+
+// MaxTextureDimension caps the width and height of decoded glTF and material
+// file textures loaded through a to at most maxDim pixels, preserving aspect
+// ratio, and returns a. Values <= 0 disable capping (the default).
+//
+// Oversized images are resampled cleanly with an area-weighted box filter (in
+// linear light for sRGB color textures and linearly for data maps) so GPU
+// texture memory and mip chains scale down proportionally. KTX2 compressed
+// textures, OpenEXR/HDR images, and LUTs are unchanged.
+//
+// Call it before the first Build. It works in both default decoded mode and
+// with [Assets.KeepImagesPacked] (including background unpackAhead and
+// SceneUploader streaming).
+func (a *Assets) MaxTextureDimension(maxDim int) *Assets {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if maxDim < 0 {
+		maxDim = 0
+	}
+	a.maxTexDim = maxDim
 	return a
 }
 
@@ -358,13 +381,13 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 }
 
 // prewarmModels concurrently loads uncached glTF model paths across up to
-// GOMAXPROCS workers so Build overlaps I/O and parsing while keeping its
-// document-order traversal and error reporting deterministic.
+// min(GOMAXPROCS, 4) workers so Build overlaps I/O and parsing while bounding
+// concurrent parse scratch memory and keeping document-order traversal deterministic.
 func (a *Assets) prewarmModels(paths []string) {
 	if a == nil || a.fsys == nil || len(paths) < 2 {
 		return
 	}
-	workers := min(len(paths), runtime.GOMAXPROCS(0))
+	workers := min(len(paths), min(runtime.GOMAXPROCS(0), 4))
 	if workers < 2 {
 		return
 	}
@@ -578,6 +601,12 @@ func (a *Assets) Image(path string) (image.Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
+	if a.maxTexDim > 0 {
+		if resized, scaled := downscaleImage(img, a.maxTexDim, true); scaled {
+			img = resized
+			enc = nil
+		}
+	}
 	a.images[path] = img
 	if enc != nil {
 		if a.encodedImages == nil {
@@ -661,6 +690,12 @@ func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImag
 	img, enc, err := decodeImageBytes(raw)
 	if err != nil {
 		return nil, nil, nil, 0, false, fmt.Errorf("scenemodel: image %s: %w", path, err)
+	}
+	if a.maxTexDim > 0 {
+		if resized, scaled := downscaleImage(img, a.maxTexDim, true); scaled {
+			img = resized
+			enc = nil
+		}
 	}
 	a.images[path] = img
 	var ce cachedEncodedImage
@@ -941,22 +976,29 @@ func (a *Assets) Bytes(path string) ([]byte, error) {
 }
 
 // gltfTexture returns the cached decoded Texture for modelPath's glTF texture ti, decoding once per (modelPath, image, sampler) and deduplicating byte-identical embedded images across distinct models by content digest and sampler configuration.
-func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int) (*Texture, error) {
+func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int, srgb bool) (*Texture, error) {
 	t, imgIdx, err := gltfTextureImage(doc, ti)
 	if err != nil || imgIdx < 0 {
 		return nil, err
 	}
-	key := makeGLTFTextureKey(modelPath, doc, imgIdx, t.Sampler)
 	a.mu.Lock()
+	packed := a.packedImages
+	maxDim := a.maxTexDim
+	key := makeGLTFTextureKey(modelPath, doc, imgIdx, t.Sampler)
+	if maxDim > 0 && !packed {
+		key.maxDim = maxDim
+		key.srgb = srgb
+	} else if maxDim > 0 {
+		key.maxDim = maxDim
+	}
 	if tex, ok := a.gltfTextures[key]; ok {
 		a.mu.Unlock()
 		return tex, nil
 	}
-	packed := a.packedImages
 	gen := a.cacheGen
 	a.mu.Unlock()
 
-	prep, err := prepareGLTFTexture(doc, t, imgIdx, packed)
+	prep, err := prepareGLTFTexture(doc, t, imgIdx, packed, maxDim, srgb)
 	if err != nil {
 		return nil, err
 	}

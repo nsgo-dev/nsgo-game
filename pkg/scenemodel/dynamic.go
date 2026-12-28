@@ -144,6 +144,8 @@ type textureResKey struct {
 	srgb      bool
 	// coverage is the math.Float32bits of the render3d.TextureUpload.AlphaCoverageCutoff the mip chain is built with (baseColorCoverage), zero for every texture but an alpha-tested base color.
 	coverage uint32
+	// maxDim caps decoded dimensions for packed textures when Assets.MaxTextureDimension is set.
+	maxDim int
 }
 
 // The texture maps a material samples besides its base color, in the order of their bindings after base_tex and base_samp in the material bind group.
@@ -290,9 +292,9 @@ func baseColorCoverage(m *Material) float32 {
 
 func makeTextureResKey(t *Texture, srgb bool) textureResKey {
 	if t.key.valid {
-		return textureResKey{canonical: t.key, srgb: srgb}
+		return textureResKey{canonical: t.key, srgb: srgb, maxDim: t.maxDim}
 	}
-	return textureResKey{manualPtr: t, srgb: srgb}
+	return textureResKey{manualPtr: t, srgb: srgb, maxDim: t.maxDim}
 }
 
 type sharedMesh struct {
@@ -1092,9 +1094,13 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			})
 			if gpuSkinEligible {
 				pr := &r.handles[slot].parts[len(r.handles[slot].parts)-1]
-				if err := r.preacquirePartGPUSkin(pr); err != nil {
+				skinPending, err := r.preacquirePartGPUSkin(pr, ref, allowAsync)
+				if err != nil {
 					return rollback(fmt.Errorf("scenemodel: object %q gpu skinned mesh: %w", d.Object, err))
 				}
+				r.handles[slot].pending += skinPending
+			} else if skinned {
+				markPartCPUSkinRequired(p, lodSrc, level, item)
 			}
 		}
 		// The records of a drawable with a part hidden at some level switch level together (lodSync).
@@ -1251,7 +1257,7 @@ func (r *Renderer) needsUncoloredGeometry() bool {
 // skinning at registration time, matching cpuSkinReason so we can skip uploading unused
 // per-part CPU-skinning vertex buffers and pre-acquire the shared GPUFullSkinnedMesh.
 func (r *Renderer) canGPUSkinAtRegister(b *Built, d *Drawable, p *Part, matSlot uint32, level int) bool {
-	if level != 0 || r.opts.DisableGPUSkinning || r.activeOverrideMaterial() != nil {
+	if level != 0 || d == nil || d.LODLevel() > 0 || r.opts.DisableGPUSkinning || r.activeOverrideMaterial() != nil {
 		return false
 	}
 	if r.dev == nil || !r.dev.SupportsFormat(gpu.FormatRGBA32Float) || p == nil || p.Skin == nil || d == nil || d.Skin == nil {
@@ -1972,24 +1978,44 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, srgb bool, coverage fl
 	st.state = resPending
 	r.textures[key] = st
 	img := t.Image
-	st.upload = r.uploader.QueueTexture(
-		context.Background(),
-		render3d.PriorityNormal,
-		func(ctx context.Context) (image.Image, error) {
-			return img, nil
-		},
-		func(gt *render3d.GPUTexture, uploadErr error) {
-			r.onTextureUploaded(st, gt, uploadErr)
-		},
-		render3d.TextureUpload{
-			Label:               r.label + " " + t.Name,
-			SRGB:                srgb,
-			Mipmaps:             t.Mipmaps,
-			Retained:            r.opts.Retained,
-			Precision:           t.Precision,
-			AlphaCoverageCutoff: coverage,
-		},
-	)
+	texUploadOpts := render3d.TextureUpload{
+		Label:               r.label + " " + t.Name,
+		SRGB:                srgb,
+		Mipmaps:             t.Mipmaps,
+		Retained:            r.opts.Retained,
+		Precision:           t.Precision,
+		AlphaCoverageCutoff: coverage,
+	}
+	if t.maxDim > 0 && t.Precision == render3d.TexturePrecision8 {
+		maxDim := t.maxDim
+		st.upload = r.uploader.QueueTexturePixels(
+			context.Background(),
+			render3d.PriorityNormal,
+			func(ctx context.Context) (render3d.PixelBuffer, error) {
+				buf, err := render3d.PixelBufferFromImageRGBA8(img)
+				if err != nil {
+					return render3d.PixelBuffer{}, err
+				}
+				return downscaleRGBA8(buf, maxDim, srgb), nil
+			},
+			func(gt *render3d.GPUTexture, uploadErr error) {
+				r.onTextureUploaded(st, gt, uploadErr)
+			},
+			texUploadOpts,
+		)
+	} else {
+		st.upload = r.uploader.QueueTexture(
+			context.Background(),
+			render3d.PriorityNormal,
+			func(ctx context.Context) (image.Image, error) {
+				return img, nil
+			},
+			func(gt *render3d.GPUTexture, uploadErr error) {
+				r.onTextureUploaded(st, gt, uploadErr)
+			},
+			texUploadOpts,
+		)
+	}
 
 	if st.state == resFailed {
 		failErr := st.err
@@ -2029,6 +2055,14 @@ func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool, covera
 			return render3d.UploadTextureMips(nil, r.dev, res.mips, opts)
 		}
 		return render3d.UploadTexturePixels(nil, r.dev, res.buf, opts)
+	}
+	if t.maxDim > 0 && t.Precision == render3d.TexturePrecision8 {
+		buf, err := render3d.PixelBufferFromImageRGBA8(t.Image)
+		if err != nil {
+			return nil, err
+		}
+		buf = downscaleRGBA8(buf, t.maxDim, srgb)
+		return render3d.UploadTexturePixels(nil, r.dev, buf, opts)
 	}
 	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
 }

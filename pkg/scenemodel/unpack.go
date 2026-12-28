@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"image"
 	"math"
 	"sync"
 
@@ -179,6 +180,9 @@ func newUnpackAhead(specs []unpackSpec) *unpackAhead {
 				if err != nil {
 					j.err = err
 					return
+				}
+				if spec.tex.maxDim > 0 {
+					buf = downscaleRGBA8(buf, spec.tex.maxDim, spec.srgb)
 				}
 				var mips []render3d.PixelBuffer
 				if spec.tex.Mipmaps && spec.coverage == 0 {
@@ -431,4 +435,96 @@ func unpackClampByte(v int) uint8 {
 		return 255
 	}
 	return uint8(v)
+}
+
+// downscaledDimensions returns the aspect-preserving target dimensions capped
+// so neither width nor height exceeds maxDim, and reports whether scaling is needed.
+func downscaledDimensions(w, h, maxDim int) (dstW, dstH int, scaled bool) {
+	if maxDim <= 0 || w <= 0 || h <= 0 || (w <= maxDim && h <= maxDim) {
+		return w, h, false
+	}
+	if w >= h {
+		dstW = maxDim
+		dstH = max(1, int(math.Round(float64(h)*float64(maxDim)/float64(w))))
+		return dstW, dstH, true
+	}
+	dstH = maxDim
+	dstW = max(1, int(math.Round(float64(w)*float64(maxDim)/float64(h))))
+	return dstW, dstH, true
+}
+
+// downscaleRGBA8 resamples a tightly packed or strided RGBA8 PixelBuffer down
+// so neither dimension exceeds maxDim, preserving aspect ratio. When srgb is
+// true, RGB channels are filtered in linear light and alpha linearly.
+func downscaleRGBA8(buf render3d.PixelBuffer, maxDim int, srgb bool) render3d.PixelBuffer {
+	dstW, dstH, scaled := downscaledDimensions(buf.Width, buf.Height, maxDim)
+	if !scaled {
+		return buf
+	}
+	const bpp = 4
+	curW, curH := buf.Width, buf.Height
+	rowBytes := curW * bpp
+	stride := buf.Stride
+	if stride == 0 {
+		stride = rowBytes
+	}
+	var cur []byte
+	if stride == rowBytes {
+		cur = buf.Pixels[:rowBytes*curH]
+	} else {
+		cur = make([]byte, rowBytes*curH)
+		for y := range curH {
+			copy(cur[y*rowBytes:(y+1)*rowBytes], buf.Pixels[y*stride:y*stride+rowBytes])
+		}
+	}
+	if srgb {
+		ensureUnpackSRGBLUTs()
+	}
+	// Chain fast 2x2 halvings while both dimensions are at least 2x the target.
+	for curW >= dstW*2 && curH >= dstH*2 {
+		nextW := max(dstW, curW>>1)
+		nextH := max(dstH, curH>>1)
+		next := make([]byte, nextW*nextH*bpp)
+		downsampleRGBA8BoxInto(next, cur, curW, curH, nextW, nextH, srgb)
+		cur, curW, curH = next, nextW, nextH
+	}
+	if curW != dstW || curH != dstH {
+		next := make([]byte, dstW*dstH*bpp)
+		downsampleRGBA8BoxInto(next, cur, curW, curH, dstW, dstH, srgb)
+		cur, curW, curH = next, dstW, dstH
+	}
+	return render3d.PixelBuffer{
+		Width:  curW,
+		Height: curH,
+		Stride: curW * bpp,
+		Format: gpu.FormatRGBA8Unorm,
+		Pixels: cur,
+	}
+}
+
+// downscaleImage downscales img to at most maxDim on its longest edge when
+// needed, returning the resampled *image.NRGBA and true. Float/HDR, encoded,
+// and dropped images are returned unchanged.
+func downscaleImage(img image.Image, maxDim int, srgb bool) (image.Image, bool) {
+	if img == nil || maxDim <= 0 {
+		return img, false
+	}
+	switch img.(type) {
+	case *render3d.FloatImage, *render3d.EncodedImage, *render3d.DroppedImage:
+		return img, false
+	}
+	b := img.Bounds()
+	if _, _, scaled := downscaledDimensions(b.Dx(), b.Dy(), maxDim); !scaled {
+		return img, false
+	}
+	pb, err := render3d.PixelBufferFromImageRGBA8(img)
+	if err != nil {
+		return img, false
+	}
+	out := downscaleRGBA8(pb, maxDim, srgb)
+	return &image.NRGBA{
+		Pix:    out.Pixels,
+		Stride: out.Stride,
+		Rect:   image.Rect(0, 0, out.Width, out.Height),
+	}, true
 }

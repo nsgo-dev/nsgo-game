@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -89,12 +90,13 @@ type partSkinState struct {
 	// bonesPosed reports that boneTex holds the joint matrices in posed. The CPU path poses a part without uploading them, so a part that moves to the GPU path (cpuSkinReason reads runtime state) uploads its joints even when they did not move.
 	bonesPosed   bool
 	gpuMeshEntry *sharedGPUSkinMesh
-	gpuMesh      *render3d.GPUFullSkinnedMesh
+	gpuMesh      *gpuSkinMesh
 	lodGPUMeshes []*sharedGPUSkinMesh
 	// outlines are the meshes of the inverted-hull outline by LOD level, with smoothed rest normals.
 	outlines []gpuSkinOutline
 	// cutMesh is what a masked or clipped part casts its shadow with, kept here so that a shadow pass allocates none.
 	cutMesh           render3d.SkinnedShadowCutoutMesh
+	boneSlot          *gpuSkinBoneSlot
 	boneTex           *render3d.GPUBoneTexture
 	skinDraw          [2]gpuSkinDrawCache
 	retiredDrawGroups []*gpu.BindGroup
@@ -103,10 +105,151 @@ type partSkinState struct {
 	cpuCountedGen uint64
 }
 
+// gpuSkinMesh wraps an immutable full-skinned vertex/index buffer pair, uploaded
+// either synchronously via render3d.UploadFullSkinnedMesh (full != nil) or
+// streamed incrementally within BytesPerFrame via render3d.Uploader.QueueRawBuffer
+// (vertices/indices). It implements render3d.SkinnedDrawable.
+type gpuSkinMesh struct {
+	full        *render3d.GPUFullSkinnedMesh
+	vertices    *gpu.Buffer
+	indices     *gpu.Buffer
+	indexFormat gpu.IndexFormat
+	vertexCount uint32
+	indexCount  uint32
+}
+
+func (m *gpuSkinMesh) Valid() bool {
+	if m == nil {
+		return false
+	}
+	if m.full != nil {
+		return m.full.Valid()
+	}
+	if m.vertices == nil || !m.vertices.Valid() {
+		return false
+	}
+	return m.indices == nil || m.indices.Valid()
+}
+
+func (m *gpuSkinMesh) Indexed() bool {
+	if m == nil {
+		return false
+	}
+	if m.full != nil {
+		return m.full.Indexed()
+	}
+	return m.indices != nil
+}
+
+func (m *gpuSkinMesh) VertexCount() uint32 {
+	if m == nil {
+		return 0
+	}
+	if m.full != nil {
+		return m.full.VertexCount()
+	}
+	return m.vertexCount
+}
+
+func (m *gpuSkinMesh) IndexCount() uint32 {
+	if m == nil {
+		return 0
+	}
+	if m.full != nil {
+		return m.full.IndexCount()
+	}
+	return m.indexCount
+}
+
+func (m *gpuSkinMesh) ByteSize() uint64 {
+	if m == nil {
+		return 0
+	}
+	if m.full != nil {
+		return m.full.ByteSize()
+	}
+	var n uint64
+	if m.vertices != nil {
+		n += m.vertices.Size()
+	}
+	if m.indices != nil {
+		n += m.indices.Size()
+	}
+	return n
+}
+
+func (m *gpuSkinMesh) Bind(pass *gpu.RenderPass) {
+	if m == nil || pass == nil || !m.Valid() {
+		return
+	}
+	if m.full != nil {
+		m.full.Bind(pass)
+		return
+	}
+	pass.SetVertexBuffer(0, m.vertices, 0)
+	if m.indices != nil {
+		pass.SetIndexBuffer(m.indices, m.indexFormat, 0)
+	}
+}
+
+func (m *gpuSkinMesh) Draw(pass *gpu.RenderPass) {
+	if m == nil || pass == nil || !m.Valid() {
+		return
+	}
+	if m.full != nil {
+		m.full.Draw(pass)
+		return
+	}
+	m.Bind(pass)
+	if m.indices != nil {
+		pass.DrawIndexed(m.indexCount, 0, 0)
+		return
+	}
+	pass.Draw(m.vertexCount, 0)
+}
+
+func (m *gpuSkinMesh) Close() error {
+	if m == nil {
+		return nil
+	}
+	var err error
+	if m.full != nil {
+		err = errors.Join(err, m.full.Close())
+		m.full = nil
+	}
+	if m.vertices != nil {
+		err = errors.Join(err, m.vertices.Close())
+		m.vertices = nil
+	}
+	if m.indices != nil {
+		err = errors.Join(err, m.indices.Close())
+		m.indices = nil
+	}
+	return err
+}
+
+// gpuSkinBoneSlot holds one GPUBoneTexture shared across all parts of a skinned
+// character (same *Skin and draw-space transform) so a multi-part character
+// allocates and uploads one bone texture per frame instead of one per part.
+type gpuSkinBoneSlot struct {
+	skin       *Skin
+	boneTex    *render3d.GPUBoneTexture
+	posed      []math3d.Mat4
+	valid      bool
+	frameGen   uint64
+	frameWorld math3d.Mat4
+	refs       int
+}
+
+type gpuSkinBoneGroup struct {
+	slots []*gpuSkinBoneSlot
+}
+
 // gpuSkinOutline is the shared outline mesh of one level of a GPU-skinned part and the key it was acquired with.
 type gpuSkinOutline struct {
-	entry *sharedGPUSkinMesh
-	key   gpuSkinMeshKey
+	entry   *sharedGPUSkinMesh
+	key     gpuSkinMeshKey
+	channel ColorChannel
 }
 
 // gpuSkinMeshKey uniquely identifies an immutable GPUFullSkinnedMesh (base, LOD, or smoothed outline)
@@ -127,12 +270,67 @@ type gpuSkinMeshKey struct {
 	skinJointCount int
 	skinHash       uint64
 	colorHash      uint64
+	indexed        bool
+}
+
+type gpuSkinAsyncStage struct {
+	once        sync.Once
+	err         error
+	vBytes      []byte
+	iBytes      []byte
+	indexFormat gpu.IndexFormat
+	vertexCount uint32
+	indexCount  uint32
+	cutoutSM    *render3d.SkinnedMesh
+}
+
+func (st *gpuSkinAsyncStage) prepare(build func() (render3d.SkinnedMesh, error), keepCutout bool) error {
+	st.once.Do(func() {
+		sm, err := build()
+		if err != nil {
+			st.err = err
+			return
+		}
+		if err := sm.Validate(); err != nil {
+			st.err = err
+			return
+		}
+		st.vertexCount = uint32(len(sm.Positions))
+		st.indexCount = uint32(len(sm.Indices))
+		st.indexFormat = sm.IndexFormat()
+		st.vBytes = sm.AppendFullVertexData(nil)
+		if sm.Indexed() {
+			st.iBytes = sm.AppendIndexData(nil)
+		}
+		if keepCutout {
+			smCopy := sm
+			st.cutoutSM = &smCopy
+		}
+	})
+	return st.err
 }
 
 type sharedGPUSkinMesh struct {
-	key  gpuSkinMeshKey
-	gpu  *render3d.GPUFullSkinnedMesh
-	refs int
+	key          gpuSkinMeshKey
+	label        string
+	gpu          *gpuSkinMesh
+	refs         int
+	state        resState
+	err          error
+	waiters      []handleRef
+	onReadyHooks []func()
+	vUpload      *render3d.UploadHandle
+	iUpload      *render3d.UploadHandle
+	pendingBufs  int
+	vBuf         *gpu.Buffer
+	iBuf         *gpu.Buffer
+	stage        *gpuSkinAsyncStage
+	needsCutout  bool
+	cutoutBuild  func() (render3d.SkinnedMesh, error)
+}
+
+func (e *sharedGPUSkinMesh) valid() bool {
+	return e != nil && e.state == resReady && e.gpu != nil && e.gpu.Valid()
 }
 
 type gpuSkinDrawCache struct {
@@ -142,6 +340,7 @@ type gpuSkinDrawCache struct {
 	tex0     *gpu.Texture
 	tex1     *gpu.Texture
 	texSky   *gpu.Texture
+	boneTex  *render3d.GPUBoneTexture
 	boneGen  uint64
 }
 
@@ -232,6 +431,9 @@ func skinNeeded(s *partSkinState, d *Drawable, mm *render3d.MorphMesh, vertCount
 // skinMeshCPU skins mesh, with the morph targets mm blended at d's weights first when mm is not nil, by the joint matrices in s.joints when they or the weights changed since s was last posed, and sets s.changed to whether it did. It touches only s, so parts are skinned in parallel.
 func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Mesh, ps *PartSkin, mm *render3d.MorphMesh) {
 	s.changed = false
+	if ps == nil || len(ps.Joints) != len(mesh.Positions) || len(ps.Weights) != len(mesh.Positions) {
+		return
+	}
 	if !skinNeeded(s, d, mm, len(mesh.Positions)) {
 		return
 	}
@@ -439,9 +641,17 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 		for s := range r.gpuSkin.states {
 			s.beginFrame()
 		}
+		for _, grp := range r.gpuSkin.bones {
+			for _, bs := range grp.slots {
+				if bs.boneTex != nil {
+					bs.boneTex.BeginFrame()
+				}
+			}
+		}
 	}
 	jobs, runs := r.skinJobs[:0], r.skinRuns[:0]
 	clear(r.lodGroupBoxes)
+	var sharedJoints []math3d.Mat4
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		for start := 0; start < len(he.parts); {
@@ -455,6 +665,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 			n := d.Node
 			visible := n != nil && n.EffectiveVisible() && n.EffectiveEnabled()
 			run := skinRun{lo: len(jobs), d: d, always: d.Skin != nil && d.Skin.WorldSpace, box: math3d.AABBEmpty()}
+			jointsReady := false
 			for i := range parts {
 				pr := &parts[i]
 				s := pr.skin
@@ -469,7 +680,11 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				if pr.lodSrc != nil {
 					// The record of a coarser level with its own material is skinned only when the plan draws it (poseSkinnedLevelRecord), but the frame's joints already decide the winding its draw item takes (partMirrored).
 					if visible {
-						s.joints = d.Skin.JointMatrices(s.joints, n)
+						if !jointsReady {
+							sharedJoints = d.Skin.JointMatrices(sharedJoints[:0], n)
+							jointsReady = true
+						}
+						s.joints = append(s.joints[:0], sharedJoints...)
 						keepListedJoints(s.joints, pr.part.skinJoints)
 						if s.jointWeight == nil {
 							s.jointWeight = skinWeightPerJoint(pr.part.Skin)
@@ -482,7 +697,11 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				if !visible {
 					continue
 				}
-				s.joints = d.Skin.JointMatrices(s.joints, n)
+				if !jointsReady {
+					sharedJoints = d.Skin.JointMatrices(sharedJoints[:0], n)
+					jointsReady = true
+				}
+				s.joints = append(s.joints[:0], sharedJoints...)
 				mm := partMorphCached(pr.part, &s.morphBase)
 				s.reach, s.reachOK = skinReach(s, pr.part, mm, d.morphWeights)
 				run.box = run.box.Union(s.reach)
@@ -1377,6 +1596,7 @@ type gpuSkinRendererState struct {
 	spotShadowPipes    [4]*gpu.Pipeline
 	pointShadowPipes   [4]*gpu.Pipeline
 	meshes             map[gpuSkinMeshKey]*sharedGPUSkinMesh
+	bones              map[*Skin]*gpuSkinBoneGroup
 	states             map[*partSkinState]struct{}
 	sweepGen           uint64
 	vertexUploads      uint64
@@ -1407,15 +1627,106 @@ func (s *partSkinState) beginFrame() {
 	if s == nil {
 		return
 	}
-	if s.boneTex != nil {
-		s.boneTex.BeginFrame()
-	}
 	for _, bg := range s.retiredDrawGroups {
 		if bg != nil {
 			_ = bg.Close()
 		}
 	}
 	s.retiredDrawGroups = s.retiredDrawGroups[:0]
+}
+
+func (r *Renderer) releaseGPUSkinBoneSlot(bs *gpuSkinBoneSlot) error {
+	if bs == nil {
+		return nil
+	}
+	bs.refs--
+	if bs.refs > 0 {
+		return nil
+	}
+	if grp, ok := r.gpuSkin.bones[bs.skin]; ok {
+		for i, cur := range grp.slots {
+			if cur == bs {
+				grp.slots = slices.Delete(grp.slots, i, i+1)
+				break
+			}
+		}
+		if len(grp.slots) == 0 {
+			delete(r.gpuSkin.bones, bs.skin)
+		}
+	}
+	var err error
+	if bs.boneTex != nil {
+		err = bs.boneTex.Close()
+		bs.boneTex = nil
+	}
+	return err
+}
+
+func (r *Renderer) acquireGPUSkinBoneSlot(s *partSkinState, skin *Skin, atWorld math3d.Mat4, objLabel string) (*gpuSkinBoneSlot, error) {
+	if r.gpuSkin.bones == nil {
+		r.gpuSkin.bones = make(map[*Skin]*gpuSkinBoneGroup)
+	}
+	grp := r.gpuSkin.bones[skin]
+	if grp == nil {
+		grp = &gpuSkinBoneGroup{}
+		r.gpuSkin.bones[skin] = grp
+	}
+	gen := r.gpuSkin.sweepGen
+	var chosen *gpuSkinBoneSlot
+	// 1. Reuse a slot already claimed for this exact (skin, atWorld) in this frame.
+	for _, bs := range grp.slots {
+		if bs.frameGen == gen && bs.frameWorld == atWorld && bs.boneTex != nil && bs.boneTex.Valid() {
+			chosen = bs
+			break
+		}
+	}
+	// 2. Otherwise keep the part's own slot from the previous frame if not claimed by a different transform this frame.
+	if chosen == nil && s.boneSlot != nil && s.boneSlot.skin == skin && s.boneSlot.frameGen != gen && s.boneSlot.boneTex != nil && s.boneSlot.boneTex.Valid() {
+		chosen = s.boneSlot
+		chosen.frameGen = gen
+		chosen.frameWorld = atWorld
+	}
+	// 3. Otherwise reuse any unclaimed valid slot of this skin.
+	if chosen == nil {
+		for _, bs := range grp.slots {
+			if bs.frameGen != gen && bs.boneTex != nil && bs.boneTex.Valid() {
+				chosen = bs
+				chosen.frameGen = gen
+				chosen.frameWorld = atWorld
+				break
+			}
+		}
+	}
+	// 4. Otherwise allocate a new GPUBoneTexture for this skin (once per character in the common case).
+	if chosen == nil {
+		bt, err := render3d.NewGPUBoneTexture(nil, r.dev, render3d.BoneTextureOptions{
+			Label:         fmt.Sprintf("%s.gpu_bones.%s", r.label, objLabel),
+			JointCapacity: max(len(skin.Joints), 64),
+			Retained:      r.opts.Retained,
+		})
+		if err != nil {
+			return nil, err
+		}
+		chosen = &gpuSkinBoneSlot{
+			skin:       skin,
+			boneTex:    bt,
+			frameGen:   gen,
+			frameWorld: atWorld,
+		}
+		grp.slots = append(grp.slots, chosen)
+	}
+	if s.boneSlot != chosen {
+		chosen.refs++
+		if s.boneSlot != nil {
+			_ = r.releaseGPUSkinBoneSlot(s.boneSlot)
+		}
+		s.boneSlot = chosen
+		s.boneTex = chosen.boneTex
+		s.bonesPosed = false
+	} else {
+		s.boneTex = chosen.boneTex
+	}
+	return chosen, nil
 }
 
 func (r *Renderer) releasePartSkinGPU(s *partSkinState) error {
@@ -1454,10 +1765,11 @@ func (r *Renderer) releasePartSkinGPU(s *partSkinState) error {
 		s.gpuMeshEntry = nil
 	}
 	s.gpuMesh = nil
-	if s.boneTex != nil {
-		err = errors.Join(err, s.boneTex.Close())
-		s.boneTex = nil
+	if s.boneSlot != nil {
+		err = errors.Join(err, r.releaseGPUSkinBoneSlot(s.boneSlot))
+		s.boneSlot = nil
 	}
+	s.boneTex = nil
 	if s.gpuMode {
 		// The GPU path posed the part last, so its CPU vertices are not at the pose.
 		s.valid = false
@@ -1484,11 +1796,39 @@ func (r *Renderer) closeGPUSkinResources() error {
 		err = errors.Join(err, r.releasePartSkinGPU(s))
 	}
 	r.gpuSkin.states = nil
+	for k, grp := range r.gpuSkin.bones {
+		for _, bs := range grp.slots {
+			if bs != nil && bs.boneTex != nil {
+				err = errors.Join(err, bs.boneTex.Close())
+				bs.boneTex = nil
+			}
+		}
+		delete(r.gpuSkin.bones, k)
+	}
+	r.gpuSkin.bones = nil
 	for k, e := range r.gpuSkin.meshes {
-		if e != nil && e.gpu != nil {
-			r.residentBufferBytes -= min(r.residentBufferBytes, e.gpu.ByteSize())
-			err = errors.Join(err, e.gpu.Close())
-			e.gpu = nil
+		if e != nil {
+			if e.vUpload != nil {
+				e.vUpload.Cancel()
+				e.vUpload = nil
+			}
+			if e.iUpload != nil {
+				e.iUpload.Cancel()
+				e.iUpload = nil
+			}
+			if e.vBuf != nil {
+				err = errors.Join(err, e.vBuf.Close())
+				e.vBuf = nil
+			}
+			if e.iBuf != nil {
+				err = errors.Join(err, e.iBuf.Close())
+				e.iBuf = nil
+			}
+			if e.gpu != nil {
+				r.residentBufferBytes -= min(r.residentBufferBytes, e.gpu.ByteSize())
+				err = errors.Join(err, e.gpu.Close())
+				e.gpu = nil
+			}
 		}
 		delete(r.gpuSkin.meshes, k)
 	}
@@ -1666,6 +2006,7 @@ func (r *Renderer) makeGPUSkinMeshKey(pr *partRecord, li int, mesh *render3d.Mes
 		skinJointCount: len(pr.drawable.Skin.Joints),
 		skinHash:       gpuSkinHashPartSkin(ps, len(mesh.Positions)),
 		colorHash:      colorHash,
+		indexed:        len(mesh.Indices) > 0,
 	}
 	switch {
 	case mk.valid:
@@ -1680,29 +2021,388 @@ func (r *Renderer) makeGPUSkinMeshKey(pr *partRecord, li int, mesh *render3d.Mes
 	return k
 }
 
-func (r *Renderer) acquireSharedGPUSkinMesh(key gpuSkinMeshKey, label string, build func() (render3d.SkinnedMesh, error)) (*sharedGPUSkinMesh, error) {
-	if r.gpuSkin.meshes == nil {
-		r.gpuSkin.meshes = make(map[gpuSkinMeshKey]*sharedGPUSkinMesh)
+func (r *Renderer) partNeedsShadowCutout(p *Part) bool {
+	if p == nil {
+		return false
 	}
-	if e, ok := r.gpuSkin.meshes[key]; ok && e != nil && e.gpu != nil && e.gpu.Valid() {
-		e.refs++
-		return e, nil
+	if r.dirShadow == nil && r.csm == nil && r.spotShadow == nil && r.pointShadow == nil {
+		return false
+	}
+	if drawBlendMode(p.Material) == render3d.BlendAlphaMask {
+		return true
+	}
+	if r.clip.planes.ClipShadows && r.clip.planes.Active() {
+		return true
+	}
+	return p.Material.ClipPlanes != nil && p.Material.ClipPlanes.ClipShadows && p.Material.ClipPlanes.Active()
+}
+
+func (r *Renderer) promoteSharedGPUSkinMeshToFull(e *sharedGPUSkinMesh, build func() (render3d.SkinnedMesh, error)) error {
+	if e == nil || e.gpu == nil || e.gpu.full != nil {
+		return nil
 	}
 	sm, err := build()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	gm, err := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
-		Label:    label,
+	full, err := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
+		Label:    e.label,
 		Retained: r.opts.Retained,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	e := &sharedGPUSkinMesh{key: key, gpu: gm, refs: 1}
-	r.gpuSkin.meshes[key] = e
+	oldSize := e.gpu.ByteSize()
+	_ = e.gpu.Close()
+	r.residentBufferBytes -= min(r.residentBufferBytes, oldSize)
+	*e.gpu = gpuSkinMesh{full: full}
+	r.residentBufferBytes += e.gpu.ByteSize()
+	return nil
+}
+
+func (r *Renderer) ensurePartGPUSkinFullMesh(pr *partRecord) *render3d.GPUFullSkinnedMesh {
+	if pr == nil || pr.skin == nil || pr.skin.gpuMesh == nil {
+		return nil
+	}
+	if pr.skin.gpuMesh.full != nil {
+		return pr.skin.gpuMesh.full
+	}
+	if pr.part == nil || pr.part.dropped != nil || pr.skin.gpuMeshEntry == nil {
+		return nil
+	}
+	err := r.promoteSharedGPUSkinMeshToFull(pr.skin.gpuMeshEntry, func() (render3d.SkinnedMesh, error) {
+		mesh := withVertexUVs(pr.part.Mesh, pr.skin.uvSet)
+		return partToFullSkinnedMesh(&mesh, pr.part.Skin, pr.part.VertexColors, len(pr.drawable.Skin.Joints)), nil
+	})
+	if err != nil {
+		return nil
+	}
+	pr.skin.gpuMesh = pr.skin.gpuMeshEntry.gpu
+	return pr.skin.gpuMesh.full
+}
+
+func (r *Renderer) finishSharedGPUSkinMeshReady(e *sharedGPUSkinMesh, gm *gpuSkinMesh) {
+	e.gpu = gm
+	e.state = resReady
+	e.stage = nil
+	e.cutoutBuild = nil
 	r.residentBufferBytes += gm.ByteSize()
-	return e, nil
+	hooks := e.onReadyHooks
+	e.onReadyHooks = nil
+	for _, fn := range hooks {
+		if fn != nil {
+			fn()
+		}
+	}
+	waiters := e.waiters
+	e.waiters = nil
+	for _, w := range waiters {
+		r.completeHandleWaiter(w)
+	}
+}
+
+func (r *Renderer) failSharedGPUSkinMesh(e *sharedGPUSkinMesh, err error) {
+	if e.vUpload != nil {
+		e.vUpload.Cancel()
+		e.vUpload = nil
+	}
+	if e.iUpload != nil {
+		e.iUpload.Cancel()
+		e.iUpload = nil
+	}
+	if e.vBuf != nil {
+		_ = e.vBuf.Close()
+		e.vBuf = nil
+	}
+	if e.iBuf != nil {
+		_ = e.iBuf.Close()
+		e.iBuf = nil
+	}
+	e.stage = nil
+	e.cutoutBuild = nil
+	e.onReadyHooks = nil
+	e.state = resFailed
+	e.err = err
+	if cur, ok := r.gpuSkin.meshes[e.key]; ok && cur == e {
+		delete(r.gpuSkin.meshes, e.key)
+	}
+	waiters := e.waiters
+	e.waiters = nil
+	for _, w := range waiters {
+		r.failHandleWaiter(w, err)
+	}
+}
+
+func (r *Renderer) onGPUSkinBufferUploaded(e *sharedGPUSkinMesh, isIndex bool, buf *gpu.Buffer, err error) {
+	if isIndex {
+		e.iUpload = nil
+	} else {
+		e.vUpload = nil
+	}
+	if r.closed || r.cam == nil || e.refs <= 0 || e.state != resPending {
+		if buf != nil {
+			_ = buf.Close()
+		}
+		return
+	}
+	if err != nil {
+		if buf != nil {
+			_ = buf.Close()
+		}
+		r.failSharedGPUSkinMesh(e, err)
+		return
+	}
+	if isIndex {
+		e.iBuf = buf
+	} else {
+		e.vBuf = buf
+	}
+	e.pendingBufs--
+	if e.pendingBufs > 0 {
+		return
+	}
+	stage := e.stage
+	var gm *gpuSkinMesh
+	if e.needsCutout && stage != nil && stage.cutoutSM != nil {
+		full, fErr := render3d.UploadFullSkinnedMesh(nil, r.dev, *stage.cutoutSM, render3d.MeshUpload{
+			Label:    e.label,
+			Retained: r.opts.Retained,
+		})
+		if e.vBuf != nil {
+			_ = e.vBuf.Close()
+			e.vBuf = nil
+		}
+		if e.iBuf != nil {
+			_ = e.iBuf.Close()
+			e.iBuf = nil
+		}
+		if fErr != nil {
+			r.failSharedGPUSkinMesh(e, fErr)
+			return
+		}
+		gm = &gpuSkinMesh{full: full}
+	} else if e.needsCutout && e.cutoutBuild != nil {
+		sm, bErr := e.cutoutBuild()
+		if bErr == nil {
+			full, fErr := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
+				Label:    e.label,
+				Retained: r.opts.Retained,
+			})
+			if fErr == nil {
+				if e.vBuf != nil {
+					_ = e.vBuf.Close()
+					e.vBuf = nil
+				}
+				if e.iBuf != nil {
+					_ = e.iBuf.Close()
+					e.iBuf = nil
+				}
+				gm = &gpuSkinMesh{full: full}
+			} else {
+				bErr = fErr
+			}
+		}
+		if bErr != nil {
+			r.failSharedGPUSkinMesh(e, bErr)
+			return
+		}
+	} else {
+		gm = &gpuSkinMesh{
+			vertices:    e.vBuf,
+			indices:     e.iBuf,
+			indexFormat: stage.indexFormat,
+			vertexCount: stage.vertexCount,
+			indexCount:  stage.indexCount,
+		}
+		e.vBuf = nil
+		e.iBuf = nil
+	}
+	r.finishSharedGPUSkinMeshReady(e, gm)
+}
+
+func (r *Renderer) acquireSharedGPUSkinMesh(key gpuSkinMeshKey, label string, build func() (render3d.SkinnedMesh, error)) (*sharedGPUSkinMesh, error) {
+	e, _, err := r.acquireSharedGPUSkinMeshAsync(key, label, false, handleRef{}, false, build, nil)
+	return e, err
+}
+
+func (r *Renderer) acquireSharedGPUSkinMeshAsync(key gpuSkinMeshKey, label string, needsCutout bool, waiter handleRef, allowAsync bool, build func() (render3d.SkinnedMesh, error), onReady func()) (*sharedGPUSkinMesh, int, error) {
+	if r.gpuSkin.meshes == nil {
+		r.gpuSkin.meshes = make(map[gpuSkinMeshKey]*sharedGPUSkinMesh)
+	}
+	if e, ok := r.gpuSkin.meshes[key]; ok && e != nil && e.state != resFailed {
+		if e.state == resReady && e.gpu != nil && e.gpu.Valid() {
+			if needsCutout && e.gpu.full == nil {
+				if err := r.promoteSharedGPUSkinMeshToFull(e, build); err != nil {
+					return nil, 0, err
+				}
+			}
+			e.refs++
+			if onReady != nil {
+				onReady()
+			}
+			return e, 0, nil
+		}
+		if e.state == resPending {
+			if !allowAsync || r.uploader == nil {
+				// Caller needs this shared mesh synchronously right now: upload immediately and complete all waiters.
+				sm, err := build()
+				if err != nil {
+					return nil, 0, err
+				}
+				full, err := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
+					Label:    label,
+					Retained: r.opts.Retained,
+				})
+				if err != nil {
+					return nil, 0, err
+				}
+				e.refs++
+				vUp, iUp := e.vUpload, e.iUpload
+				e.vUpload, e.iUpload = nil, nil
+				if e.vBuf != nil {
+					_ = e.vBuf.Close()
+					e.vBuf = nil
+				}
+				if e.iBuf != nil {
+					_ = e.iBuf.Close()
+					e.iBuf = nil
+				}
+				if onReady != nil {
+					e.onReadyHooks = append(e.onReadyHooks, onReady)
+				}
+				r.finishSharedGPUSkinMeshReady(e, &gpuSkinMesh{full: full})
+				if vUp != nil {
+					vUp.Cancel()
+				}
+				if iUp != nil {
+					iUp.Cancel()
+				}
+				return e, 0, nil
+			}
+			e.refs++
+			if needsCutout {
+				e.needsCutout = true
+				if e.cutoutBuild == nil {
+					e.cutoutBuild = build
+				}
+			}
+			e.waiters = append(e.waiters, waiter)
+			if onReady != nil {
+				e.onReadyHooks = append(e.onReadyHooks, onReady)
+			}
+			return e, 1, nil
+		}
+	}
+
+	if !allowAsync || r.uploader == nil {
+		sm, err := build()
+		if err != nil {
+			return nil, 0, err
+		}
+		full, err := render3d.UploadFullSkinnedMesh(nil, r.dev, sm, render3d.MeshUpload{
+			Label:    label,
+			Retained: r.opts.Retained,
+		})
+		if err != nil {
+			return nil, 0, err
+		}
+		e := &sharedGPUSkinMesh{
+			key:   key,
+			label: label,
+			gpu:   &gpuSkinMesh{full: full},
+			refs:  1,
+			state: resReady,
+		}
+		r.gpuSkin.meshes[key] = e
+		r.residentBufferBytes += e.gpu.ByteSize()
+		if onReady != nil {
+			onReady()
+		}
+		return e, 0, nil
+	}
+
+	// Stream vertex and optional index buffers incrementally through r.uploader.QueueRawBuffer
+	// within BytesPerFrame so NewRenderer / Add never stall synchronously on GPU-skinned uploads.
+	stage := &gpuSkinAsyncStage{}
+	e := &sharedGPUSkinMesh{
+		key:         key,
+		label:       label,
+		refs:        1,
+		state:       resPending,
+		stage:       stage,
+		needsCutout: needsCutout,
+		pendingBufs: 1,
+	}
+	if needsCutout {
+		e.cutoutBuild = build
+	}
+	// Determine whether the mesh is indexed without running full packing on the UI thread:
+	// pre-check via a lightweight probe or check index count once stage.prepare runs.
+	// Since indexed vs non-indexed is known cheaply from the Part / PartLOD Mesh, we check
+	// via a quick helper before queueing the index buffer upload.
+	indexed := key.indexed
+	if indexed {
+		e.pendingBufs = 2
+	}
+	r.gpuSkin.meshes[key] = e
+	retained := r.opts.Retained
+	keepCutout := needsCutout
+
+	e.vUpload = r.uploader.QueueRawBuffer(
+		context.Background(),
+		render3d.PriorityNormal,
+		func(ctx context.Context) (render3d.RawBufferUpload, error) {
+			if err := stage.prepare(build, keepCutout); err != nil {
+				return render3d.RawBufferUpload{}, err
+			}
+			return render3d.RawBufferUpload{
+				Label:    label + " vertices",
+				Usage:    gpu.UsageVertex,
+				Data:     stage.vBytes,
+				Retained: retained,
+			}, nil
+		},
+		func(buf *gpu.Buffer, uploadErr error) {
+			r.onGPUSkinBufferUploaded(e, false, buf, uploadErr)
+		},
+	)
+	if indexed && e.state == resPending {
+		e.iUpload = r.uploader.QueueRawBuffer(
+			context.Background(),
+			render3d.PriorityNormal,
+			func(ctx context.Context) (render3d.RawBufferUpload, error) {
+				if err := stage.prepare(build, keepCutout); err != nil {
+					return render3d.RawBufferUpload{}, err
+				}
+				return render3d.RawBufferUpload{
+					Label:    label + " indices",
+					Usage:    gpu.UsageIndex,
+					Data:     stage.iBytes,
+					Retained: retained,
+				}, nil
+			},
+			func(buf *gpu.Buffer, uploadErr error) {
+				r.onGPUSkinBufferUploaded(e, true, buf, uploadErr)
+			},
+		)
+	}
+
+	if e.state == resFailed {
+		failErr := e.err
+		_ = r.releaseSharedGPUSkinMesh(e)
+		return nil, 0, failErr
+	}
+	if e.state == resReady {
+		if onReady != nil {
+			onReady()
+		}
+		return e, 0, nil
+	}
+	e.waiters = append(e.waiters, waiter)
+	if onReady != nil {
+		e.onReadyHooks = append(e.onReadyHooks, onReady)
+	}
+	return e, 1, nil
 }
 
 func (r *Renderer) releaseSharedGPUSkinMesh(e *sharedGPUSkinMesh) error {
@@ -1716,44 +2416,213 @@ func (r *Renderer) releaseSharedGPUSkinMesh(e *sharedGPUSkinMesh) error {
 	if cur, ok := r.gpuSkin.meshes[e.key]; ok && cur == e {
 		delete(r.gpuSkin.meshes, e.key)
 	}
+	e.waiters = nil
+	e.onReadyHooks = nil
+	e.stage = nil
+	e.cutoutBuild = nil
+	var err error
+	if e.vUpload != nil {
+		e.vUpload.Cancel()
+		e.vUpload = nil
+	}
+	if e.iUpload != nil {
+		e.iUpload.Cancel()
+		e.iUpload = nil
+	}
+	if e.vBuf != nil {
+		err = errors.Join(err, e.vBuf.Close())
+		e.vBuf = nil
+	}
+	if e.iBuf != nil {
+		err = errors.Join(err, e.iBuf.Close())
+		e.iBuf = nil
+	}
 	if e.gpu == nil {
-		return nil
+		return err
 	}
 	r.residentBufferBytes -= min(r.residentBufferBytes, e.gpu.ByteSize())
-	err := e.gpu.Close()
+	err = errors.Join(err, e.gpu.Close())
 	e.gpu = nil
 	return err
 }
 
-// ensurePartGPUSkinMesh acquires the shared immutable GPUFullSkinnedMesh for pr's base level.
-func (r *Renderer) ensurePartGPUSkinMesh(pr *partRecord) error {
-	s := pr.skin
-	key := r.makeGPUSkinMeshKey(pr, 0, &pr.part.Mesh, pr.part.Skin, pr.part.VertexColors, false, ColorChannelNone, nil)
-	if s.gpuMeshEntry != nil && s.gpuMeshEntry.key == key && s.gpuMeshEntry.gpu != nil && s.gpuMeshEntry.gpu.Valid() {
-		s.gpuMesh = s.gpuMeshEntry.gpu
-		return nil
+func markPartCPUSkinRequired(p, lodSrc *Part, level, item int) {
+	if p != nil {
+		p.cpuSkinRequired = true
+		for li := range p.LODs {
+			p.LODs[li].cpuSkinRequired = true
+			for x := range p.LODs[li].Extra {
+				p.LODs[li].Extra[x].cpuSkinRequired = true
+			}
+		}
 	}
-	entry, err := r.acquireSharedGPUSkinMesh(key, fmt.Sprintf("%s.gpu_skin.%s", r.label, pr.drawable.Object), func() (render3d.SkinnedMesh, error) {
-		mesh := withVertexUVs(pr.part.Mesh, s.uvSet)
-		return partToFullSkinnedMesh(&mesh, pr.part.Skin, pr.part.VertexColors, len(pr.drawable.Skin.Joints)), nil
-	})
+	if lodSrc != nil && level > 0 && level < len(lodSrc.LODs) {
+		if item > 0 && item-1 < len(lodSrc.LODs[level].Extra) {
+			lodSrc.LODs[level].Extra[item-1].cpuSkinRequired = true
+		} else {
+			lodSrc.LODs[level].cpuSkinRequired = true
+		}
+	}
+}
+
+// ensurePartGPUSkinMesh acquires the shared immutable GPU-skinned mesh for pr's base level.
+func (r *Renderer) ensurePartGPUSkinMesh(pr *partRecord) error {
+	_, err := r.ensurePartGPUSkinMeshAsync(pr, handleRef{}, false, nil)
+	return err
+}
+
+func (r *Renderer) ensurePartGPUSkinMeshAsync(pr *partRecord, waiter handleRef, allowAsync bool, onReady func()) (int, error) {
+	s := pr.skin
+	if s.gpuMeshEntry != nil && s.gpuMeshEntry.valid() {
+		s.gpuMesh = s.gpuMeshEntry.gpu
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
+	}
+	if pr.part.dropped != nil {
+		return 0, ErrDataDropped
+	}
+	key := r.makeGPUSkinMeshKey(pr, 0, &pr.part.Mesh, pr.part.Skin, pr.part.VertexColors, false, ColorChannelNone, nil)
+	if s.gpuMeshEntry != nil && s.gpuMeshEntry.key == key && s.gpuMeshEntry.valid() {
+		s.gpuMesh = s.gpuMeshEntry.gpu
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
+	}
+	restMesh := pr.part.Mesh
+	partSkin := pr.part.Skin
+	colors := pr.part.VertexColors
+	jointCount := len(pr.drawable.Skin.Joints)
+	uvSet := s.uvSet
+	needsCutout := r.partNeedsShadowCutout(pr.part)
+	var entry *sharedGPUSkinMesh
+	hook := func() {
+		if entry != nil && entry.gpu != nil {
+			s.gpuMesh = entry.gpu
+		}
+		if onReady != nil {
+			onReady()
+		}
+	}
+	var pending int
+	var err error
+	entry, pending, err = r.acquireSharedGPUSkinMeshAsync(
+		key,
+		fmt.Sprintf("%s.gpu_skin.%s", r.label, pr.drawable.Object),
+		needsCutout,
+		waiter,
+		allowAsync,
+		func() (render3d.SkinnedMesh, error) {
+			mesh := withVertexUVs(restMesh, uvSet)
+			return partToFullSkinnedMesh(&mesh, partSkin, colors, jointCount), nil
+		},
+		hook,
+	)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if old := s.gpuMeshEntry; old != nil {
 		_ = r.releaseSharedGPUSkinMesh(old)
 	}
 	s.gpuMeshEntry = entry
-	s.gpuMesh = entry.gpu
-	return nil
+	if entry.valid() {
+		s.gpuMesh = entry.gpu
+	}
+	return pending, nil
 }
 
-// preacquirePartGPUSkin uploads or acquires the shared GPUFullSkinnedMesh (and smoothed outline mesh if outlined) during NewRenderer / Add so Frame 1 incurs zero skinned-mesh upload stalls.
-func (r *Renderer) preacquirePartGPUSkin(pr *partRecord) error {
-	if err := r.ensurePartGPUSkinMesh(pr); err != nil {
-		return err
+// preacquirePartGPUSkin uploads or queues (via SceneUploader / Uploader) the shared GPU-skinned
+// base mesh, outline mesh, and coarser GPU-skinned LOD meshes during NewRenderer / Add so Frame 1
+// incurs zero skinned-mesh upload stalls. It also precomputes rest-pose reach boxes and joint
+// weights while CPU skin slices are intact so Built.DropUploadedData can safely reclaim them.
+func (r *Renderer) preacquirePartGPUSkin(pr *partRecord, waiter handleRef, allowAsync bool) (int, error) {
+	s, d, p := pr.skin, pr.drawable, pr.part
+	if s == nil || d == nil || d.Skin == nil || p == nil || p.Skin == nil {
+		return 0, nil
 	}
-	return r.ensureGPUSkinOutline(pr, 0)
+	// Precompute jointRest bounds and per-joint weights while p.Skin is guaranteed resident,
+	// so skinReach and finishPartGPUSkinState never need to read p.Skin after DropUploadedData.
+	if len(p.Mesh.Positions) > 0 {
+		s.jointRest, s.restReach = jointRestBounds(s.jointRest[:0], p.Mesh.Positions, p.Skin)
+		s.restSrc, s.restLen = &p.Mesh.Positions[0], len(p.Mesh.Positions)
+	} else {
+		s.restReach = true
+	}
+	s.jointWeight = skinWeightPerJoint(p.Skin)
+
+	canDrop := !d.Skin.WorldSpace && s.restReach
+	if !canDrop {
+		markPartCPUSkinRequired(p, nil, 0, 0)
+	}
+	waiterLive := func() bool {
+		if int(waiter.slot) >= len(r.handles) {
+			return false
+		}
+		he := &r.handles[waiter.slot]
+		return he.alive && he.gen == waiter.gen
+	}
+
+	totalPending := 0
+
+	// Base level 0 mesh + optional outline.
+	baseRem := 1
+	if pr.hasOutline {
+		baseRem = 2
+	}
+	markBaseReady := func() {
+		baseRem--
+		if baseRem == 0 && canDrop && waiterLive() {
+			p.gpuSkinUploaded = true
+		}
+	}
+	pend, err := r.ensurePartGPUSkinMeshAsync(pr, waiter, allowAsync, markBaseReady)
+	if err != nil {
+		return 0, err
+	}
+	totalPending += pend
+	if pr.hasOutline {
+		outPend, err := r.ensureGPUSkinOutlineAsync(pr, 0, waiter, allowAsync, markBaseReady)
+		if err != nil {
+			return 0, err
+		}
+		totalPending += outPend
+	}
+
+	// Preacquire/stream coarser GPU-skinned LOD levels and their outlines so LOD switches
+	// never stall and DropUploadedData can safely reclaim LOD CPU attributes too.
+	for li := 1; li < len(p.LODs); li++ {
+		lv := &p.LODs[li]
+		if lv.Skin == nil || !p.drawsLOD(li) {
+			continue
+		}
+		lodIdx := li
+		lodRem := 1
+		if pr.hasOutline {
+			lodRem = 2
+		}
+		markLODReady := func() {
+			lodRem--
+			if lodRem == 0 && canDrop && waiterLive() {
+				p.LODs[lodIdx].gpuSkinUploaded = true
+			}
+		}
+		lPend, err := r.ensureGPUSkinnedLODMeshAsync(pr, lodIdx, waiter, allowAsync, markLODReady)
+		if err != nil {
+			return 0, err
+		}
+		totalPending += lPend
+		if pr.hasOutline {
+			loPend, err := r.ensureGPUSkinOutlineAsync(pr, lodIdx, waiter, allowAsync, markLODReady)
+			if err != nil {
+				return 0, err
+			}
+			totalPending += loPend
+		}
+	}
+
+	return totalPending, nil
 }
 
 func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
@@ -1764,21 +2633,12 @@ func (r *Renderer) ensurePartGPUSkin(pr *partRecord) error {
 	if r.gpuSkin.states == nil {
 		r.gpuSkin.states = make(map[*partSkinState]struct{})
 	}
-	if s.boneTex == nil || !s.boneTex.Valid() {
-		if s.boneTex != nil {
-			_ = s.boneTex.Close()
-			s.boneTex = nil
-		}
-		bt, err := render3d.NewGPUBoneTexture(nil, r.dev, render3d.BoneTextureOptions{
-			Label:         fmt.Sprintf("%s.gpu_bones.%s", r.label, pr.drawable.Object),
-			JointCapacity: max(len(pr.drawable.Skin.Joints), 64),
-			Retained:      r.opts.Retained,
-		})
-		if err != nil {
-			return err
-		}
-		s.boneTex = bt
-		s.bonesPosed = false
+	atWorld := math3d.Mat4Identity()
+	if !pr.drawable.Skin.WorldSpace {
+		atWorld = drawableWorldMatrix(pr.drawable)
+	}
+	if _, err := r.acquireGPUSkinBoneSlot(s, pr.drawable.Skin, atWorld, pr.drawable.Object); err != nil {
+		return err
 	}
 	r.gpuSkin.states[s] = struct{}{}
 	if err := r.ensureGPUSkinOutline(pr, 0); err != nil {
@@ -1806,13 +2666,33 @@ func (pr *partRecord) isUnskinnedLOD(lod int) bool {
 }
 
 func (r *Renderer) ensureGPUSkinnedLODMesh(pr *partRecord, li int) error {
+	_, err := r.ensureGPUSkinnedLODMeshAsync(pr, li, handleRef{}, false, nil)
+	return err
+}
+
+func (r *Renderer) ensureGPUSkinnedLODMeshAsync(pr *partRecord, li int, waiter handleRef, allowAsync bool, onReady func()) (int, error) {
 	s := pr.skin
 	if li <= 0 || li >= len(pr.part.LODs) {
-		return nil
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
+	}
+	if li < len(s.lodGPUMeshes) && s.lodGPUMeshes[li] != nil && s.lodGPUMeshes[li].valid() {
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
+	}
+	if pr.part.dropped != nil {
+		return 0, ErrDataDropped
 	}
 	lv := &pr.part.LODs[li]
 	if lv.Skin == nil {
-		return nil
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
 	}
 	if len(s.lodGPUMeshes) <= li {
 		grown := make([]*sharedGPUSkinMesh, len(pr.part.LODs))
@@ -1820,27 +2700,48 @@ func (r *Renderer) ensureGPUSkinnedLODMesh(pr *partRecord, li int) error {
 		s.lodGPUMeshes = grown
 	}
 	key := r.makeGPUSkinMeshKey(pr, li, &lv.Mesh, lv.Skin, lv.VertexColors, false, ColorChannelNone, nil)
-	if cur := s.lodGPUMeshes[li]; cur != nil && cur.key == key && cur.gpu != nil && cur.gpu.Valid() {
-		return nil
+	if cur := s.lodGPUMeshes[li]; cur != nil && cur.key == key && cur.valid() {
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
 	}
-	entry, err := r.acquireSharedGPUSkinMesh(key, fmt.Sprintf("%s.gpu_skin.%s.lod%d", r.label, pr.drawable.Object, li), func() (render3d.SkinnedMesh, error) {
-		mesh := withVertexUVs(lv.Mesh, s.uvSet)
-		return partToFullSkinnedMesh(&mesh, lv.Skin, lv.VertexColors, len(pr.drawable.Skin.Joints)), nil
-	})
+	restMesh := lv.Mesh
+	partSkin := lv.Skin
+	colors := lv.VertexColors
+	jointCount := len(pr.drawable.Skin.Joints)
+	uvSet := s.uvSet
+	entry, pending, err := r.acquireSharedGPUSkinMeshAsync(
+		key,
+		fmt.Sprintf("%s.gpu_skin.%s.lod%d", r.label, pr.drawable.Object, li),
+		false,
+		waiter,
+		allowAsync,
+		func() (render3d.SkinnedMesh, error) {
+			mesh := withVertexUVs(restMesh, uvSet)
+			return partToFullSkinnedMesh(&mesh, partSkin, colors, jointCount), nil
+		},
+		onReady,
+	)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if old := s.lodGPUMeshes[li]; old != nil {
 		_ = r.releaseSharedGPUSkinMesh(old)
 	}
 	s.lodGPUMeshes[li] = entry
-	return nil
+	return pending, nil
 }
 
 // ensureCPUSkinMeshSlot lazily allocates mutable CPU-skinning vertex buffers
 // (sm.gpu / sm.colored / sm.tangents / sm.outlineGPU) into a deferred skinned
 // mesh slot when runtime state switches a GPU-skinned part back to CPU skinning.
 func (r *Renderer) ensureCPUSkinMeshSlot(pr *partRecord, li int) error {
+	if pr.part != nil {
+		if err := pr.part.checkNotDropped(); err != nil {
+			return err
+		}
+	}
 	slot := pr.meshSlot
 	mesh, colors := &pr.part.Mesh, pr.part.VertexColors
 	if li > 0 {
@@ -1933,17 +2834,25 @@ func (r *Renderer) ensureCPUSkinMeshSlot(pr *partRecord, li int) error {
 	return nil
 }
 
-// updatePartGPUSkin uploads the frame's joint matrices of pr to its bone texture when they moved or the texture does not hold them yet, and reports whether it posed the part, whose bounds the caller then measures (skinJob.run).
+// updatePartGPUSkin uploads the frame's joint matrices of pr to its shared bone texture once per character when they moved or the texture does not hold them yet, and reports whether it posed the part, whose bounds the caller then measures (skinJob.run).
 func (r *Renderer) updatePartGPUSkin(pr *partRecord) bool {
 	s := pr.skin
 	s.changed = false
+	bs := s.boneSlot
+	if bs == nil || bs.boneTex == nil {
+		return false
+	}
+	if !bs.valid || !slices.Equal(s.joints, bs.posed) {
+		if err := bs.boneTex.Update(r.dev, s.joints); err != nil {
+			return false
+		}
+		r.gpuSkin.boneUploads++
+		bs.posed = append(bs.posed[:0], s.joints...)
+		bs.valid = true
+	}
 	if s.valid && s.bonesPosed && slices.Equal(s.joints, s.posed) {
 		return false
 	}
-	if err := s.boneTex.Update(r.dev, s.joints); err != nil {
-		return false
-	}
-	r.gpuSkin.boneUploads++
 	r.finishPartGPUSkinState(pr)
 	s.bonesPosed = true
 	return true
@@ -2025,6 +2934,7 @@ func (r *Renderer) ensurePartGPUSkinDrawGroupWithClip(s *partSkinState, pd *part
 		c.tex0 == pd.tex0 &&
 		c.tex1 == pd.tex1 &&
 		c.texSky == pd.texSky &&
+		c.boneTex == s.boneTex &&
 		c.boneGen == gen {
 		return c.bg, nil
 	}
@@ -2060,6 +2970,7 @@ func (r *Renderer) ensurePartGPUSkinDrawGroupWithClip(s *partSkinState, pd *part
 		tex0:     pd.tex0,
 		tex1:     pd.tex1,
 		texSky:   pd.texSky,
+		boneTex:  s.boneTex,
 		boneGen:  gen,
 	}
 	return bg, nil

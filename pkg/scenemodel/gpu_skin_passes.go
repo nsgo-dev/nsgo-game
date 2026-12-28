@@ -101,17 +101,17 @@ func (pr *partRecord) gpuSkinned(lod int) bool {
 }
 
 // meshFor returns the mesh the GPU skins for level lod, the finest one while the level has none.
-func (s *partSkinState) meshFor(lod int) *render3d.GPUFullSkinnedMesh {
-	if lod > 0 && lod < len(s.lodGPUMeshes) && s.lodGPUMeshes[lod] != nil && s.lodGPUMeshes[lod].gpu != nil && s.lodGPUMeshes[lod].gpu.Valid() {
+func (s *partSkinState) meshFor(lod int) *gpuSkinMesh {
+	if lod > 0 && lod < len(s.lodGPUMeshes) && s.lodGPUMeshes[lod] != nil && s.lodGPUMeshes[lod].valid() {
 		return s.lodGPUMeshes[lod].gpu
 	}
 	return s.gpuMesh
 }
 
 // outlineMeshFor returns the outline mesh the GPU skins for level lod, or nil when it has none.
-func (s *partSkinState) outlineMeshFor(lod int) *render3d.GPUFullSkinnedMesh {
+func (s *partSkinState) outlineMeshFor(lod int) *gpuSkinMesh {
 	lod = max(lod, 0)
-	if lod >= len(s.outlines) || s.outlines[lod].entry == nil || !s.outlines[lod].entry.gpu.Valid() {
+	if lod >= len(s.outlines) || s.outlines[lod].entry == nil || !s.outlines[lod].entry.valid() {
 		return nil
 	}
 	return s.outlines[lod].entry.gpu
@@ -123,7 +123,7 @@ func (s *partSkinState) bindDraw(pass *gpu.RenderPass, group uint32, bg *gpu.Bin
 	pass.SetBindGroup(group, bg, s.boneTex.DynamicOffset())
 }
 
-func skinnedMeshTriangles(m *render3d.GPUFullSkinnedMesh) uint32 {
+func skinnedMeshTriangles(m *gpuSkinMesh) uint32 {
 	if m.Indexed() {
 		return m.IndexCount() / 3
 	}
@@ -132,36 +132,75 @@ func skinnedMeshTriangles(m *render3d.GPUFullSkinnedMesh) uint32 {
 
 // ensureGPUSkinOutline acquires the shared smoothed outline mesh of level li of an outlined part, caching and reference-counting it across instances with identical rest geometry, skinning weights and outline width weights. The CPU path smooths the posed normals; here the rest normals are smoothed and then skinned, which gives the same normals where the pose is rigid: smoothing weights a face's normal by its corner angle, which a bend or stretch between joints changes, and vertices sharing a position may have different weights.
 func (r *Renderer) ensureGPUSkinOutline(pr *partRecord, li int) error {
+	_, err := r.ensureGPUSkinOutlineAsync(pr, li, handleRef{}, false, nil)
+	return err
+}
+
+func (r *Renderer) ensureGPUSkinOutlineAsync(pr *partRecord, li int, waiter handleRef, allowAsync bool, onReady func()) (int, error) {
 	if !pr.hasOutline || pr.isUnskinnedLOD(li) {
-		return nil
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
+	}
+	s := pr.skin
+	outCh := outlineChannel(&pr.part.Material, true)
+	if li < len(s.outlines) && s.outlines[li].entry != nil && s.outlines[li].channel == outCh && s.outlines[li].entry.valid() {
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
+	}
+	if pr.part.dropped != nil {
+		return 0, ErrDataDropped
 	}
 	mesh, ps, colors := &pr.part.Mesh, pr.part.Skin, pr.part.VertexColors
 	if li > 0 {
 		if li >= len(pr.part.LODs) {
-			return nil
+			if onReady != nil {
+				onReady()
+			}
+			return 0, nil
 		}
 		mesh, ps, colors = &pr.part.LODs[li].Mesh, pr.part.LODs[li].Skin, pr.part.LODs[li].VertexColors
 	}
 	if ps == nil || len(mesh.Positions) == 0 {
-		return nil
+		if onReady != nil {
+			onReady()
+		}
+		return 0, nil
 	}
-	s := pr.skin
-	outCh := outlineChannel(&pr.part.Material, true)
 	weights := outlineVertexWeights(colors, outCh, len(mesh.Positions))
 	key := r.makeGPUSkinMeshKey(pr, li, mesh, ps, nil, true, outCh, weights)
-	if li < len(s.outlines) && s.outlines[li].entry != nil && s.outlines[li].key == key && s.outlines[li].entry.gpu.Valid() {
-		return nil
-	}
-	entry, err := r.acquireSharedGPUSkinMesh(key, fmt.Sprintf("%s.gpu_skin.%s.outline%d", r.label, pr.drawable.Object, li), func() (render3d.SkinnedMesh, error) {
-		rest := withVertexUVs(*mesh, s.uvSet)
-		smoothed, sErr := smoothOutlineMesh(rest, weights)
-		if sErr != nil {
-			smoothed = rest
+	if li < len(s.outlines) && s.outlines[li].entry != nil && s.outlines[li].key == key && s.outlines[li].entry.valid() {
+		s.outlines[li].channel = outCh
+		if onReady != nil {
+			onReady()
 		}
-		return partToFullSkinnedMesh(&smoothed, ps, nil, len(pr.drawable.Skin.Joints)), nil
-	})
+		return 0, nil
+	}
+	restMesh := *mesh
+	partSkin := ps
+	jointCount := len(pr.drawable.Skin.Joints)
+	uvSet := s.uvSet
+	entry, pending, err := r.acquireSharedGPUSkinMeshAsync(
+		key,
+		fmt.Sprintf("%s.gpu_skin.%s.outline%d", r.label, pr.drawable.Object, li),
+		false,
+		waiter,
+		allowAsync,
+		func() (render3d.SkinnedMesh, error) {
+			rest := withVertexUVs(restMesh, uvSet)
+			smoothed, sErr := smoothOutlineMesh(rest, weights)
+			if sErr != nil {
+				smoothed = rest
+			}
+			return partToFullSkinnedMesh(&smoothed, partSkin, nil, jointCount), nil
+		},
+		onReady,
+	)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for len(s.outlines) <= li {
 		s.outlines = append(s.outlines, gpuSkinOutline{})
@@ -169,8 +208,8 @@ func (r *Renderer) ensureGPUSkinOutline(pr *partRecord, li int) error {
 	if old := s.outlines[li].entry; old != nil {
 		_ = r.releaseSharedGPUSkinMesh(old)
 	}
-	s.outlines[li] = gpuSkinOutline{entry: entry, key: key}
-	return nil
+	s.outlines[li] = gpuSkinOutline{entry: entry, key: key, channel: outCh}
+	return pending, nil
 }
 
 // skinnedPassDraw is partDrawPipelineAndGroup for a part the GPU skins: the skinned variant of the pipeline pr draws with in place of base, and the draw group that also holds its bones, to bind with bindDraw. Both are nil when either cannot be made.
@@ -282,7 +321,11 @@ func (r *Renderer) gpuSkinCutout(i int, s *partSkinState) (render3d.ShadowCutout
 	if _, _, clipped := r.partShadowClip(pr); it.Blend != render3d.BlendAlphaMask && !clipped {
 		return nil, render3d.ShadowCutout{}
 	}
+	full := r.ensurePartGPUSkinFullMesh(pr)
+	if full == nil {
+		return nil, render3d.ShadowCutout{}
+	}
 	_, cut := r.shadowCutout(pr, r.meshes[it.MeshID])
-	s.cutMesh = render3d.SkinnedShadowCutoutMesh{Mesh: s.gpuMesh, Bones: s.boneTex, Colored: drawsVertexColors(pr.part)}
+	s.cutMesh = render3d.SkinnedShadowCutoutMesh{Mesh: full, Bones: s.boneTex, Colored: drawsVertexColors(pr.part)}
 	return &s.cutMesh, cut
 }

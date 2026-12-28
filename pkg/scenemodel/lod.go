@@ -52,6 +52,10 @@ type PartLOD struct {
 	Extra []PartLOD
 	// Variants, when not nil, are the KHR_materials_variants materials the level draws with, as Part.Variants are the part's; an empty slice is a level that maps none. Build sets it only when the level's glTF primitive maps others than the part's, and nil stands for the part's Variants, or for none on an Extra part.
 	Variants []PartVariant
+	// gpuSkinUploaded is set once a Renderer uploaded this skinned LOD's immutable GPU skin buffers.
+	// cpuSkinRequired is set if any Renderer needs this LOD's CPU skinning attributes at runtime.
+	gpuSkinUploaded bool
+	cpuSkinRequired bool
 	// droppedVariants is Part.droppedVariants for the level.
 	droppedVariants []string
 	// apart reports that the level is drawn at a node, or with morph weights, of its own (Drawable.lodApart), so it is an item separate from its part's.
