@@ -13,13 +13,14 @@ The game layer required NSGo main at b3e4bb2, the last of the moves recorded in 
 
 ## Decision
 
-- **Versions.** The root, tools, example and template modules require v0.8.0, and nsgo-tsx main at d793a3d. The templates also move to this change's own game commit, because the one they pinned has the shaders v0.8.0 refuses.
+- **Versions.** The root, tools, example and template modules require v0.8.0, and nsgo-tsx main at cefc32f. The templates also move to this change's own game commit, because the one they pinned has the shaders v0.8.0 refuses.
 - **WGSL.** Each expression gets its parentheses; its value and every golden image stay the same. Every WGSL fragment in the repository was checked against the rule in NSGo's parser, since a shader variant no test compiles would only fail in a game.
 - **Key names.** `internal/keyname` gives the letter `OnKey` would match, and the editor and `gamewidget` use it for the letters they handle themselves. Typed text keeps the layout's letter.
 - **`input.Key` keeps following the layout.** That is its documented contract, and `input.KeyCode` binds a position, which the templates use. Key capture for a binding therefore records the layout's letter as well.
 - **Hi-Z.** `NewHiZPyramid` asks for the format usage its fragment fallback needs and returns `gpu.ErrUnsupported`. The fallback's test turns `ExtendedFormats` on, which stands for WebGL 2 with `EXT_color_buffer_float`.
 - **One color target.** The upscaler builds the TAAU pipeline only where two targets fit, so EASU runs and TAAU returns `gpu.ErrUnsupported`. Real WebGL 2 and OpenGL ES 3.0 devices have at least four, so the TAAU test turns compute off without `NoGPUCompute`'s limits.
 - **Wrapping rows.** The bar and legend keep NSGo's width. `TestViewport3DOrthographicPickAndGizmoDrag` pressed a point the wider legend covers, so its object moved.
+- **`WriteTexture` keeps its slice.** Every caller hands over a fresh buffer or a clone, or uses `WriteTextureRegion`, which copies. Removing any of the clones fails a test in `pkg/render3d` or `pkg/scene3d`.
 - **Software renderers.** `NewSoftwareRendererFromConfig` replaces the three constructors v0.8.0 deprecates, which staticcheck would report.
 
 ## Alternatives considered

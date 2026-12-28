@@ -34,7 +34,7 @@ require (
 	github.com/mewkiz/pkg v0.0.0-20250417130911-3f050ff8c56d // indirect
 	github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.9.1 // indirect
-	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261227171718-d793a3d7d39f // indirect
+	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261228182024-cefc32f8b32a // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sergi/go-diff v1.4.5 // indirect

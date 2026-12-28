@@ -19,7 +19,7 @@ require (
 	github.com/mewkiz/flac v1.0.14
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/nsgo-dev/nsgo v0.8.0
-	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261227171718-d793a3d7d39f
+	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261228182024-cefc32f8b32a
 	github.com/pb33f/libopenapi v0.44.0
 	github.com/pb33f/libopenapi-validator v0.16.5
 	github.com/quic-go/quic-go v0.66.0

@@ -1737,10 +1737,9 @@ func (b *GPUBoneTexture) updateMatrices(dev *gpu.Device, jointCount int, matrice
 	}
 
 	if len(matrices) > 0 {
-		// WriteTexture takes ownership of data until Submit; pack directly into the
-		// upload buffer once without an intermediate scratch copy. When all matrices
-		// fit on a single row, upload only the occupied texels instead of padding out
-		// to the full texture width.
+		// WriteTexture keeps data without copying it, so pack into a fresh buffer that is never
+		// written again. When all matrices fit on a single row, upload only the occupied texels
+		// instead of padding out to the full texture width.
 		var data []byte
 		var bytesPerRow uint32
 		if rowsNeeded == 1 {
