@@ -2014,7 +2014,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
 	// Feature gate: software renderer with StorageBuffers disabled must fail with ErrInvalidCustomMaterial + gpu.ErrUnsupported.
 	t.Run("unsupported_feature_gate", func(t *testing.T) {
-		noStorage := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{})
+		noStorage := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{}})
 		t.Cleanup(noStorage.Close)
 		_, err := render3d.NewCustomMaterial(nil, noStorage.Device(), desc)
 		if !errors.Is(err, render3d.ErrInvalidCustomMaterial) || !errors.Is(err, gpu.ErrUnsupported) {

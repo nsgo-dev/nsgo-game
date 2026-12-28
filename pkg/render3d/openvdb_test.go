@@ -1185,7 +1185,7 @@ func TestOpenVDBDensifyAndLiveGPUUpload3D(t *testing.T) {
 	if full.Format() != gpu.FormatR32Float {
 		t.Errorf("default format = %s, want R32Float", full.Format())
 	}
-	half := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{Texture3D: true})
+	half := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{Texture3D: true}})
 	defer half.Close()
 	fallback, err := render3d.UploadOpenVDBTexture3D(scope, half.Device(), g, render3d.OpenVDBDensifyOptions{})
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -1643,7 +1644,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 	shiftHeld := func() bool { return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "shift") }) }
 	modHeld := func() bool { return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") }) }
 	altHeld := func() bool { return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "alt") }) }
-	vHeld := func() bool { return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "v") }) }
+	vHeld := func() bool { return core.Untracked(cx, func() bool { return keyname.Held(cx, "v") }) }
 	snapInvertHeld := func() bool {
 		return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "ctrl") || core.KeyHeld(cx, "mod") })
 	}

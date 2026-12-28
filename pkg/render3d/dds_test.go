@@ -456,7 +456,7 @@ func TestUploadDDS2DNativeAndFallbackDraw(t *testing.T) {
 		{"bc7 force rgba8", ddsBC7, features(true, false, false), render3d.DDSUpload{ForceRGBA8: true}, gpu.FormatRGBA8Unorm},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFeatures(size, size, gpu.FormatUndefined, tc.features)
+			sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{Features: new(tc.features)})
 			t.Cleanup(sr.Close)
 			tex, img := drawDDSTexture(t, sr, tc.data, tc.opts)
 			defer tex.Close()
@@ -498,7 +498,7 @@ func TestUploadDDS2DNativeAndFallbackDraw(t *testing.T) {
 	// RGBA32F and BGRA8SRGB fall back cleanly when ExtendedFormats is disabled.
 	noExt := features(false, false, false)
 	noExt.ExtendedFormats = false
-	srNoExt := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, noExt)
+	srNoExt := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(noExt)})
 	t.Cleanup(srNoExt.Close)
 
 	// RGBA32F with negative values preserves signs when falling back to RGBA16Float without ExtendedFormats.
@@ -790,7 +790,7 @@ func TestDecodeAndUploadDDSBC6H(t *testing.T) {
 				{"force rgba8", render3d.DDSUpload{ForceRGBA8: true}, gpu.FormatRGBA8Unorm},
 			} {
 				t.Run(up.name, func(t *testing.T) {
-					sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, features(true, false, false))
+					sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(features(true, false, false))})
 					t.Cleanup(sr.Close)
 					tex, img := drawDDSTexture(t, sr, data, up.opts)
 					defer tex.Close()
@@ -832,7 +832,7 @@ func TestDecodeAndUploadDDSBC6H(t *testing.T) {
 			t.Fatalf("HDRCubemap faces are not distinct: %v vs %v", hdrCube.At(gpu.CubeFaceNegZ, 0, 0), hdrCube.At(gpu.CubeFacePosX, 0, 0))
 		}
 
-		sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, features(true, false, false))
+		sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(features(true, false, false))})
 		t.Cleanup(sr.Close)
 		cube, err := render3d.LoadDDSCubeTexture(nil, sr.Device(), bytes.NewReader(data), render3d.DDSUpload{Label: "bc6h-cube"})
 		if err != nil {

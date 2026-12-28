@@ -331,7 +331,7 @@ func BenchmarkPerf5227CrossGLBSharedTextures(b *testing.B) {
 				}
 				totalBuildNs += time.Since(t0).Nanoseconds()
 
-				sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+				sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 				t1 := time.Now()
 				r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 					ColorFormat: gpu.FormatRGBA8Unorm,

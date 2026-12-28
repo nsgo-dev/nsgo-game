@@ -241,7 +241,7 @@ func (ir *ImageRenderer) initDirect() error {
 	if ir.gpuLensActive() || ir.smaa || ir.taa {
 		swapSamples = 1
 	}
-	ir.sr = gpu.NewSoftwareRendererWithConfig(ir.width, ir.height, gpu.FormatRGBA8Unorm, ir.depthFormat, swapSamples)
+	ir.sr = gpu.NewSoftwareRendererFromConfig(ir.width, ir.height, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: ir.depthFormat, SampleCount: swapSamples})
 	r, err := NewRenderer(nil, ir.sr.Device(), ir.built, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: ir.depthFormat, SampleCount: opts.MSAA})
 	if err != nil {
 		return err
@@ -261,7 +261,7 @@ func (ir *ImageRenderer) initHDR() error {
 	if opts.Shading != ShadingLit {
 		return fmt.Errorf("scenemodel: HDR rendering needs lit shading, not %s", opts.Shading)
 	}
-	ir.sr = gpu.NewSoftwareRendererWithConfig(ir.width, ir.height, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	ir.sr = gpu.NewSoftwareRendererFromConfig(ir.width, ir.height, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	dev := ir.sr.Device()
 	post, err := NewPostTarget(nil, dev, ir.built, PostTargetOptions{Width: ir.width, Height: ir.height, SampleCount: opts.MSAA, TargetFormat: gpu.FormatRGBA8Unorm, DepthFormat: ir.depthFormat})
 	if err != nil {

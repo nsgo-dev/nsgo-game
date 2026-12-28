@@ -884,7 +884,7 @@ func TestSceneModelSurfaceMapsReviewRegressions(t *testing.T) {
 			}},
 		}
 		// 4x MSAA + Scissor/Viewport clip to right half only.
-		sr := gpu.NewSoftwareRendererWithConfig(size, size, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 4)
+		sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus, SampleCount: 4})
 		defer sr.Close()
 		dev := sr.Device()
 		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{

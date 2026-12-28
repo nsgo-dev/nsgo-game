@@ -1001,6 +1001,20 @@ func TestGPUCullerMultiBatchSameEncoderAndGrowth(t *testing.T) {
 // TestGPUCullerAndHiZNoGPUComputeAndDeviceLoss runs both HiZPyramid (fragment
 // fallback) and GPUCuller (CPU fallback) inside a live headless gpu.View with
 // nsgotest.NoGPUCompute(), then triggers device loss and verifies gpu.ErrDeviceLost.
+// WebGL 2 without EXT_color_buffer_float reads 32-bit floats but cannot draw to them, as the fragment fallback does.
+func TestHiZPyramidRefusesDevicesThatCannotDrawFloats(t *testing.T) {
+	var err error
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{OnReady: func(dev *gpu.Device) {
+			_, err = NewHiZPyramid(cx, dev, HiZPyramidOptions{Width: 16, Height: 16})
+		}})
+	}, nsgotest.Size(16, 16), nsgotest.NoGPUCompute())
+	app.Settle()
+	if !errors.Is(err, gpu.ErrUnsupported) {
+		t.Fatalf("NewHiZPyramid = %v, want ErrUnsupported", err)
+	}
+}
+
 func TestGPUCullerAndHiZNoGPUComputeAndDeviceLoss(t *testing.T) {
 	const W, H uint32 = 17, 13
 	var (
@@ -1151,7 +1165,9 @@ func TestGPUCullerAndHiZNoGPUComputeAndDeviceLoss(t *testing.T) {
 				frame.Submit()
 			},
 		})
-	}, nsgotest.Size(64, 64), nsgotest.ManualFrames(), nsgotest.NoGPUCompute())
+	}, nsgotest.Size(64, 64), nsgotest.ManualFrames(), nsgotest.NoGPUCompute(), nsgotest.EditGPUFeatures(func(f *nsgotest.GPUFeatures) {
+		f.ExtendedFormats = true // WebGL 2 with EXT_color_buffer_float, which the fragment fallback draws to
+	}))
 
 	app.Advance(16 * time.Millisecond)
 	if frameErr != nil {

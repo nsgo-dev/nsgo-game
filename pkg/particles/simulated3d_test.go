@@ -19,7 +19,7 @@ func computeDevice() *gpu.Device {
 
 // noComputeDevice has the capabilities nsgotest.NoGPUCompute leaves, those of WebGL 2 and OpenGL ES 3.0.
 func noComputeDevice() *gpu.Device {
-	return gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{}).Device()
+	return gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{}}).Device()
 }
 
 func wantFieldError(t *testing.T, err error, field string) {

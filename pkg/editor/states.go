@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/input"
@@ -737,7 +738,7 @@ func (e *Editor) StatesHandleKeyEvent(ev core.KeyEvent, down bool) bool {
 		return false
 	}
 	e.ensureStatesInput()
-	key := strings.ToLower(strings.TrimSpace(ev.Key))
+	key := strings.TrimSpace(keyname.Latin(ev))
 	if key == "" && strings.TrimSpace(ev.Code) == "" {
 		return false
 	}

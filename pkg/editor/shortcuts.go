@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -131,7 +132,7 @@ func (e *Editor) commandScopeSearchTerms(scope string) []string {
 // canonical portable shortcut form (converting Meta to "mod" on Apple platforms and Ctrl to "mod"
 // on Windows and Linux). Returns "", false for bare modifier presses or unsupported empty events.
 func ShortcutFromKeyEvent(ev core.KeyEvent, targetOS core.OS) (string, bool) {
-	key := strings.ToLower(strings.TrimSpace(ev.Key))
+	key := strings.TrimSpace(keyname.Latin(ev))
 	if key == "" {
 		return "", false
 	}

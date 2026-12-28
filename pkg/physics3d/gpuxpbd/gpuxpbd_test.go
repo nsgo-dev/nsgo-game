@@ -206,7 +206,7 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 
 func TestGPUSoftSimCPUFallbackCollidersAndFriction(t *testing.T) {
 	// Case 1: Non-compute GPU device (e.g. WebGL 2 / GLES 3.0 profile) with both sphere and plane colliders.
-	noCompute := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Texture3D: true})
+	noCompute := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{Texture3D: true}})
 	defer noCompute.Close()
 	dev := noCompute.Device()
 	if dev.SupportsCompute() {

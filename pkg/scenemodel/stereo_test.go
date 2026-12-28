@@ -146,7 +146,7 @@ func TestRendererDualEyePrepareOnceAndDistinctViews(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(eyeW*2, eyeH, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(eyeW*2, eyeH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -341,7 +341,7 @@ func TestRendererDualEyeUnionSkinCull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
 	if err != nil {
@@ -389,7 +389,7 @@ func TestRendererDualEyeErrorsAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
 	if err != nil {
@@ -466,7 +466,7 @@ func TestRendererDualEyeVisibilityNoOscillation(t *testing.T) {
 	// Hide right_late initially so it enters on frame 3.
 	built.Objects["right_late"].SetVisible(false)
 
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
 	if err != nil {
@@ -557,7 +557,7 @@ layers:
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(eyeW, eyeH, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(eyeW, eyeH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 

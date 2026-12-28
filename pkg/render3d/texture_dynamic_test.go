@@ -609,7 +609,7 @@ func TestTextureGPUMipmapsNativeAndFallback(t *testing.T) {
 			if mode.features == nil {
 				sr = gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
 			} else {
-				sr = gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, *mode.features)
+				sr = gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: new(*mode.features)})
 			}
 			t.Cleanup(sr.Close)
 			dev := sr.Device()
@@ -1022,7 +1022,7 @@ func TestTextureGenerateMipmapsPassAndUpdateRegionPass(t *testing.T) {
 			if mode.features == nil {
 				sr = gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
 			} else {
-				sr = gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, *mode.features)
+				sr = gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: new(*mode.features)})
 			}
 			t.Cleanup(sr.Close)
 			dev := sr.Device()
@@ -1152,7 +1152,7 @@ func TestTextureGenerateMipmapsPassAndUpdateRegionPass(t *testing.T) {
 
 func TestNonOwningTextureMipgenZeroLeaksAndOwnedConsistency(t *testing.T) {
 	// Disable Features.MipmapGeneration to force the shader fallback path on non-owning wrappers.
-	sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 

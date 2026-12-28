@@ -106,7 +106,7 @@ func TestStreamGPUSkinnedSceneAndOutlines5241(t *testing.T) {
 	cam.LookAt(math3d.Vec3{X: 0, Y: 0.3, Z: 0}, math3d.Vec3Up())
 
 	syncBuilt := buildScene()
-	srSync := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srSync := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srSync.Close()
 	rSync, err := NewRenderer(nil, srSync.Device(), syncBuilt, RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -130,7 +130,7 @@ func TestStreamGPUSkinnedSceneAndOutlines5241(t *testing.T) {
 
 	// Streamed SceneUploader path: tiny BytesPerFrame forces multi-step chunked upload.
 	streamBuilt := buildScene()
-	srStream := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srStream := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srStream.Close()
 	u := render3d.NewUploader(nil, srStream.Device(), render3d.UploaderOptions{
 		BytesPerFrame:   2048,
@@ -205,7 +205,7 @@ func TestStreamGPUSkinnedSceneAndOutlines5241(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srDyn := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srDyn := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srDyn.Close()
 	uDyn := render3d.NewUploader(nil, srDyn.Device(), render3d.UploaderOptions{
 		BytesPerFrame:   1024,
@@ -296,7 +296,7 @@ func TestSharedGPUBoneTexturePerCharacter5241(t *testing.T) {
 	cam.LookAt(math3d.Vec3{X: 0, Y: 0.8, Z: 0.7}, math3d.Vec3Up())
 
 	gpuBuilt := buildScene()
-	srGPU := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srGPU := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srGPU.Close()
 	rGPU, err := NewRenderer(nil, srGPU.Device(), gpuBuilt, RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -309,7 +309,7 @@ func TestSharedGPUBoneTexturePerCharacter5241(t *testing.T) {
 	rGPU.SetViewport(64, 64)
 
 	cpuBuilt := buildScene()
-	srCPU := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srCPU := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srCPU.Close()
 	rCPU, err := NewRenderer(nil, srCPU.Device(), cpuBuilt, RendererOptions{
 		ColorFormat:        gpu.FormatRGBA8Unorm,
@@ -404,7 +404,7 @@ func TestSharedGPUBoneTexturePerCharacter5241(t *testing.T) {
 		}
 		cam2 := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(45), 1, 0.1, 20)
 		cam2.LookAt(math3d.Vec3{}, math3d.Vec3Up())
-		srG := gpu.NewSoftwareRendererWithConfig(48, 48, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		srG := gpu.NewSoftwareRendererFromConfig(48, 48, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		defer srG.Close()
 		rG, err := NewRenderer(nil, srG.Device(), makeTwoNode(), RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		if err != nil {
@@ -412,7 +412,7 @@ func TestSharedGPUBoneTexturePerCharacter5241(t *testing.T) {
 		}
 		defer func() { _ = rG.Close() }()
 		rG.SetViewport(48, 48)
-		srC := gpu.NewSoftwareRendererWithConfig(48, 48, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		srC := gpu.NewSoftwareRendererFromConfig(48, 48, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		defer srC.Close()
 		rC, err := NewRenderer(nil, srC.Device(), makeTwoNode(), RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus, DisableGPUSkinning: true})
 		if err != nil {
@@ -435,7 +435,7 @@ func TestSharedGPUBoneTexturePerCharacter5241(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srClean := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srClean := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srClean.Close()
 	rClean, err := NewRenderer(nil, srClean.Device(), emptyBuilt, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	if err != nil {
@@ -525,7 +525,7 @@ func TestDropUploadedDataGPUSkinned5241(t *testing.T) {
 
 	// Reference (never dropped)
 	refBuilt := buildHero()
-	srRef := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srRef := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srRef.Close()
 	rRef, err := NewRenderer(nil, srRef.Device(), refBuilt, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	if err != nil {
@@ -547,7 +547,7 @@ func TestDropUploadedDataGPUSkinned5241(t *testing.T) {
 
 	// Drop IMMEDIATELY after NewRenderer (even BEFORE Frame 1!).
 	dropBuilt := buildHero()
-	srDrop := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srDrop := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srDrop.Close()
 	rDrop, err := NewRenderer(nil, srDrop.Device(), dropBuilt, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	if err != nil {
@@ -612,14 +612,14 @@ func TestDropUploadedDataGPUSkinned5241(t *testing.T) {
 
 	// Safety: shared Built with one GPU renderer AND one CPU renderer must NOT drop skin data.
 	sharedBuilt := buildHero()
-	sr1 := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr1 := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr1.Close()
 	r1, err := NewRenderer(nil, sr1.Device(), sharedBuilt, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = r1.Close() }()
-	sr2 := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr2 := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr2.Close()
 	r2, err := NewRenderer(nil, sr2.Device(), sharedBuilt, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus, DisableGPUSkinning: true})
 	if err != nil {
@@ -754,7 +754,7 @@ func TestAssetsMaxTextureDimension5241(t *testing.T) {
 				t.Fatalf("decoded capped bounds = %dx%d, want %dx%d", b.Dx(), b.Dy(), maxDim, maxDim)
 			}
 		}
-		sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		defer sr.Close()
 		opts := RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus}
 		var u *render3d.Uploader
@@ -825,7 +825,7 @@ func TestAssetsMaxTextureDimension5241(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srRect := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srRect := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srRect.Close()
 	rRect, err := NewRenderer(nil, srRect.Device(), rectBuilt, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	if err != nil {

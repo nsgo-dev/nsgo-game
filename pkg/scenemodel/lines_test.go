@@ -641,7 +641,7 @@ func TestGLTFLinesBloomUnlitMSAADynamicAddRemoveAndOrdering(t *testing.T) {
 
 		// Render with Bloom (RGBA16Float LinearOutput) in ShadingLit, then switch to ShadingUnlit (display RGBA8Unorm).
 		const sz = 96
-		sr := gpu.NewSoftwareRendererWithConfig(sz, sz, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(sz, sz, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		defer sr.Close()
 		dev := sr.Device()
 
@@ -734,7 +734,7 @@ func TestGLTFLinesBloomUnlitMSAADynamicAddRemoveAndOrdering(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Build MSAA: %v", err)
 		}
-		srMSAA := gpu.NewSoftwareRendererWithConfig(sz, sz, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 4)
+		srMSAA := gpu.NewSoftwareRendererFromConfig(sz, sz, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus, SampleCount: 4})
 		defer srMSAA.Close()
 		devMSAA := srMSAA.Device()
 		rMSAA, err := scenemodel.NewRenderer(nil, devMSAA, builtMSAA, scenemodel.RendererOptions{

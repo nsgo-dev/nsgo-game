@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
@@ -1514,7 +1515,7 @@ func (e *Editor) CutsceneHandleKeyEvent(ev core.KeyEvent, down bool) bool {
 	if ev.Modifiers.Platform || ev.Modifiers.Control || ev.Modifiers.Alt {
 		return false
 	}
-	key := strings.ToLower(strings.TrimSpace(ev.Key))
+	key := strings.TrimSpace(keyname.Latin(ev))
 	if key == "" {
 		key = strings.ToLower(strings.TrimSpace(ev.Code))
 	}

@@ -151,7 +151,7 @@ func TestUnpackAheadPreMippedMatchesSync(t *testing.T) {
 			}
 
 			render := func(b *Built) []byte {
-				sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+				sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 				defer sr.Close()
 				r, err := NewRenderer(nil, sr.Device(), b, RendererOptions{
 					ColorFormat: gpu.FormatRGBA8Unorm,

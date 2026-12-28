@@ -254,7 +254,7 @@ func TestPixelatedPassZeroPixelCrawlingOrthoTranslation(t *testing.T) {
 		dispH     = 72
 		pixelSize = 4 // low-res 24x18
 	)
-	sr := gpu.NewSoftwareRendererWithConfig(dispW, dispH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(dispW, dispH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -424,7 +424,7 @@ func TestPixelatedPassDepthSilhouetteAndConvexNormalCreases(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithConfig(dispW, dispH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+			sr := gpu.NewSoftwareRendererFromConfig(dispW, dispH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 			defer sr.Close()
 			dev := sr.Device()
 
@@ -579,7 +579,7 @@ func TestPixelatedPassConcaveCornerNotHighlighted(t *testing.T) {
 		dispH     = 64
 		pixelSize = 2 // low-res 32x32
 	)
-	sr := gpu.NewSoftwareRendererWithConfig(dispW, dispH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(dispW, dispH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -692,7 +692,7 @@ func TestPixelatedPassConcaveCornerNotHighlighted(t *testing.T) {
 
 func TestHalftonePassModesShapesAndDeterminism(t *testing.T) {
 	const w, h = 64, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -830,7 +830,7 @@ func TestHalftonePassModesShapesAndDeterminism(t *testing.T) {
 
 func TestDotScreenPassPatternAndBypass(t *testing.T) {
 	const w, h = 48, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -913,7 +913,7 @@ func TestDotScreenPassPatternAndBypass(t *testing.T) {
 
 func TestGlitchPassDeterministicDisplacementChromaticAndScanlines(t *testing.T) {
 	const w, h = 64, 64
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1032,7 +1032,7 @@ func TestPixelatedAndStylizedInPostComposerAndSRGBNoDoubleGamma(t *testing.T) {
 
 	runComposer := func(t *testing.T, dstFmt gpu.TextureFormat) *image.RGBA {
 		t.Helper()
-		sr := gpu.NewSoftwareRendererWithConfig(w, h, dstFmt, gpu.FormatUndefined, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: dstFmt})
 		defer sr.Close()
 		dev := sr.Device()
 
@@ -1196,13 +1196,13 @@ func TestPixelatedAndStylizedInPostComposerAndSRGBNoDoubleGamma(t *testing.T) {
 	})
 	testSingleSRGB := func(name string, runOne func(sr *gpu.SoftwareRenderer, dev *gpu.Device, src *gpu.Texture) *image.RGBA) {
 		t.Helper()
-		srU := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+		srU := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 		defer srU.Close()
 		srcU := uploadRGBA8Texture(t, srU.Device(), name+".srcU", srcImg)
 		defer srcU.Close()
 		imgU := runOne(srU, srU.Device(), srcU)
 
-		srS := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8UnormSRGB, gpu.FormatUndefined, 1)
+		srS := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8UnormSRGB})
 		defer srS.Close()
 		srcS := uploadRGBA8Texture(t, srS.Device(), name+".srcS", srcImg)
 		defer srcS.Close()
@@ -1300,7 +1300,7 @@ func TestPixelatedAndStylizedSameEncoderMultiDrawIsolation(t *testing.T) {
 		w, h     = 24, 24
 		numDraws = 20 // exceeds initial ring capacity 16 -> forces growParamRing mid-encoder!
 	)
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1487,7 +1487,7 @@ func TestPixelatedAndStylizedSameEncoderMultiDrawIsolation(t *testing.T) {
 
 func TestPixelatedAndStylizedZeroSteadyStateAllocsAndNoChurn(t *testing.T) {
 	const w, h = 32, 24
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1597,7 +1597,7 @@ func TestPixelatedAndStylizedZeroSteadyStateAllocsAndNoChurn(t *testing.T) {
 
 func TestPixelatedAndStylizedScopeSurvivalResizeAndZeroLeaks(t *testing.T) {
 	const w, h = 32, 24
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1906,7 +1906,7 @@ func TestPixelatedReviewRegressions(t *testing.T) {
 			dispH     = 64
 			pixelSize = 2 // low-res 32x32
 		)
-		sr := gpu.NewSoftwareRendererWithConfig(dispW, dispH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(dispW, dispH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 		defer sr.Close()
 		dev := sr.Device()
 
@@ -2127,7 +2127,7 @@ func TestPixelatedReviewRegressions(t *testing.T) {
 
 func TestStylizedReviewRegressions(t *testing.T) {
 	const w, h = 48, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 

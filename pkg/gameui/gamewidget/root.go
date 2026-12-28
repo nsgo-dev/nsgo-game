@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
@@ -2077,7 +2078,7 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 		if rl, ok := r.focused.(*RichLabel); ok && rl.Selectable {
 			mod := ev.Modifiers.Control || ev.Modifiers.Platform
 			if mod {
-				switch key {
+				switch keyname.Latin(ev) {
 				case "c":
 					return rl.Copy(r.inputScope())
 				case "a":

@@ -937,7 +937,7 @@ func TestRendererClipPlanesShadowMatrix2x2AndMixedModes(t *testing.T) {
 
 func TestRendererClipPlanesOutlineSSAOAndSSR(t *testing.T) {
 	const size = 64
-	sr := gpu.NewSoftwareRendererWithConfig(size, size, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 

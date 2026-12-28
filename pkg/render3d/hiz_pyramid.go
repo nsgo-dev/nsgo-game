@@ -370,6 +370,9 @@ func NewHiZPyramid(cx *core.Scope, dev *gpu.Device, opts HiZPyramidOptions) (*Hi
 		align = 256
 	}
 	useCompute := !opts.ForceFragmentFallback && dev.SupportsCompute() && dev.Capabilities().Features.StorageTextures
+	if !useCompute && !dev.SupportsFormatUsage(gpu.FormatR32Float, gpu.FormatUsageSampled|gpu.FormatUsageRenderable) {
+		return nil, gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: HiZPyramid without compute draws to FormatR32Float, which the device cannot"}
+	}
 
 	h := &HiZPyramid{
 		cx:         cx,

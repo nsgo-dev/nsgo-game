@@ -54,12 +54,7 @@ func TestRayTracingBridgeSyncRefitAndFallback(t *testing.T) {
 	before := countRTResources()
 
 	// 1. Automatic raster fallback on devices without RayQuery.
-	noRT := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatDepth32Float, gpu.Features{
-		Compute:         true,
-		StorageBuffers:  true,
-		StorageTextures: true,
-		RayQuery:        false,
-	})
+	noRT := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth32Float, Features: &gpu.Features{Compute: true, StorageBuffers: true, StorageTextures: true, RayQuery: false}})
 	defer noRT.Close()
 
 	fbBridge, err := scenemodel.NewRayTracingBridge(nil, noRT.Device(), scenemodel.RayTracingBridgeOptions{Label: "fb"})

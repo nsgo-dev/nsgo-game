@@ -620,6 +620,11 @@ func TestCutsceneReviewBeforeAfterHoldBManualEditUndoAndPlayGuard(t *testing.T) 
 	if ed.CutsceneReviewShowingBefore() {
 		t.Fatal("releasing B did not return to After")
 	}
+	// A Russian layout types и at B.
+	if !ed.CutsceneHandleKeyEvent(core.KeyEvent{Key: "и", Code: "KeyB"}, true) || !ed.CutsceneReviewPeekingBefore() {
+		t.Fatal("expected the key at B to peek Before on a Russian layout")
+	}
+	ed.CutsceneHandleKeyEvent(core.KeyEvent{Key: "и", Code: "KeyB"}, false)
 
 	// Modifier chords must NOT be swallowed.
 	if ed.CutsceneHandleKeyEvent(core.KeyEvent{Key: "z", Modifiers: core.Modifiers{Platform: true}}, true) {

@@ -24,7 +24,7 @@ func renderBuiltParticles(t *testing.T, built *scenemodel.Built, cam *scene3d.Ca
 	if msaa <= 0 {
 		msaa = 1
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(width, height, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, msaa)
+	sr := gpu.NewSoftwareRendererFromConfig(width, height, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus, SampleCount: msaa})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{

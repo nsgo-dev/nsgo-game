@@ -440,7 +440,7 @@ func TestRendererApplyScreenEffectsMatchesRenderImage(t *testing.T) {
 	if !ok {
 		t.Fatal("ActiveCamera returned none")
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})

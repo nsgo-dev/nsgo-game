@@ -98,7 +98,7 @@ func TestRendererOverrideMaterialAndRestore(t *testing.T) {
 		}
 	}
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	dev := sw.Device()
 
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
@@ -264,7 +264,7 @@ func TestRendererNodeRenderOrderAndSortHooks(t *testing.T) {
 	built.Objects["quadNear"].RenderOrder = 1
 	built.Objects["quadFar"].RenderOrder = 10
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	dev := sw.Device()
 
@@ -369,7 +369,7 @@ func TestRendererRecordSceneSubViewportAndDecoupledScissor(t *testing.T) {
 	built.Drawables[0].Parts[0].Material.Unlit = true
 	built.Drawables[0].Parts[0].Material.BaseColor = math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	dev := sw.Device()
 
@@ -621,7 +621,7 @@ func TestRendererBloomSubViewportNoDoubleApply(t *testing.T) {
 	built.Drawables[0].Parts[0].Material.BaseColor = math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
 	built.Drawables[0].Parts[0].Material.Emissive = math3d.Vec3{X: 2, Y: 0, Z: 0}
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	dev := sw.Device()
 
@@ -735,7 +735,7 @@ func TestRendererFogVolumeSubViewportAndScissor(t *testing.T) {
 	built.Drawables[0].Parts[0].Material.Unlit = true
 	built.Drawables[0].Parts[0].Material.BaseColor = math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	dev := sw.Device()
 
@@ -910,7 +910,7 @@ func TestRendererOverrideMaterialColoredSkinnedLODAndFallbacks(t *testing.T) {
 		},
 	}
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	dev := sw.Device()
 
@@ -1113,7 +1113,7 @@ func TestRendererLitSubViewport(t *testing.T) {
 	}
 	built.Drawables[0].Parts[0].Material.BaseColor = math3d.Vec4{X: 1, Y: 0.2, Z: 0.2, W: 1}
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	dev := sw.Device()
 

@@ -328,7 +328,7 @@ func TestSSRForQualityLowMatchesDisabledGolden(t *testing.T) {
 	}
 
 	// Path 1: caller checks r.HasSSR() and skips RecordPost.
-	srDirect := gpu.NewSoftwareRendererWithConfig(ssrW, ssrH, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	srDirect := gpu.NewSoftwareRendererFromConfig(ssrW, ssrH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer srDirect.Close()
 	rDirect, err := scenemodel.NewRenderer(nil, srDirect.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -355,7 +355,7 @@ func TestSSRForQualityLowMatchesDisabledGolden(t *testing.T) {
 	assertReference(t, gametest.GoldenPath("", "ssr_glossy_floor_disabled"), srDirect.Image())
 
 	// Path 2: caller renders offscreen and still calls RecordPost; it skips SSR and blits unchanged.
-	srPost := gpu.NewSoftwareRendererWithConfig(ssrW, ssrH, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	srPost := gpu.NewSoftwareRendererFromConfig(ssrW, ssrH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer srPost.Close()
 	dev := srPost.Device()
 	rPost, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
@@ -402,7 +402,7 @@ func TestSSRRejectsMSAA(t *testing.T) {
 	}
 
 	// NewRenderer rejects SampleCount > 1 on a device with MSAA4x.
-	sr := gpu.NewSoftwareRendererWithConfig(32, 24, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 4)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 24, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float, SampleCount: 4})
 	defer sr.Close()
 	for _, sc := range []int{2, 4} {
 		if _, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
@@ -415,7 +415,7 @@ func TestSSRRejectsMSAA(t *testing.T) {
 	}
 
 	// Also reject SampleCount > 1 even when the device does not advertise MSAA4x.
-	srNoMSAA := gpu.NewSoftwareRendererWithFeatures(32, 24, gpu.FormatDepth32Float, gpu.Features{})
+	srNoMSAA := gpu.NewSoftwareRendererFromConfig(32, 24, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth32Float, Features: &gpu.Features{}})
 	defer srNoMSAA.Close()
 	if _, err := scenemodel.NewRenderer(nil, srNoMSAA.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -539,7 +539,7 @@ func TestSSRViewportResizeAndSteadyStateZeroAllocs(t *testing.T) {
 
 	const w1, h1 = 64, 48
 	const w2, h2 = 96, 64
-	sr := gpu.NewSoftwareRendererWithConfig(w2, h2, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w2, h2, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -715,7 +715,7 @@ func TestSSRRecordPostValidationAndUnlit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(32, 24, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 24, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{

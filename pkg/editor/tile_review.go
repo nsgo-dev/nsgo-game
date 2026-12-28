@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -1939,7 +1940,7 @@ func (e *Editor) TileReviewHandleKeyEvent(ev core.KeyEvent, down bool) bool {
 	if ev.Modifiers.Platform || ev.Modifiers.Control || ev.Modifiers.Alt {
 		return false
 	}
-	key := strings.ToLower(strings.TrimSpace(ev.Key))
+	key := strings.TrimSpace(keyname.Latin(ev))
 	if key == "" {
 		key = strings.ToLower(strings.TrimSpace(ev.Code))
 	}

@@ -311,7 +311,7 @@ func TestAAModeAndClampSampleCount(t *testing.T) {
 	}
 
 	// Device without MSAA4x: everything clamps to 1.
-	srNoMSAA := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{})
+	srNoMSAA := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{}})
 	defer srNoMSAA.Close()
 	for _, req := range []int{0, 1, 2, 4, 8} {
 		if got := render3d.ClampSampleCount(srNoMSAA.Device(), req); got != 1 {
@@ -420,7 +420,7 @@ func TestMSAATargetLifecycleAndResize(t *testing.T) {
 	}
 
 	// Fallback to 1x on a device without MSAA4x.
-	srNoMSAA := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{})
+	srNoMSAA := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{}})
 	defer srNoMSAA.Close()
 	mt1, err := render3d.NewMSAATarget(nil, srNoMSAA.Device(), render3d.MSAATargetDesc{
 		Width:       16,
@@ -464,7 +464,7 @@ func TestMSAATargetLifecycleAndResize(t *testing.T) {
 
 // TestMSAATargetSampleCountFollowsDevice moves one target between devices with and without Features.MSAA4x: the requested count is kept, so Resize re-clamps it against the current device even at the same size.
 func TestMSAATargetSampleCountFollowsDevice(t *testing.T) {
-	srNoMSAA := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{})
+	srNoMSAA := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{}})
 	defer srNoMSAA.Close()
 	srMSAA := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
 	defer srMSAA.Close()

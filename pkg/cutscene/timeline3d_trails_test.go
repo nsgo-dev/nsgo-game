@@ -129,7 +129,7 @@ tracks:
 			}
 
 			render := func(p *cutscene.TimelinePlayer, built *scenemodel.Built) ([]byte, render3d.RenderStats) {
-				sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+				sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 				defer sr.Close()
 				dev := sr.Device()
 				r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{

@@ -31,7 +31,7 @@ func TestPostTargetComposerNativeLensAndCustomShaderPass(t *testing.T) {
 	doc.Environment.AutoExposure = &sceneformat.AutoExposureDoc{}
 	built := buildDoc(t, doc, nil)
 
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -210,7 +210,7 @@ func TestPostTargetMSAA4xWithCustomShaderPass(t *testing.T) {
 	}
 	built := buildDoc(t, doc, nil)
 
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 

@@ -688,7 +688,7 @@ emitters3d:
 }
 
 func TestNewSimulatedEmitter3DCPUFallbackClampsMaxParticles(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{})
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{}})
 	t.Cleanup(sr.Close)
 
 	sim, err := particles.NewSimulatedEmitter3D(nil, sr.Device(), particles.Emitter3DConfig{

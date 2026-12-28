@@ -1,7 +1,7 @@
 // Written by nsgo: the page runs the app.
 import { mount } from "./nsgo.9b530be140.js";
 document.addEventListener("gesturestart", (e) => e.preventDefault());
-mount(null, null, { config: {"version":"0.1.0","release":true,"base":"/admin/","wasm":"app.52c9c4d74d.wasm","wasmSize":25208291,"exec":"wasm_exec.0c949f4996.js","worker":"nsgo-worker.5e998f04e4.js","loader":"nsgo.9b530be140.js","resources":{"THIRD_PARTY_NOTICES.txt":"THIRD_PARTY_NOTICES.455954c86e.txt"}} }).catch((e) => {
+mount(null, null, { config: {"version":"0.1.0","release":true,"base":"/admin/","wasm":"app.838425a761.wasm","wasmSize":25215878,"exec":"wasm_exec.0c949f4996.js","worker":"nsgo-worker.5e998f04e4.js","loader":"nsgo.9b530be140.js","resources":{"THIRD_PARTY_NOTICES.txt":"THIRD_PARTY_NOTICES.36654e34db.txt"}} }).catch((e) => {
   console.error(e);
   const message = document.createElement("pre");
   message.textContent = "The app could not be loaded: " + e.message;

@@ -70,7 +70,7 @@ func hashStrands(s render3d.StrandSet) string {
 
 func renderBuiltWithCam(t *testing.T, built *scenemodel.Built, cam *scene3d.Camera, lights *render3d.LightRig, width, height int) (*image.RGBA, render3d.RenderStats) {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(width, height, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(width, height, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -531,7 +531,7 @@ func BenchmarkPrepareFur100k(b *testing.B) {
 	if err != nil {
 		b.Fatalf("Build: %v", err)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -677,7 +677,7 @@ func TestFurShadingObjectIDAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,

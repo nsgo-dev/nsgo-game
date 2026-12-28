@@ -168,7 +168,7 @@ func TestCloth3DReproBuildAndDrapeGolden(t *testing.T) {
 	if !ok {
 		t.Fatal("ActiveCamera returned none")
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "cloth-drape"})
 	if err != nil {

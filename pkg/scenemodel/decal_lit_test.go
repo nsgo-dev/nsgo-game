@@ -119,7 +119,7 @@ func renderLitDecalFrames(t *testing.T, doc *sceneformat.SceneDoc, assets fstest
 	if !storage {
 		features.StorageBuffers, features.StorageTextures, features.Compute = false, false, false
 	}
-	sr := gpu.NewSoftwareRendererWithFeatures(litDecalSize, litDecalSize, gpu.FormatDepth24Plus, features)
+	sr := gpu.NewSoftwareRendererFromConfig(litDecalSize, litDecalSize, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, Features: new(features)})
 	defer sr.Close()
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "litdecal", ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})

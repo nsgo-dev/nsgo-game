@@ -16,6 +16,7 @@ import (
 const (
 	taauResourceOwner   = "upscale"
 	taauInitialRingCap  = 32
+	taauColorTargets    = 2
 	taauMaxBGCache      = 8
 	easuUniformSize     = 3 * 16       // 48 bytes
 	rcasUniformSize     = 2 * 16       // 32 bytes
@@ -793,7 +794,7 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 						near_solid_texel = tx;
 						far_d = sd;
 					} else {
-						let closer_solid = select(sd < near_solid_d, sd > near_solid_d, is_rev);
+						let closer_solid = select((sd < near_solid_d), sd > near_solid_d, is_rev);
 						if (closer_solid) {
 							near_solid_d = sd;
 							near_solid_texel = tx;
@@ -805,7 +806,7 @@ fn fs_taau(in: TAAUFsOut) -> TAAUOut {
 					}
 					any_solid = true;
 				}
-				let closer = select(sd < best_d, sd > best_d, is_rev);
+				let closer = select((sd < best_d), sd > best_d, is_rev);
 				if (closer) {
 					best_d = sd;
 					best_texel = tx;
@@ -1296,25 +1297,28 @@ func newTAAUUpscaler(parentScope *core.Scope, dev *gpu.Device, label string) (*t
 			return
 		}
 
-		if u.taauPipe, initErr = dev.CreatePipeline(uScope, gpu.PipelineDesc{
-			Label:    label + ".up.taau_pipe",
-			Vertex:   gpu.ShaderStage{Module: taauMod, EntryPoint: "vs_upscale_fs"},
-			Fragment: gpu.ShaderStage{Module: taauMod, EntryPoint: "fs_taau"},
-			Layouts:  []*gpu.BindGroupLayout{u.uniLayout, u.taauLayout},
-			Primitive: gpu.PrimitiveState{
-				Topology:  gpu.TopologyTriangleList,
-				FrontFace: gpu.FrontCCW,
-				CullMode:  gpu.CullNone,
-			},
-			Targets: []gpu.ColorTargetState{
-				{Format: gpu.FormatRGBA16Float, WriteMask: gpu.ColorWriteAll},
-				{Format: gpu.FormatRGBA16Float, WriteMask: gpu.ColorWriteAll},
-			},
-			Retained: true,
-		}); initErr != nil {
-			return
+		// The accumulation pass writes the color and its history at once. On a device with one color target runTAAU refuses, and EASU, which shares this upscaler, still runs.
+		if dev.Limits().MaxColorAttachments >= taauColorTargets {
+			if u.taauPipe, initErr = dev.CreatePipeline(uScope, gpu.PipelineDesc{
+				Label:    label + ".up.taau_pipe",
+				Vertex:   gpu.ShaderStage{Module: taauMod, EntryPoint: "vs_upscale_fs"},
+				Fragment: gpu.ShaderStage{Module: taauMod, EntryPoint: "fs_taau"},
+				Layouts:  []*gpu.BindGroupLayout{u.uniLayout, u.taauLayout},
+				Primitive: gpu.PrimitiveState{
+					Topology:  gpu.TopologyTriangleList,
+					FrontFace: gpu.FrontCCW,
+					CullMode:  gpu.CullNone,
+				},
+				Targets: []gpu.ColorTargetState{
+					{Format: gpu.FormatRGBA16Float, WriteMask: gpu.ColorWriteAll},
+					{Format: gpu.FormatRGBA16Float, WriteMask: gpu.ColorWriteAll},
+				},
+				Retained: true,
+			}); initErr != nil {
+				return
+			}
+			u.baseTracked.addPipeline(uScope, label+".up.taau_pipe", taauResourceOwner)
 		}
-		u.baseTracked.addPipeline(uScope, label+".up.taau_pipe", taauResourceOwner)
 	})
 	if initErr != nil {
 		_ = u.close()
@@ -2103,7 +2107,8 @@ func validateUpscaleDepthTexture(tex *gpu.Texture, scaledW, scaledH int) error {
 //     closest velocity (explicit Velocity texture or PrevViewProj camera fallback),
 //     5-tap Catmull-Rom history resampling, 3x3 YCoCg variance clipping, depth
 //     disocclusion and reactive-mask rejection, 12-tap EASU cold-start fallback,
-//     and optional 5-tap RCAS sharpening.
+//     and optional 5-tap RCAS sharpening. Returns [gpu.ErrUnsupported] on a
+//     device with a single color target.
 //   - [DynamicResolutionEASU]: 12-tap edge-directed spatial upscaling with
 //     min/max deringing and optional 5-tap RCAS sharpening.
 //   - [DynamicResolutionBilinear] / [DynamicResolutionNearest] /
@@ -2398,6 +2403,9 @@ func (t *DynamicResolutionTarget) runTAAU(
 	rcasSharp float32,
 	input TemporalUpscaleInput,
 ) error {
+	if u.taauPipe == nil {
+		return gpu.Error{Code: gpu.ErrUnsupported, Message: fmt.Sprintf("render3d: DynamicResolutionTAAU draws to %d color targets at once, and this device has %d", taauColorTargets, u.dev.Limits().MaxColorAttachments)}
+	}
 	invViewProj, prevViewProj, curView, prevView, hasReproj, hasPrevView, reversedZ, jitterPx, err := t.resolveTAAUCamera(u, input, scaledW, scaledH)
 	if err != nil {
 		return err

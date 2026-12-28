@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
@@ -477,7 +478,7 @@ func fcurveGraphView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cutsc
 			},
 			OnKeyDown: func(ev core.KeyEvent) bool {
 				hasMod := ev.Modifiers.Platform || ev.Modifiers.Control || ev.Modifiers.Alt
-				switch strings.ToLower(ev.Key) {
+				switch keyname.Latin(ev) {
 				case "escape":
 					if ed.CancelFCurveDrag() {
 						inter.action = fcurveActionNone

@@ -46,7 +46,7 @@ func TestSoftBodyRendererUploadsDeformedAndTornMeshes(t *testing.T) {
 		t.Fatal("ActiveCamera returned none")
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(128, 96, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(128, 96, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	// Before soft-body parts had a valid mesh key, NewRenderer refused their MeshID as out of range for Built.Meshes.
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{Label: "softbody-internal"})

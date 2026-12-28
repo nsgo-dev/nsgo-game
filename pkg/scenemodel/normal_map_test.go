@@ -140,7 +140,7 @@ func normalMapLight(dir math3d.Vec3) render3d.LightRig {
 // renderView draws built with a Renderer on a w by h software GPU from cam under lights and returns the image.
 func renderView(t testing.TB, built *scenemodel.Built, cam *scene3d.Camera, lights render3d.LightRig, w, h int) *image.RGBA {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r := newTestRenderer(t, sr.Device(), built, scenemodel.RendererOptions{Label: "normalmap"})
 	return drawView(t, sr, r, cam, lights)
@@ -522,7 +522,7 @@ func TestNormalMapAsyncUploadMatchesSync(t *testing.T) {
 
 	sync := renderView(t, buildYAML(t, scene, fsys), cam, wallLight, w, h)
 
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	u := render3d.NewUploader(nil, dev, render3d.UploaderOptions{BytesPerFrame: 512, ChunkBytes: 256, Workers: 2})
@@ -559,7 +559,7 @@ func TestNormalMapUnlitDrawsThePlainPipeline(t *testing.T) {
 	fsys := normalMapFS(t, bricksNormalMap(), "")
 	unlit := func(material string) *image.RGBA {
 		t.Helper()
-		sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 		t.Cleanup(sr.Close)
 		r := newTestRenderer(t, sr.Device(), buildYAML(t, normalMapSceneYAML(material, 0.6), fsys), scenemodel.RendererOptions{Label: "normalmap.unlit"})
 		if err := r.SetShading(scenemodel.ShadingUnlit); err != nil {
@@ -612,7 +612,7 @@ func TestNormalMapWithPBRMapsAndObjectIDAOV(t *testing.T) {
 	// Verify ShadingObjectID AOV is intact for normal-mapped objects.
 	renderID := func(built *scenemodel.Built) *image.RGBA {
 		t.Helper()
-		sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 		t.Cleanup(sr.Close)
 		r := newTestRenderer(t, sr.Device(), built, scenemodel.RendererOptions{Label: "normalmap.id"})
 		if err := r.SetShading(scenemodel.ShadingObjectID); err != nil {
@@ -710,7 +710,7 @@ func TestNormalMapOnlyAsyncUploadMatchesSync(t *testing.T) {
 
 	syncImg := renderView(t, buildYAML(t, scene, fsys), cam, wallLight, w, h)
 
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	u := render3d.NewUploader(nil, dev, render3d.UploaderOptions{BytesPerFrame: 512, ChunkBytes: 256, Workers: 2})

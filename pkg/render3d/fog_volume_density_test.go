@@ -346,7 +346,7 @@ func TestFogVolumePrepareSlotsInactiveDensityWithActiveAnalytic(t *testing.T) {
 }
 
 func TestFogVolumeDensityRequiresTexture3D(t *testing.T) {
-	no3D := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	no3D := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 	defer no3D.Close()
 	dev := no3D.Device()
 	if dev.SupportsTexture3D() {

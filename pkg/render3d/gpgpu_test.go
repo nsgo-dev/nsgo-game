@@ -785,7 +785,7 @@ func TestGPGPURunnerFragmentFallbackPingPong(t *testing.T) {
 		{
 			name: "AutoFragmentFallbackOnWebGL2Profile",
 			makeSR: func() *gpu.SoftwareRenderer {
-				return gpu.NewSoftwareRendererWithFeatures(32, 32, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+				return gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 			},
 			forceFrag: false,
 		},
@@ -1150,7 +1150,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 
 	// 9. Missing FragmentWGSL on compute-free device.
-	noComputeSR := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	noComputeSR := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 	defer noComputeSR.Close()
 	if _, err := render3d.NewGPGPURunner(cx, noComputeSR.Device(), render3d.GPGPURunnerDesc{
 		Variables: []render3d.GPGPUVariableDesc{{Name: "t", Kind: render3d.GPGPUVarTexture2D, Width: 4, Height: 4}},

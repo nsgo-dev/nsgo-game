@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/base"
@@ -476,10 +477,10 @@ func flyView3D(cx *core.Scope, ed *Editor) core.Node {
 	}
 	axis := func(plus, minus string) float32 {
 		var v float32
-		if core.KeyHeld(cx, plus) {
+		if keyname.Held(cx, plus) {
 			v++
 		}
-		if core.KeyHeld(cx, minus) {
+		if keyname.Held(cx, minus) {
 			v--
 		}
 		return v

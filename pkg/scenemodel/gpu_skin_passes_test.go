@@ -30,7 +30,7 @@ type skinPassTarget struct {
 }
 
 func softwareSkinPassTarget(t *testing.T) skinPassTarget {
-	sr := gpu.NewSoftwareRendererWithConfig(skinPassSize, skinPassSize, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(skinPassSize, skinPassSize, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	t.Cleanup(sr.Close)
 	return skinPassTarget{dev: sr.Device(), wait: sr.WaitIdle, err: sr.LastError, image: func() (*image.RGBA, error) { return sr.Image(), nil }}
 }

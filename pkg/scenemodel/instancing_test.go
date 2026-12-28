@@ -102,7 +102,7 @@ func buildInstanced(t *testing.T, glb []byte, occluder bool) *scenemodel.Built {
 // renderInstanced prepares built for cam and records it into a w-by-h software target cleared to black, returning the image and the prepared stats.
 func renderInstanced(t *testing.T, built *scenemodel.Built, cam *scene3d.Camera, w, h int) (*image.RGBA, render3d.RenderStats, *scenemodel.Renderer) {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "instanced", ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})

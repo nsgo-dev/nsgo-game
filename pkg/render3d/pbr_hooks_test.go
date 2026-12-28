@@ -370,7 +370,7 @@ emissive = emissive + params.glow.rgb;
 		if _, err := baseMat.WithHooks(nil, nil, nil, render3d.PBRShaderHooks{}, render3d.HookedPBRMaterialOptions{}); !errors.Is(err, gpu.ErrDeviceLost) {
 			t.Fatalf("nil device err = %v, want gpu.ErrDeviceLost", err)
 		}
-		sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{})
+		sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{}})
 		t.Cleanup(sr.Close)
 		dev := sr.Device()
 

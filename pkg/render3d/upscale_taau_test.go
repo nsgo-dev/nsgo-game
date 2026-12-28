@@ -1712,7 +1712,7 @@ func TestDynamicResolutionTAAULifecycleIsolationAllocsAndLeaks(t *testing.T) {
 		}
 		dev.Submit(enc.Finish())
 
-		// NoGPUCompute (WebGL2 / GLES3) profile + lost device & restore test for TAAU + EASU.
+		// No-compute (WebGL2 / GLES3) profile + lost device & restore test for TAAU + EASU.
 		var (
 			framesDrawn int
 			viewDev     *gpu.Device
@@ -1761,10 +1761,13 @@ func TestDynamicResolutionTAAULifecycleIsolationAllocsAndLeaks(t *testing.T) {
 					framesDrawn++
 				},
 			})
-		}, nsgotest.Size(64, 64), nsgotest.NoGPUCompute())
+		}, nsgotest.Size(64, 64), nsgotest.EditGPUFeatures(func(f *nsgotest.GPUFeatures) {
+			// WebGL 2 and GLES 3 devices have no compute but at least four color targets, which NoGPUCompute limits to one.
+			f.StorageBuffers, f.StorageTextures, f.Compute = false, false, false
+		}))
 		app.Advance(34 * time.Millisecond)
 		if framesDrawn == 0 {
-			t.Fatal("expected at least one TAAU frame under NoGPUCompute")
+			t.Fatal("expected at least one TAAU frame without compute")
 		}
 
 		// Trigger GPU device loss: Valid() becomes false and new/upscale calls report ErrDeviceLost.
@@ -1788,6 +1791,66 @@ func TestDynamicResolutionTAAULifecycleIsolationAllocsAndLeaks(t *testing.T) {
 			t.Errorf("expected TAAU to resume rendering after RestoreGPUDevice (frames %d -> %d)", beforeRestore, framesDrawn)
 		}
 	})
+}
+
+// TAAU draws two color targets at once, so a device with one refuses it, while EASU, which shares its upscaler, works.
+func TestDynamicResolutionOneColorTarget(t *testing.T) {
+	for _, tc := range []struct {
+		filter      render3d.DynamicResolutionFilter
+		unsupported bool
+	}{
+		{render3d.DynamicResolutionEASU, false},
+		{render3d.DynamicResolutionTAAU, true},
+	} {
+		t.Run(tc.filter.String(), func(t *testing.T) {
+			var target *render3d.DynamicResolutionTarget
+			var errs []error
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return gpu.View(cx, gpu.ViewProps{
+					TestID: "one-target",
+					Style:  core.Style{Width: core.Pt(32), Height: core.Pt(32)},
+					OnReady: func(dev *gpu.Device) {
+						if n := dev.Limits().MaxColorAttachments; n != 1 {
+							t.Fatalf("MaxColorAttachments = %d, want 1", n)
+						}
+						var err error
+						target, err = render3d.NewDynamicResolutionTarget(cx, dev, render3d.DynamicResolutionTargetOptions{
+							Config: render3d.DynamicResolutionConfig{MinScale: 0.5, MaxScale: 1, InitialScale: 0.5, Filter: tc.filter, RCASSharpness: 0.25},
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+					},
+					OnFrame: func(frame *gpu.Frame) {
+						w, h := frame.Size()
+						if target == nil || w <= 0 || h <= 0 {
+							return
+						}
+						target.BeginFrame()
+						pass, err := target.Begin3D(frame, w, h, core.RGB(0x112233))
+						if err != nil {
+							t.Fatal(err)
+						}
+						pass.End()
+						errs = append(errs, target.Upscale(frame, nil, w, h))
+						frame.Submit()
+					},
+				})
+			}, nsgotest.Size(32, 32), nsgotest.NoGPUCompute())
+			app.Advance(34 * time.Millisecond)
+			if len(errs) == 0 {
+				t.Fatal("no frame was drawn")
+			}
+			for _, err := range errs {
+				if got := errors.Is(err, gpu.ErrUnsupported); got != tc.unsupported || !got && err != nil {
+					t.Fatalf("Upscale = %v, want unsupported %v", err, tc.unsupported)
+				}
+			}
+			if err := target.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
+	}
 }
 
 func TestDynamicResolutionTAAUReviewRegressions(t *testing.T) {

@@ -370,7 +370,7 @@ func TestSSAOSkippedWithoutRecordDepthPrepass(t *testing.T) {
 	}
 
 	// Multi-frame check: frame 1 calls RecordDepthPrepass (darkens creases), frame 2 skips it (must reset to byte-identical plain render).
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), builtSSAO, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -430,7 +430,7 @@ func TestSSAODepthPrepassCountsInRenderStats(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	cam, _ := built.ActiveCamera(float32(w) / float32(h))
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,

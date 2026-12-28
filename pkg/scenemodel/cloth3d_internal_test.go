@@ -57,7 +57,7 @@ func TestCloth3DRendererPrepareRewritesOnlyClothBufferAndUpdatesBoundsAndShadows
 		t.Fatal("ActiveCamera returned none")
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(128, 96, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(128, 96, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{Label: "cloth-internal"})
 	if err != nil {
@@ -163,7 +163,7 @@ func TestCloth3DRendererPrepareRewritesOnlyClothBufferAndUpdatesBoundsAndShadows
 			t.Fatalf("Build cullDoc: %v", err)
 		}
 		cCam, _ := cb.ActiveCamera(1.0)
-		csr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		csr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 		t.Cleanup(csr.Close)
 		cr, err := NewRenderer(nil, csr.Device(), cb, RendererOptions{Label: "cloth-cull"})
 		if err != nil {
@@ -223,7 +223,7 @@ func TestCloth3DRendererPrepareRewritesOnlyClothBufferAndUpdatesBoundsAndShadows
 			t.Fatalf("Build shadowDoc: %v", err)
 		}
 		sCam, _ := sb.ActiveCamera(1.0)
-		ssr := gpu.NewSoftwareRendererWithConfig(96, 96, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		ssr := gpu.NewSoftwareRendererFromConfig(96, 96, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 		t.Cleanup(ssr.Close)
 		srdr, err := NewRenderer(nil, ssr.Device(), sb, RendererOptions{Label: "cloth-shadow"})
 		if err != nil {

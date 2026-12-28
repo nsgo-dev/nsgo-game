@@ -325,7 +325,7 @@ func TestViewport3DFocusAxisViewsAndProjection(t *testing.T) {
 func TestViewport3DOrthographicPickAndGizmoDrag(t *testing.T) {
 	ed := newTest3DEditor(t,
 		sceneformat.ObjectDoc{ID: "cube", Depth: 16},
-		sceneformat.ObjectDoc{ID: "far", X: 120, Y: 8, PosZ: -60, Depth: 16},
+		sceneformat.ObjectDoc{ID: "far", X: 135, Y: 8, PosZ: -60, Depth: 16},
 	)
 	ed.Camera3D.Distance = 300
 	ed.SetView3D(editor.View3DTop)
@@ -334,7 +334,7 @@ func TestViewport3DOrthographicPickAndGizmoDrag(t *testing.T) {
 	app := start3DViewport(t, ed)
 	vw, vh := ed.CanvasSize()
 
-	sx, sy, _, vis := ed.Camera3D.Project([3]float32{120, 8, -60}, vw, vh)
+	sx, sy, _, vis := ed.Camera3D.Project([3]float32{135, 8, -60}, vw, vh)
 	if !vis {
 		t.Fatal("far is not visible from the top")
 	}

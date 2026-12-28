@@ -210,7 +210,7 @@ func TestSkinnedShadowFollowsThePose(t *testing.T) {
 func TestSkinnedModelCullsByItsPose(t *testing.T) {
 	built := buildSkinned(t)
 	cam, _ := built.ActiveCamera(1)
-	sr := gpu.NewSoftwareRendererWithConfig(skinnedW, skinnedH, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(skinnedW, skinnedH, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
 	if err != nil {
@@ -268,7 +268,7 @@ func TestSkinnedObjectAddedAtRunTime(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	cam, _ := built.ActiveCamera(float32(skinnedW) / skinnedH)
-	sr := gpu.NewSoftwareRendererWithConfig(skinnedW, skinnedH, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(skinnedW, skinnedH, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "skin-add"})

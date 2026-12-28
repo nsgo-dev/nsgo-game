@@ -1034,7 +1034,7 @@ tracks:
 
 func renderReproFrame(t *testing.T, built *scenemodel.Built, cam *scene3d.Camera, w, h int) *image.RGBA {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,

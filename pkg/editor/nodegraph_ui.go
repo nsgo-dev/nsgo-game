@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
@@ -244,7 +244,7 @@ func nodeGraphCanvasView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 					return false
 				}
 				hasMod := ev.Modifiers.Platform || ev.Modifiers.Control || ev.Modifiers.Alt
-				switch strings.ToLower(ev.Key) {
+				switch keyname.Latin(ev) {
 				case "escape":
 					if c.CancelInteraction() {
 						bumpLocal()

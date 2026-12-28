@@ -13,7 +13,7 @@ import (
 
 // TestSimulatedEmitter3DCPUPathUploadsFlipbookInstances checks that on a device without compute, as under nsgotest.NoGPUCompute, a flipbook definition drawn through SimulatedEmitter3D uploads 56-byte flipbook instances with each particle's UV sub-rect, and reports that Draw needs the flipbook vertex layout, rather than drawing the whole sheet on every particle.
 func TestSimulatedEmitter3DCPUPathUploadsFlipbookInstances(t *testing.T) {
-	dev := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{}).Device()
+	dev := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{}}).Device()
 	cfg := Emitter3DConfig{
 		MaxParticles: 32,
 		LifetimeMin:  time.Second,

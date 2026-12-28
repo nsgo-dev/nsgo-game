@@ -53,7 +53,7 @@ func renderLevelShaded(t *testing.T, built *scenemodel.Built, shading scenemodel
 // renderLevelSampled is renderLevelShaded on a software GPU whose swapchain has samples samples per pixel, drawn by a Renderer created with the same RendererOptions.SampleCount.
 func renderLevelSampled(t *testing.T, built *scenemodel.Built, shading scenemodel.Shading, samples int) (*image.RGBA, render3d.RenderStats) {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(renderWidth, renderHeight, gpu.FormatUndefined, gpu.FormatDepth24Plus, samples)
+	sr := gpu.NewSoftwareRendererFromConfig(renderWidth, renderHeight, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, SampleCount: samples})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "level", SampleCount: samples})

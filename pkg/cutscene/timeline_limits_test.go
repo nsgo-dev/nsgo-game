@@ -20,7 +20,7 @@ import (
 
 func renderBuiltSoftware(t *testing.T, built *scenemodel.Built, cam *scene3d.Camera, width, height int) *image.RGBA {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(width, height, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(width, height, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,

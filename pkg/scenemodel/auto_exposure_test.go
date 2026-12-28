@@ -126,7 +126,7 @@ func TestPostTargetAutoExposureAdaptsAtSceneSpeed(t *testing.T) {
 	}
 	cfg := built.Environment.AutoExposure
 	const w, h = 16, 16
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	post, err := scenemodel.NewPostTarget(nil, dev, built, scenemodel.PostTargetOptions{Width: w, Height: h, TargetFormat: gpu.FormatRGBA8Unorm})

@@ -205,7 +205,7 @@ func renderSmokeSceneHDR(t *testing.T, built *scenemodel.Built, w, h int) *image
 	if !ok {
 		t.Fatal("missing active camera")
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -424,7 +424,7 @@ func TestRendererSmokeDomainErrorWithoutTexture3D(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	no3D := gpu.NewSoftwareRendererWithFeatures(32, 32, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	no3D := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 	defer no3D.Close()
 	if no3D.Device().SupportsTexture3D() {
 		t.Fatal("expected SupportsTexture3D == false")

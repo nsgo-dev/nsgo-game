@@ -139,7 +139,7 @@ func buildPBRMaps(t *testing.T, doc *sceneformat.SceneDoc) *scenemodel.Built {
 // renderPBRMaps draws built from cam with the scene's own lights and environment in shading, on the uniform-buffer fallback path when fallback is set.
 func renderPBRMaps(t *testing.T, built *scenemodel.Built, cam *scene3d.Camera, shading scenemodel.Shading, fallback bool) *image.RGBA {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(pbrMapsSize, pbrMapsSize, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(pbrMapsSize, pbrMapsSize, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "pbr-maps", ClusterConfig: render3d.ClusterConfig{ForceFallback: fallback}})

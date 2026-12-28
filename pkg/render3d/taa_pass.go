@@ -381,7 +381,7 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 						far_d = sd;
 						far_uv = tap_uv;
 					} else {
-						let closer_solid = select(sd < near_solid_d, sd > near_solid_d, is_rev);
+						let closer_solid = select((sd < near_solid_d), sd > near_solid_d, is_rev);
 						if (closer_solid) {
 							near_solid_d = sd;
 							near_solid_uv = tap_uv;
@@ -394,7 +394,7 @@ fn fs_taa_resolve(in: PostVertexOut) -> TAAResolveOut {
 					}
 					any_solid = true;
 				}
-				let closer = select(sd < best_d, sd > best_d, is_rev);
+				let closer = select((sd < best_d), sd > best_d, is_rev);
 				if (closer) {
 					best_d = sd;
 					best_uv = tap_uv;

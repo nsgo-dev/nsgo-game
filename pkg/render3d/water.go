@@ -162,7 +162,7 @@ fn fs_water(in: WaterVertexOut) -> @location(0) vec4<f32> {
 		let d_dist = textureSampleLevel(scene_depth_tex, depth_samp, refract_uv, 0);
 		// Prevent above-water objects and sky-cleared open water from bleeding into
 		// underwater refraction around submerged silhouettes.
-		let above_water = select(d_dist < frag_d - depth_eps, d_dist > frag_d + depth_eps, is_rev);
+		let above_water = select((d_dist < frag_d - depth_eps), d_dist > frag_d + depth_eps, is_rev);
 		if (above_water) {
 			refract_uv = base_uv;
 		} else if (is_sky_depth(d_dist, u.proj)) {

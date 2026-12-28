@@ -182,19 +182,19 @@ fn fs_anime_ink(in: PostVertexOut) -> @location(0) vec4<f32> {
 					}
 					crease = smoothstep(0.34, 0.68, n_diff) * 0.52 * crease_dist_fade;
 				}
-			} else if (select(dc < 0.9999, dc > 1e-7, is_rev) && rel_span < 0.18) {
+			} else if (select((dc < 0.9999), dc > 1e-7, is_rev) && rel_span < 0.18) {
 				// Depth-only fallback: collinearity kink of view-space scanlines across the center texel.
 				// On any flat 3D polygon at any tilt, p_w, p_c, p_e are collinear in view space (dot == 1 -> kink == 0).
 				let pc = anime_view_pos(uv, dc);
 				var kink = 0.0;
-				if (select(dw < 0.9999 && de < 0.9999, dw > 1e-7 && de > 1e-7, is_rev)) {
+				if (select((dw < 0.9999 && de < 0.9999), dw > 1e-7 && de > 1e-7, is_rev)) {
 					let vw = pc - anime_view_pos(uv_w, dw);
 					let ve = anime_view_pos(uv_e, de) - pc;
 					if (dot(vw, vw) > 1e-10 && dot(ve, ve) > 1e-10) {
 						kink = max(kink, 1.0 - dot(normalize(vw), normalize(ve)));
 					}
 				}
-				if (select(dn < 0.9999 && ds < 0.9999, dn > 1e-7 && ds > 1e-7, is_rev)) {
+				if (select((dn < 0.9999 && ds < 0.9999), dn > 1e-7 && ds > 1e-7, is_rev)) {
 					let vn = pc - anime_view_pos(uv_n, dn);
 					let vs = anime_view_pos(uv_s, ds) - pc;
 					if (dot(vn, vn) > 1e-10 && dot(vs, vs) > 1e-10) {

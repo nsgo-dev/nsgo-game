@@ -20,9 +20,7 @@ func TestGPUTimerUnsupportedAndNilSafety(t *testing.T) {
 	}
 
 	// Device without timestamp query capability returns gpu.ErrUnsupported.
-	sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{
-		TimestampQueries: false,
-	})
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{TimestampQueries: false}})
 	dev := sr.Device()
 	if dev.Capabilities().TimestampQueries {
 		t.Fatal("expected software renderer without TimestampQueries")

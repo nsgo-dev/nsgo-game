@@ -64,7 +64,7 @@ func TestStereoCompositeModesPixelVerification(t *testing.T) {
 		outW = 32
 		outH = 32
 	)
-	sr := gpu.NewSoftwareRendererWithConfig(outW, outH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(outW, outH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -152,7 +152,7 @@ func TestStereoCompositeModesPixelVerification(t *testing.T) {
 }
 
 func TestStereoCompositeLifecycleAndValidation(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -261,7 +261,7 @@ func TestStereoCompositeDrawGradientOrientationAndCacheInvalidation(t *testing.T
 		outW = 32
 		outH = 32
 	)
-	sr := gpu.NewSoftwareRendererWithConfig(outW, outH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(outW, outH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 

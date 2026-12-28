@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
@@ -120,7 +121,7 @@ func viewportTileOverlays(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 					Then: func(cx *core.Scope) core.Node {
 						// Track held B key while a tile review is active so holding B anywhere peeks Before.
 						cx.Effect(func() {
-							held := core.KeyHeld(cx, "b")
+							held := keyname.Held(cx, "b")
 							ed.SetTileReviewPeekBefore(held)
 						})
 						cx.Cleanup(func() {

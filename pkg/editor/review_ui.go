@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
@@ -91,7 +92,7 @@ func ReviewScreenView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 
 	// Track held B key for Before-request peek while Review is open and not typing in a text field.
 	cx.Effect(func() {
-		held := core.KeyHeld(cx, "b")
+		held := keyname.Held(cx, "b")
 		if ed.ReviewOpen() && !ed.reviewModalBlocking() && !ed.IsTyping() {
 			ed.SetReviewPeekBefore(held)
 		} else if ed.ReviewPeekingBefore() {

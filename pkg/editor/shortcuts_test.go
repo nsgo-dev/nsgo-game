@@ -399,6 +399,9 @@ func TestShortcutsAPIAndSettingsValidation(t *testing.T) {
 	if sc, ok := editor.ShortcutFromKeyEvent(core.KeyEvent{Key: "g", Modifiers: core.Modifiers{Control: true, Shift: true}}, core.OSWindows); !ok || sc != "mod+shift+g" {
 		t.Fatalf("Windows Ctrl+Shift+g = (%q, %v), want (mod+shift+g, true)", sc, ok)
 	}
+	if sc, ok := editor.ShortcutFromKeyEvent(core.KeyEvent{Key: "п", Code: "KeyG", Modifiers: core.Modifiers{Control: true}}, core.OSWindows); !ok || sc != "mod+g" {
+		t.Fatalf("Windows Ctrl+g on a Russian layout = (%q, %v), want (mod+g, true)", sc, ok)
+	}
 
 	// Programmatic RebindShortcut returns *ShortcutConflictError on same-scope conflict.
 	ed := newTestEditor(t)

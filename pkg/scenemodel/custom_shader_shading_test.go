@@ -50,7 +50,7 @@ func customShaderGlowDocs(t *testing.T, withGlow bool) (custom, builtin *scenefo
 // recordShading draws built with Renderer.RecordScene in shading into an RGBA8 target and fails the test on any device error.
 func recordShading(t *testing.T, built *scenemodel.Built, shading scenemodel.Shading) *image.RGBA {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(bloomW, bloomH, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(bloomW, bloomH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		Label:       "custom-shading-" + shading.String(),

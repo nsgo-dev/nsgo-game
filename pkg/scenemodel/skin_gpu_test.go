@@ -215,7 +215,7 @@ func renderGPUSkinFrame(t *testing.T, sr *gpu.SoftwareRenderer, r *scenemodel.Re
 func TestRendererGPUSkinning256JointsFullParityZeroVertexReuploads(t *testing.T) {
 	built, bone255, charDraw, cam := build256JointSkinnedScene(t)
 
-	srGPU := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	srGPU := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer srGPU.Close()
 	rGPU, err := scenemodel.NewRenderer(nil, srGPU.Device(), built, scenemodel.RendererOptions{
 		ShadowResolution: 128,
@@ -282,7 +282,7 @@ func TestRendererGPUSkinning256JointsFullParityZeroVertexReuploads(t *testing.T)
 	}
 
 	// Compare GPU-skinned posed frame against explicit CPU fallback (DisableGPUSkinning: true).
-	srCPU := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	srCPU := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer srCPU.Close()
 	rCPU, err := scenemodel.NewRenderer(nil, srCPU.Device(), built, scenemodel.RendererOptions{
 		ShadowResolution:   128,
@@ -318,7 +318,7 @@ func TestRendererGPUSkinningDynamicAddRemoveAndCloseZeroLeak(t *testing.T) {
 	baseBuilt := &scenemodel.Built{Nodes3D: sceneformat.Nodes3D{Layers: map[string]*scene3d.Node{"default": baseRoot}}}
 	dynBuilt, bone255, _, cam := build256JointSkinnedScene(t)
 
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 
 	beforeRendererCount := len(render3d.Resources())
@@ -367,7 +367,7 @@ func TestRendererGPUSkinningFallbackToCPUOnColliderAttachPreservesPose(t *testin
 	charDraw.Skin.Node = charDraw.Node
 	charDraw.Skin.Drawable = charDraw
 
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		ShadowResolution: 128,
@@ -437,7 +437,7 @@ func TestRendererGPUSkinningUnlitMaterialWithLitDecals(t *testing.T) {
 		Texture: decalImg,
 	}}
 
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
 	if err != nil {
@@ -478,7 +478,7 @@ func TestRendererGPUSkinPathSwitchKeepsPose(t *testing.T) {
 		built, bone255, charDraw, cam := build256JointSkinnedScene(t)
 		bone255.SetPosition(math3d.Vec3{X: 1.0})
 		bone255.SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, math.Pi))
-		sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 		t.Cleanup(sr.Close)
 		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{ShadowResolution: 128})
 		if err != nil {
@@ -522,7 +522,7 @@ func TestRendererGPUSkinnedPointShadowMatchesCPU(t *testing.T) {
 		lamp.Doc = sceneformat.LightDoc{Kind: sceneformat.LightPoint, Intensity: sceneformat.Float32(40), Range: 20, Shadows: true}
 		lamp.Node.SetPosition(math3d.Vec3{Z: 3})
 		built.Environment.HasFog = false
-		sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 		t.Cleanup(sr.Close)
 		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{ShadowResolution: 128, PointShadowResolution: 128, DisableGPUSkinning: disableGPU})
 		if err != nil {

@@ -351,7 +351,7 @@ func TestPixelBufferFromImageKeepsSixteenBits(t *testing.T) {
 
 // TestFloatTextureFallsBackAndMipmapsInFloat uploads float buffers to a software device without extended formats: R32Float falls back to RGBA16Float sampled as (r, 0, 0, 1), the mip chain averages in float, and updates in the requested format are converted.
 func TestFloatTextureFallsBackAndMipmapsInFloat(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithFeatures(4, 4, gpu.FormatUndefined, gpu.Features{})
+	sr := gpu.NewSoftwareRendererFromConfig(4, 4, gpu.SoftwareRendererConfig{Features: &gpu.Features{}})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	if dev.SupportsFormat(gpu.FormatR32Float) {
@@ -410,7 +410,7 @@ func TestFloatTextureFallsBackAndMipmapsInFloat(t *testing.T) {
 
 // TestFloatTextureRegionAndMipWritesAfterFallback checks that GPU mipmaps, region, sub-image and single-mip updates, and caller-supplied mip chains store R32Float data in the RGBA16Float texture a device without R32Float falls back to, as UploadTexturePixels does.
 func TestFloatTextureRegionAndMipWritesAfterFallback(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithFeatures(4, 4, gpu.FormatUndefined, gpu.Features{MipmapGeneration: true})
+	sr := gpu.NewSoftwareRendererFromConfig(4, 4, gpu.SoftwareRendererConfig{Features: &gpu.Features{MipmapGeneration: true}})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r32 := func(w int, vals ...float32) render3d.PixelBuffer {

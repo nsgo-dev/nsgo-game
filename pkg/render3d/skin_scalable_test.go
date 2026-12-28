@@ -116,7 +116,7 @@ func TestBoneTexture256JointsGLTFMatchesCPU(t *testing.T) {
 		t.Fatalf("len(mats) = %d, want %d", len(mats), jointCount)
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -253,7 +253,7 @@ func TestBoneTexture256JointsGLTFMatchesCPU(t *testing.T) {
 
 // TestLitPBRScalableSkinnedFullParityShadowFogIBLTangentColorsReversedZ exercises simultaneous PBR lighting, directional shadow casting/receiving, IBL, fog, skinned normal-map tangents (including mirrored det < 0), linear vertex colors, LinearOutput HDR, and ReversedZ with >128 joints.
 func TestLitPBRScalableSkinnedFullParityShadowFogIBLTangentColorsReversedZ(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -529,7 +529,7 @@ func TestLitPBRScalableSkinnedFullParityShadowFogIBLTangentColorsReversedZ(t *te
 
 // TestInstancedSkinnedMeshCrowdSingleDrawAndShadow renders 4 distinct skinned instances (with >128 joints, distinct poses, distinct sRGB tint colors, tiny 0.001 scale, and mirrored det < 0) in ONE draw call and verifies shadow casting + shared pose slots.
 func TestInstancedSkinnedMeshCrowdSingleDrawAndShadow(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatUndefined, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -704,7 +704,7 @@ func TestInstancedSkinnedMeshCrowdSingleDrawAndShadow(t *testing.T) {
 
 // TestBoneTextureAndInstancedSameEncoderFrame2Isolation proves that Frame 2 unchanged Draw 1 followed by dirty Draw 2 in the SAME command encoder never clobbers Draw 1's bone matrices or instance vertices, even across mid-encoder ring growth.
 func TestBoneTextureAndInstancedSameEncoderFrame2Isolation(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(64, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -783,7 +783,7 @@ func TestBoneTextureAndInstancedSameEncoderFrame2Isolation(t *testing.T) {
 
 // TestInstancedSkinnedMeshSharedBoneTextureBindsOwnPoses updates two crowds sharing one GPUBoneTexture before drawing the first, so its draw must bind the slot of its own upload rather than the texture's latest, also in a later frame where only the other crowd updates.
 func TestInstancedSkinnedMeshSharedBoneTextureBindsOwnPoses(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(64, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -860,7 +860,7 @@ func TestInstancedSkinnedMeshSharedBoneTextureBindsOwnPoses(t *testing.T) {
 
 // TestScalableSkinEffectScopeSurvivalAndZeroLeak verifies that scalable skinning objects created and grown inside re-running core.Effects attach all resources/cleanups to their ownerScope (never the ephemeral Effect scope) and leak zero tracked Resources() after Close or scope disposal.
 func TestScalableSkinEffectScopeSurvivalAndZeroLeak(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -992,7 +992,7 @@ func TestScalableSkinEffectScopeSurvivalAndZeroLeak(t *testing.T) {
 // TestLitPBRScalableSkinnedAndInstancedSRGBSwapchainNoDoubleGamma verifies that rendering with !LinearOutput onto an sRGB color target (FormatRGBA8UnormSRGB) skips manual linear_to_srgb so hardware sRGB encoding does not double-gamma, matching FormatRGBA8Unorm output closely on both NewLitPBRScalableSkinnedPipeline and NewLitPBRInstancedSkinnedPipeline.
 func TestLitPBRScalableSkinnedAndInstancedSRGBSwapchainNoDoubleGamma(t *testing.T) {
 	renderOne := func(colorFmt gpu.TextureFormat, instanced bool) color.RGBA {
-		sr := gpu.NewSoftwareRendererWithConfig(32, 32, colorFmt, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: colorFmt, DepthFormat: gpu.FormatDepth24Plus})
 		defer sr.Close()
 		dev := sr.Device()
 
@@ -1133,7 +1133,7 @@ func TestLitPBRScalableSkinnedAndInstancedSRGBSwapchainNoDoubleGamma(t *testing.
 
 // TestInstancedSkinnedSharedBoneTextureTwoCrowdsSameEncoder verifies that two crowds created via NewInstancedSkinnedMeshShared sharing one GPUBoneTexture keep independent snapshotted bone slices when both Update before either Draws in the same encoder, and that SetMultiSkinnedMesh with pre-uploaded shared poses (JointMatrices == nil, BoneOffsets != nil) does not clobber the shared GPUBoneTexture.
 func TestInstancedSkinnedSharedBoneTextureTwoCrowdsSameEncoder(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(64, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1258,7 +1258,7 @@ func TestInstancedSkinnedSharedBoneTextureTwoCrowdsSameEncoder(t *testing.T) {
 
 // TestGPUScalableSkinDrawSyncDisposedScopeAndEnvShadowFilterSync verifies GPUScalableSkinDraw.Sync rejects a disposed ownerScope and GPUScalableSkinEnv refreshes its comparison sampler bind group when DirectionalShadowMap filter changes without leaking.
 func TestGPUScalableSkinDrawSyncDisposedScopeAndEnvShadowFilterSync(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1339,7 +1339,7 @@ func renderToImage(t *testing.T, sr *gpu.SoftwareRenderer, record func(pass *gpu
 
 // TestGPUBoneTextureKeepsEachUploadInOneEncoder 在同一个编码器里先后上传两组姿势，纹理行数和环形槽位都足够、中间不扩容，所以两次 WriteTexture 都排在队列里等提交：WriteTexture 接管传入的字节，第二次上传若重用同一块暂存缓冲，第一次绘制就会画在第二组姿势的位置。
 func TestGPUBoneTextureKeepsEachUploadInOneEncoder(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithConfig(64, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 

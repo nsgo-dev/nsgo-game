@@ -1178,12 +1178,7 @@ func TestRayTracingUnsupportedFallbackSameEncoderAndScopeLifecycle(t *testing.T)
 	before := rtCountResources()
 
 	// 1. Device without RayQuery -> ErrRayQueryUnsupported & automatic raster fallback.
-	noRT := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatDepth32Float, gpu.Features{
-		Compute:         true,
-		StorageBuffers:  true,
-		StorageTextures: true,
-		RayQuery:        false,
-	})
+	noRT := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth32Float, Features: &gpu.Features{Compute: true, StorageBuffers: true, StorageTextures: true, RayQuery: false}})
 	defer noRT.Close()
 	noRTDev := noRT.Device()
 

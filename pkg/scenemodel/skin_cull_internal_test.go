@@ -29,7 +29,7 @@ func skinCullRenderer(t testing.TB, at []math3d.Vec3, extra ...sceneformat.Objec
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
 	if err != nil {
@@ -257,7 +257,7 @@ layers:
 	if err != nil {
 		t.Fatalf("BuildWith: %v", err)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
 	if err != nil {

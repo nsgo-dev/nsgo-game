@@ -117,7 +117,7 @@ func renderParticleColorCenter(t *testing.T, doc *sceneformat.SceneDoc, format g
 	if setup != nil {
 		setup(built)
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(particleColorSize, particleColorSize, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(particleColorSize, particleColorSize, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := NewRenderer(nil, dev, built, RendererOptions{Label: "particle-color", ColorFormat: format, DepthFormat: gpu.FormatDepth24Plus})
@@ -274,7 +274,7 @@ func TestRendererPremultipliedParticlesTakeStraightColor(t *testing.T) {
 	if em.Count() != 1 {
 		t.Fatalf("live particles = %d, want 1 just before the end of its life", em.Count())
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(particleColorSize, particleColorSize, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(particleColorSize, particleColorSize, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := NewRenderer(nil, dev, built, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})

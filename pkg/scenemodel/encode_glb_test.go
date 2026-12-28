@@ -420,7 +420,7 @@ layers:
 	cam.LookAt(math3d.Vec3{X: 0, Y: 0.6, Z: 0}, math3d.Vec3Up())
 
 	renderWithCam := func(b *scenemodel.Built) *image.RGBA {
-		sr := gpu.NewSoftwareRendererWithConfig(renderWidth, renderHeight, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(renderWidth, renderHeight, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 		defer sr.Close()
 		dev := sr.Device()
 		r, err := scenemodel.NewRenderer(nil, dev, b, scenemodel.RendererOptions{Label: "glb_roundtrip"})

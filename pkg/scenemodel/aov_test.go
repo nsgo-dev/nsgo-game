@@ -122,7 +122,7 @@ func renderAOV(t *testing.T, doc *sceneformat.SceneDoc, assets fstest.MapFS, sha
 	if !storage {
 		features.StorageBuffers, features.StorageTextures, features.Compute = false, false, false
 	}
-	sr := gpu.NewSoftwareRendererWithFeatures(aovWidth, aovHeight, gpu.FormatDepth24Plus, features)
+	sr := gpu.NewSoftwareRendererFromConfig(aovWidth, aovHeight, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, Features: new(features)})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "aov", ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
@@ -403,7 +403,7 @@ func TestSetShadingAuxiliaryAfterMirroredPart(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	cam, _ := built.ActiveCamera(float32(aovWidth) / aovHeight)
-	sr := gpu.NewSoftwareRendererWithConfig(aovWidth, aovHeight, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(aovWidth, aovHeight, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "aov-mirror", ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})

@@ -785,7 +785,7 @@ func TestRendererFogVolumeDensityGridErrorWithoutTexture3D(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	no3D := gpu.NewSoftwareRendererWithFeatures(32, 32, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	no3D := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 	defer no3D.Close()
 	r, err := scenemodel.NewRenderer(nil, no3D.Device(), built, scenemodel.RendererOptions{})
 	if err == nil {

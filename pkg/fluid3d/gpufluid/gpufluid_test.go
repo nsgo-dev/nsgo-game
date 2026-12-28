@@ -197,7 +197,7 @@ func TestGPUDomainComputeFireAndFallback(t *testing.T) {
 	_ = enc.Finish()
 
 	// 2. Compute-unavailable CPU fallback (with Texture3D available) + Reset updates Texture().
-	noCompute := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Texture3D: true})
+	noCompute := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{Texture3D: true}})
 	defer noCompute.Close()
 	fb, err := gpufluid.NewGPUDomain(nil, noCompute.Device(), cfg, gpufluid.GPUDomainOptions{Label: "fallback"})
 	if err != nil {
@@ -404,7 +404,7 @@ func TestGPULiquidDomainComputeObstacleResetAndFallback(t *testing.T) {
 	_ = enc.Finish()
 
 	// 2. Compute-unavailable CPU fallback + Reset updates Texture().
-	noCompute := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Texture3D: true})
+	noCompute := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{Texture3D: true}})
 	defer noCompute.Close()
 	fb, err := gpufluid.NewGPULiquidDomain(nil, noCompute.Device(), cfg, gpufluid.GPULiquidOptions{Label: "fallback"})
 	if err != nil {

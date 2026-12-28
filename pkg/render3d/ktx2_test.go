@@ -159,7 +159,7 @@ func TestLoadKTX2CompressedNativeOrDecoded(t *testing.T) {
 		features := f.Device().Features()
 		f.Close()
 		features.TextureCompressionBC, features.TextureCompressionETC2, features.TextureCompressionASTC = false, false, false
-		return gpu.NewSoftwareRendererWithFeatures(size, size, gpu.FormatUndefined, features)
+		return gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{Features: new(features)})
 	}
 	for _, tc := range []struct {
 		name   string
@@ -295,7 +295,7 @@ func TestLoadKTX2TranscodesUASTC(t *testing.T) {
 		{"none decoded", features(false, false, false), false, 255, gpu.FormatRGBA8Unorm},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFeatures(size, size, gpu.FormatUndefined, tc.features)
+			sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{Features: new(tc.features)})
 			t.Cleanup(sr.Close)
 			tex, img := drawKTX2(t, sr, encodeKTX2(t, quadrantImage(16, tc.alpha), ktx2.FormatUASTC, true, tc.srgb, "nearest"))
 			if tex.Format() != tc.want || tex.MipLevels() != 5 {
@@ -332,7 +332,7 @@ func TestLoadKTX2BlockFormatsNativeOrDecoded(t *testing.T) {
 	} {
 		data := encodeKTX2(t, quadrantImage(16, 255), tc.format, true, false, "nearest")
 		t.Run(string(tc.format)+" native", func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFeatures(size, size, gpu.FormatUndefined, tc.f)
+			sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{Features: new(tc.f)})
 			t.Cleanup(sr.Close)
 			tex, img := drawKTX2(t, sr, data)
 			if tex.Format() != tc.native {
@@ -341,7 +341,7 @@ func TestLoadKTX2BlockFormatsNativeOrDecoded(t *testing.T) {
 			assertSameQuadrants(t, img, want, 4)
 		})
 		t.Run(string(tc.format)+" decoded", func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFeatures(size, size, gpu.FormatUndefined, features(false, false, false))
+			sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{Features: new(features(false, false, false))})
 			t.Cleanup(sr.Close)
 			tex, img := drawKTX2(t, sr, data)
 			if tex.Format() != gpu.FormatRGBA8Unorm {
@@ -402,7 +402,7 @@ func TestLoadKTX2TranscodesETC1S(t *testing.T) {
 		{"uncompressed", features(false, false, false), gpu.FormatRGBA8Unorm},
 	} {
 		t.Run("quad_"+tc.name, func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFeatures(size, size, gpu.FormatUndefined, tc.features)
+			sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{Features: new(tc.features)})
 			t.Cleanup(sr.Close)
 			tex, img := drawKTX2(t, sr, quadETC1S)
 			if tex.Format() != tc.want || tex.MipLevels() != 5 {
@@ -429,7 +429,7 @@ func TestLoadKTX2TranscodesETC1S(t *testing.T) {
 		{"alpha_srgb_uncompressed", "etc1s_alpha_srgb.ktx2", features(false, false, false), gpu.FormatRGBA8UnormSRGB},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFeatures(size, size, gpu.FormatUndefined, tc.features)
+			sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{Features: new(tc.features)})
 			t.Cleanup(sr.Close)
 			tex, _, err := render3d.LoadKTX2(nil, sr.Device(), readRefFixture(t, tc.fixture), render3d.KTX2Upload{Label: tc.name})
 			if err != nil {
@@ -456,7 +456,7 @@ func TestLoadKTX2AstcencOnNonASTCDevice(t *testing.T) {
 		{"alpha_srgb", "astc4x4_alpha_srgb.ktx2", gpu.FormatRGBA8UnormSRGB, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFeatures(size, size, gpu.FormatUndefined, features(false, false, false))
+			sr := gpu.NewSoftwareRendererFromConfig(size, size, gpu.SoftwareRendererConfig{Features: new(features(false, false, false))})
 			t.Cleanup(sr.Close)
 			tex, img := drawKTX2(t, sr, readRefFixture(t, tc.fixture))
 			if tex.Format() != tc.want || tex.SRGB() != tc.srgb || tex.Width() != 32 || tex.Height() != 32 {
@@ -479,7 +479,7 @@ func TestStartLoadKTX2IncrementalAndAssetsGroup(t *testing.T) {
 	data := encodeKTX2(t, quadrantImage(128, 255), ktx2.FormatUASTC, true, false, "nearest")
 
 	t.Run("stepped loader matches LoadKTX2", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithFeatures(32, 32, gpu.FormatUndefined, features(true, false, false))
+		sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{Features: new(features(true, false, false))})
 		t.Cleanup(sr.Close)
 		dev := sr.Device()
 
@@ -527,7 +527,7 @@ func TestStartLoadKTX2IncrementalAndAssetsGroup(t *testing.T) {
 	})
 
 	t.Run("assets.Group AddStepped loads KTX2 incrementally", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, features(false, false, true))
+		sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: new(features(false, false, true))})
 		t.Cleanup(sr.Close)
 		dev := sr.Device()
 
@@ -574,7 +574,7 @@ func TestStartLoadKTX2IncrementalAndAssetsGroup(t *testing.T) {
 	})
 
 	t.Run("loader Close lifecycle and idempotency", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, features(true, false, false))
+		sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: new(features(true, false, false))})
 		t.Cleanup(sr.Close)
 		dev := sr.Device()
 
@@ -619,7 +619,7 @@ func TestLoadKTX2ColorSpaceOverrideAndGLTFBasisU(t *testing.T) {
 	srgbData := encodeKTX2(t, img, ktx2.FormatUASTC, true, true, "")
 
 	t.Run("ColorSpace override in LoadKTX2 and StartLoadKTX2", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, features(true, false, false))
+		sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: new(features(true, false, false))})
 		t.Cleanup(sr.Close)
 		dev := sr.Device()
 
@@ -707,7 +707,7 @@ func TestLoadKTX2ColorSpaceOverrideAndGLTFBasisU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("gltf.Load: %v", err)
 		}
-		sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, features(true, false, false))
+		sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: new(features(true, false, false))})
 		t.Cleanup(sr.Close)
 		dev := sr.Device()
 		defs, err := render3d.NewMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{})
@@ -765,7 +765,7 @@ func FuzzLoadKTX2(f *testing.F) {
 	}
 	f.Add([]byte{})
 	f.Add(ktx2.Identifier[:])
-	sr := gpu.NewSoftwareRendererWithFeatures(4, 4, gpu.FormatUndefined, features(false, false, false))
+	sr := gpu.NewSoftwareRendererFromConfig(4, 4, gpu.SoftwareRendererConfig{Features: new(features(false, false, false))})
 	f.Cleanup(sr.Close)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		tex, _, err := render3d.LoadKTX2(nil, sr.Device(), data, render3d.KTX2Upload{})

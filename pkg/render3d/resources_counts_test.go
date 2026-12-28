@@ -403,7 +403,7 @@ func TestUploaderResourceTrackingMeshAndTexture(t *testing.T) {
 
 func TestMSAATargetResourceTracking(t *testing.T) {
 	t.Run("CreateResizeClose", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithFeatures(32, 32, gpu.FormatDepth24Plus, gpu.Features{MSAA4x: true})
+		sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, Features: &gpu.Features{MSAA4x: true}})
 		defer sr.Close()
 		dev := sr.Device()
 
@@ -468,7 +468,7 @@ func TestMSAATargetResourceTracking(t *testing.T) {
 	})
 
 	t.Run("ScopeDisposal", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithFeatures(32, 32, gpu.FormatDepth24Plus, gpu.Features{MSAA4x: true})
+		sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, Features: &gpu.Features{MSAA4x: true}})
 		defer sr.Close()
 		dev := sr.Device()
 

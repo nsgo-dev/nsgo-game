@@ -143,7 +143,7 @@ func renderSceneLit(t *testing.T, built *scenemodel.Built, shading scenemodel.Sh
 	t.Helper()
 	var sr *gpu.SoftwareRenderer
 	if storage {
-		sr = gpu.NewSoftwareRendererWithConfig(sceneLitW, sceneLitH, format, gpu.FormatDepth24Plus, 1)
+		sr = gpu.NewSoftwareRendererFromConfig(sceneLitW, sceneLitH, gpu.SoftwareRendererConfig{ColorFormat: format, DepthFormat: gpu.FormatDepth24Plus})
 	} else {
 		if format != gpu.FormatRGBA8Unorm {
 			t.Fatalf("renderSceneLit: a device without storage buffers draws into RGBA8 only, not %v", format)
@@ -152,7 +152,7 @@ func renderSceneLit(t *testing.T, built *scenemodel.Built, shading scenemodel.Sh
 		features := probe.Device().Features()
 		probe.Close()
 		features.StorageBuffers, features.StorageTextures, features.Compute = false, false, false
-		sr = gpu.NewSoftwareRendererWithFeatures(sceneLitW, sceneLitH, gpu.FormatDepth24Plus, features)
+		sr = gpu.NewSoftwareRendererFromConfig(sceneLitW, sceneLitH, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, Features: new(features)})
 	}
 	t.Cleanup(sr.Close)
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "scene-lit", ColorFormat: format, DepthFormat: gpu.FormatDepth24Plus})

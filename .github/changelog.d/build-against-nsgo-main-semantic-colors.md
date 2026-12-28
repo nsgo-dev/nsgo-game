@@ -1,7 +1,3 @@
-### Changed
-
-- The game layer, the tools module, every project template and the sample games build against NSGo main at b271391 (v0.7.1-nightly.20261220.0.20261222004926-b271391cc141) and nsgo-tsx main at 5e834a8, so a project that tracks both main branches can use the game layer again (#4553, #4653). The templates require the game commit that does so; the release step repins them to the released game version.
-
 ### Fixed
 
 - `game/input`: `DeviceTracker.Attach` builds with NSGo main's `View.OnWheel`, returns the chained wheel handler's answer, and with no handler lets the scroll views around the view take the scroll (#4553).

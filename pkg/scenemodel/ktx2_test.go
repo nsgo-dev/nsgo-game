@@ -725,7 +725,7 @@ func TestRendererKTX2CompressedTextureBytesAndDisposal(t *testing.T) {
 	bcFeatures := sr0.Device().Features()
 	sr0.Close()
 	bcFeatures.TextureCompressionBC = true
-	sr := gpu.NewSoftwareRendererWithFeatures(32, 32, gpu.FormatDepth24Plus, bcFeatures)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, Features: new(bcFeatures)})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 

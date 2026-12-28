@@ -239,7 +239,7 @@ func BenchmarkMultiPartSkinned40Chars5241(b *testing.B) {
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 5, Y: 6, Z: 16}, math3d.DegToRad(50), 1, 0.1, 100)
 	cam.LookAt(math3d.Vec3{X: 5, Y: 0.8, Z: 3}, math3d.Vec3Up())
 
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -326,7 +326,7 @@ func BenchmarkStreamSkinnedScene5241(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		u := render3d.NewUploader(nil, sr.Device(), render3d.UploaderOptions{
 			BytesPerFrame:   64 * 1024,
 			ChunkBytes:      32 * 1024,
@@ -420,7 +420,7 @@ func BenchmarkDropUploadedDataGPUSkinned5241(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 			ColorFormat: gpu.FormatRGBA8Unorm,
 			DepthFormat: gpu.FormatDepth24Plus,
@@ -496,7 +496,7 @@ func BenchmarkTextureMemory2048_5241(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+				sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 				r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 					ColorFormat: gpu.FormatRGBA8Unorm,
 					DepthFormat: gpu.FormatDepth24Plus,

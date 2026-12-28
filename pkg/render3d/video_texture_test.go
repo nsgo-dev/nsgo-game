@@ -817,7 +817,7 @@ func TestVideoTextureGPUMipmapsNativeAndFallback(t *testing.T) {
 			if mode.features == nil {
 				sr = gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
 			} else {
-				sr = gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, *mode.features)
+				sr = gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: new(*mode.features)})
 			}
 			t.Cleanup(sr.Close)
 			dev := sr.Device()

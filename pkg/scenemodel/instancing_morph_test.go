@@ -100,7 +100,7 @@ func buildMorphBoxes(t *testing.T, instanced, ssao bool, mat func(*scenemodel.Ma
 func newMorphBoxFrames(t *testing.T, built *scenemodel.Built) func() *image.RGBA {
 	t.Helper()
 	const w, h = 80, 60
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "morph-boxes", ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	if err != nil {

@@ -226,7 +226,7 @@ func TestRayQueryBakeLightmapMatchesCPU(t *testing.T) {
 	}
 
 	// Verify transparent fallback to CPU when device does not support RayQuery.
-	noRT := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{Compute: true, StorageBuffers: true})
+	noRT := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{Compute: true, StorageBuffers: true}})
 	defer noRT.Close()
 	if noRT.Device().SupportsRayQuery() {
 		t.Fatal("expected noRT device to report SupportsRayQuery() == false")
@@ -396,7 +396,7 @@ func TestRayQueryBakeLightProbeGridMatchesCPU(t *testing.T) {
 	}
 
 	// Verify transparent fallback when SupportsRayQuery() is false.
-	noRT := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{Compute: true, StorageBuffers: true})
+	noRT := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{Compute: true, StorageBuffers: true}})
 	defer noRT.Close()
 	fbOpts := cpuOpts
 	fbOpts.GPUDevice = noRT.Device()
@@ -462,7 +462,7 @@ func TestRayQueryRenderCameraMatchesCPU(t *testing.T) {
 	}
 
 	// Verify transparent fallback to CPU when SupportsRayQuery() is false.
-	noRT := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{Compute: true, StorageBuffers: true})
+	noRT := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{Compute: true, StorageBuffers: true}})
 	defer noRT.Close()
 	fbOpts := cpuOpts
 	fbOpts.GPUDevice = noRT.Device()

@@ -332,7 +332,7 @@ func TestGPUEmitter3DRefusesWhatTheDeviceCannotRun(t *testing.T) {
 		t.Fatalf("NewSimulatedEmitter3D fell back instead of refusing: %v", err)
 	}
 
-	noCompute := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{StorageBuffers: true})
+	noCompute := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{StorageBuffers: true}})
 	err = particles.ValidateGPUConfig3D(noCompute.Device(), particles.Emitter3DConfig{Simulation: particles.SimulationGPU})
 	var ge gpu.Error
 	if !errors.As(err, &ge) || ge.Code != gpu.ErrUnsupported {
@@ -342,7 +342,7 @@ func TestGPUEmitter3DRefusesWhatTheDeviceCannotRun(t *testing.T) {
 
 func TestGPUEmitter3DRefusesFieldsOnlyTheCPURuns(t *testing.T) {
 	dev := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined).Device()
-	noCompute := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{StorageBuffers: true}).Device()
+	noCompute := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{StorageBuffers: true}}).Device()
 	cases := []struct {
 		field string
 		set   func(*particles.Emitter3DConfig)
@@ -526,7 +526,7 @@ blend: additive
 		{"no-compute", gpu.Features{}, false, 8000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, tc.features)
+			sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: new(tc.features)})
 			sim, err := particles.NewSimulatedEmitter3D(nil, sr.Device(), cfg, particles.SimulatedEmitter3DOptions{})
 			if err != nil {
 				t.Fatalf("NewSimulatedEmitter3D: %v", err)

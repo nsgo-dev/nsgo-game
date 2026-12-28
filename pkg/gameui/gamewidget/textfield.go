@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -786,7 +787,7 @@ func handleTextWidgetKeyDown(w textInputWidget, ev core.KeyEvent, cx *core.Scope
 	key := strings.ToLower(strings.TrimSpace(ev.Key))
 	mod := ev.Modifiers.Control || ev.Modifiers.Platform
 	if mod {
-		switch key {
+		switch strings.TrimSpace(keyname.Latin(ev)) {
 		case "z":
 			if ev.Modifiers.Shift {
 				return redoTextWidget(w)

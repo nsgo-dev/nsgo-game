@@ -290,7 +290,7 @@ fn fs_ssgi_trace(in: SSGIFsOut) -> SSGITraceOut {
 			}
 
 			let sd = textureSampleLevel(depth_tex, nearest_samp, suv, 0);
-			if (select(sd < 0.9999, sd > 1e-7, is_rev)) {
+			if (select((sd < 0.9999), sd > 1e-7, is_rev)) {
 				let scene_pos = ssgi_view_pos(suv, sd);
 				let diff = scene_pos.z - spos.z;
 				let step_span = max(t - prev_t, 0.04);
@@ -322,7 +322,7 @@ fn fs_ssgi_trace(in: SSGIFsOut) -> SSGITraceOut {
 							continue;
 						}
 						let md = textureSampleLevel(depth_tex, nearest_samp, muv, 0);
-						if (select(md < 0.9999, md > 1e-7, is_rev)) {
+						if (select((md < 0.9999), md > 1e-7, is_rev)) {
 							let mscene = ssgi_view_pos(muv, md);
 							let mdiff = mscene.z - mpos.z;
 							if (mdiff >= 0.0) {

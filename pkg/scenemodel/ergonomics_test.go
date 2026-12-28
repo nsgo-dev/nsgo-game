@@ -95,7 +95,7 @@ func TestCameraLayerMaskZoomAndAsymmetricOrthoPropagation(t *testing.T) {
 	}
 
 	// Renderer respects cam.LayerMask and does not leak it to subsequent cameras or r.LayerMask().
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	r, err := scenemodel.NewRenderer(nil, sw.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -179,7 +179,7 @@ func TestRendererSkipFrustumCullAndOnBeforeRender(t *testing.T) {
 		behindSkipCalls++
 	}
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	r, err := scenemodel.NewRenderer(nil, sw.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -295,7 +295,7 @@ func TestRendererBeforeRenderBatchesShadowsPanicAndAncestorHooks(t *testing.T) {
 		shadowMover.SetPosition(math3d.Vec3{X: 3, Y: 1, Z: -5})
 	}
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	r, err := scenemodel.NewRenderer(nil, sw.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -505,7 +505,7 @@ func TestRendererLayerMaskAndSkipFrustumCullForFurParticlesBillboardsAndDecals(t
 	}
 	built.Emitter3D("sparks").Emitter.Burst(3)
 
-	sw := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sw := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sw.Close()
 	r, err := scenemodel.NewRenderer(nil, sw.Device(), built, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,

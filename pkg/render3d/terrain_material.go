@@ -1431,7 +1431,7 @@ fn terrain_hash_u32(v: u32) -> u32 {
 fn terrain_stochastic_hash(p: vec2<f32>) -> vec3<f32> {
 	let ix = u32(i32(p.x));
 	let iy = u32(i32(p.y));
-	let h0 = terrain_hash_u32(ix * 0x9e3779b1u ^ iy * 0x85ebca77u ^ 0x27d4eb2du);
+	let h0 = terrain_hash_u32((ix * 0x9e3779b1u) ^ (iy * 0x85ebca77u) ^ 0x27d4eb2du);
 	let h1 = terrain_hash_u32(h0 ^ 0x165667b1u);
 	let h2 = terrain_hash_u32(h1 ^ 0x94d049bbu);
 	let inv = 1.0 / 16777216.0;

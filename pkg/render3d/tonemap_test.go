@@ -409,7 +409,7 @@ func TestHDRTargetLifecycleAndValidation(t *testing.T) {
 
 func TestHDRTargetMSAAFallbackWhenUnsupported(t *testing.T) {
 	// Disable MSAA4x via software feature flags; SampleCount: 4 must fall back to 1 cleanly.
-	sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{})
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{}})
 	t.Cleanup(sr.Close)
 	hdr, err := render3d.NewHDRTarget(nil, sr.Device(), render3d.HDRTargetDesc{
 		Width:       16,

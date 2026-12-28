@@ -67,7 +67,7 @@ func TestDecalSkipsLODLevelRecords(t *testing.T) {
 	if p := &built.Drawables[0].Parts[0]; len(p.LODs) != 2 || !p.LODs[1].ownMaterial() {
 		t.Fatalf("tree levels = %d, want a coarser level with its own material", len(p.LODs))
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm})
 	if err != nil {

@@ -41,7 +41,7 @@ func benchSyncDrawnMaterials(b *testing.B, n, drawn, mat int, unique bool) {
 		ids[i] = fmt.Sprintf("o%d", i)
 	}
 	built := buildMatSyncScene(b, matSyncGLTF(b, mat, nil), ids...)
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	b.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
 	if err != nil {

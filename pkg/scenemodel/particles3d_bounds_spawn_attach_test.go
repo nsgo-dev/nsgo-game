@@ -19,7 +19,7 @@ import (
 
 func newTestSoftwareRenderer(t *testing.T, built *Built) (*Renderer, *gpu.SoftwareRenderer) {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 		Label:       "test_particles3d",

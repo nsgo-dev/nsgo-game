@@ -438,7 +438,7 @@ opacity: 0.5
 		t.Fatal("ActiveCamera returned none")
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
@@ -743,7 +743,7 @@ func TestTransmissionHDRMSAAAndDynamicAddRemove(t *testing.T) {
 	}
 	cam, _ := baseBuilt.ActiveCamera(float32(w) / h)
 
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), baseBuilt, scenemodel.RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -806,7 +806,7 @@ func TestTransmissionFallbackShaderAndMirrored(t *testing.T) {
 	}
 
 	// Device without Compute/storage buffers exercises fallbackTransmissiveShaderWGSL.
-	sr := gpu.NewSoftwareRendererWithFeatures(w, h, gpu.FormatDepth24Plus, gpu.Features{})
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, Features: &gpu.Features{}})
 	defer sr.Close()
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
@@ -900,7 +900,7 @@ const clearGlassYAML = "type: material\nversion: 1\nbaseColor: '#ffffff'\nroughn
 func TestTransmissionSwapchainBackground(t *testing.T) {
 	const w, h = 48, 48
 	built, cam := buildGlassOverBackdrop(t, clearGlassYAML)
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
@@ -962,7 +962,7 @@ func TestTransmissionSwapchainBackground(t *testing.T) {
 // TestUnlitMaterialIgnoresTransmission keeps an unlit surface out of the transmissive path: it draws as an ordinary opaque part.
 func TestUnlitMaterialIgnoresTransmission(t *testing.T) {
 	built, cam := buildGlassOverBackdrop(t, clearGlassYAML+"unlit: true\n")
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	if err != nil {
@@ -1019,7 +1019,7 @@ func TestTransmissionDisplayOutputAddsBackgroundOnce(t *testing.T) {
 		if !ok {
 			t.Fatal("ActiveCamera returned none")
 		}
-		sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		defer sr.Close()
 		dev := sr.Device()
 		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})

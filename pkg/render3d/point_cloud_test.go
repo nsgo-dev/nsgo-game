@@ -903,7 +903,7 @@ func TestPointsLifecycleGuardsAndZeroLeaks(t *testing.T) {
 
 func TestPointsPipelineSingleGammaSRGBTarget(t *testing.T) {
 	const sz = 64
-	sr := gpu.NewSoftwareRendererWithConfig(sz, sz, gpu.FormatRGBA8UnormSRGB, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(sz, sz, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8UnormSRGB, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 

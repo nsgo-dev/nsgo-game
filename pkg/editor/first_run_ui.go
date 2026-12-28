@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
@@ -33,7 +34,7 @@ func FirstRunScreenView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 	prevHeldB := false
 	cx.Effect(func() {
 		blocked := ed.IsTyping() || ed.SettingsOpen() || ed.paletteOpen || ed.ShortcutsSheetOpen()
-		held := !blocked && core.KeyHeld(cx, "b")
+		held := !blocked && keyname.Held(cx, "b")
 		if held != prevHeldB {
 			prevHeldB = held
 			if ed.FirstRunStage() == FirstRunStageReview || !held {

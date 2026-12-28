@@ -61,7 +61,7 @@ func TestSharedGPUSkinMesh40InstancesAndRefCounting(t *testing.T) {
 		}
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -137,7 +137,7 @@ func TestSharedGPUSkinMesh40InstancesAndRefCounting(t *testing.T) {
 	}
 
 	// Verify BufferBytes vs CPU-skinning baseline (40 unshared CPU meshes would be much larger).
-	srCPU := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	srCPU := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer srCPU.Close()
 	rCPU, err := NewRenderer(nil, srCPU.Device(), built, RendererOptions{
 		ColorFormat:        gpu.FormatRGBA8Unorm,
@@ -161,7 +161,7 @@ func TestSharedGPUSkinMesh40InstancesAndRefCounting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sr2 := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr2 := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr2.Close()
 	r2, err := NewRenderer(nil, sr2.Device(), emptyBuilt, RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -236,7 +236,7 @@ func TestGPUSkinToCPUSkinLazyFallbackAndReturn(t *testing.T) {
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(45), 1, 0.1, 20)
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
 
-	sr := gpu.NewSoftwareRendererWithConfig(48, 48, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(48, 48, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,
@@ -384,7 +384,7 @@ func TestDropUploadedDataRigidLODsInstancedAndPrimCache(t *testing.T) {
 		t.Fatal("expected assets.gltfPrimMeshes to be populated before DropUploadedData")
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(64, 64, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,

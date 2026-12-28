@@ -814,7 +814,7 @@ layers:
         material: materials/glass.material.yaml
 `
 		built := buildUVScene(t, yml, fs)
-		sr := gpu.NewSoftwareRendererWithConfig(64, 48, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(64, 48, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 		defer sr.Close()
 		dev := sr.Device()
 		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{

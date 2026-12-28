@@ -91,7 +91,7 @@ func unitCubeGLTF(t *testing.T) []byte {
 
 func renderFrameWithLights(t *testing.T, built *Built, cam *scene3d.Camera, lights render3d.LightRig, w, h int) (*image.RGBA, render3d.RenderStats) {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	r, err := NewRenderer(nil, dev, built, RendererOptions{
@@ -517,7 +517,7 @@ trail:
 		em.Step(50 * time.Millisecond)
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), &Built{}, RendererOptions{
 		ColorFormat: gpu.FormatRGBA8Unorm,

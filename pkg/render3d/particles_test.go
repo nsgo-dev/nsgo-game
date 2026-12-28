@@ -107,7 +107,7 @@ func TestParticleStatsCountsBothSimulators(t *testing.T) {
 		Seed:                 1639,
 	}
 	gpuDev := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined).Device()
-	cpuDev := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{StorageBuffers: true}).Device()
+	cpuDev := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{StorageBuffers: true}}).Device()
 	onGPU, err := particles.NewSimulatedEmitter3D(nil, gpuDev, cfg, particles.SimulatedEmitter3DOptions{})
 	if err != nil {
 		t.Fatalf("GPU emitter: %v", err)
@@ -172,7 +172,7 @@ func TestParticleStatsCountsSubEmitterChildren(t *testing.T) {
 			Config: particles.Emitter3DConfig{MaxParticles: 64, LifetimeMin: time.Second, LifetimeMax: time.Second},
 		}},
 	}
-	dev := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{}).Device()
+	dev := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{}}).Device()
 	em, err := particles.NewSimulatedEmitter3D(nil, dev, cfg, particles.SimulatedEmitter3DOptions{})
 	if err != nil {
 		t.Fatalf("NewSimulatedEmitter3D: %v", err)

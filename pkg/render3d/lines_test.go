@@ -832,7 +832,7 @@ func TestDashedLinesAndOffset(t *testing.T) {
 func TestLineSingleGammaAndResourceLifecycle(t *testing.T) {
 	const sz = 32
 	renderMidGray := func(colorFmt gpu.TextureFormat, linearOut bool) uint8 {
-		sr := gpu.NewSoftwareRendererWithConfig(sz, sz, colorFmt, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(sz, sz, gpu.SoftwareRendererConfig{ColorFormat: colorFmt, DepthFormat: gpu.FormatDepth24Plus})
 		defer sr.Close()
 		dev := sr.Device()
 		camBuf, err := render3d.NewCameraBuffer(nil, dev)

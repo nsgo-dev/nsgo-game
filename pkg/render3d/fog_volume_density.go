@@ -671,7 +671,7 @@ fn fvd_eval_volume(clip_xy: vec2<f32>) -> vec4<f32> {
 	var t_scene: f32 = 1e30;
 	if (fv_depth_mode.flags.x > 0.5) {
 		let d_sample = textureSampleLevel(fv_depth_tex, fv_depth_samp, uv, 0);
-		if (select(d_sample < 0.99999, d_sample > 1e-7, is_rev)) {
+		if (select((d_sample < 0.99999), d_sample > 1e-7, is_rev)) {
 			let p_scene_h = fv_scene.inv_view_proj * vec4<f32>(ndc_xy, d_sample, 1.0);
 			if (abs(p_scene_h.w) >= 1e-8) {
 				let p_scene = p_scene_h.xyz / p_scene_h.w;

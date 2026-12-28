@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/keyname"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -663,15 +664,19 @@ func (cp *ColorPicker) handleKeyDown(ev core.KeyEvent) bool {
 			}
 			return true
 		}
-		if !ev.Modifiers.Control && !ev.Modifiers.Platform && !ev.Modifiers.Alt && len(ev.Key) == 1 {
-			ch := ev.Key[0]
+		typed := ev.Key
+		if latin := keyname.Latin(ev); len(typed) > 1 && len(latin) == 1 {
+			typed = latin
+		}
+		if !ev.Modifiers.Control && !ev.Modifiers.Platform && !ev.Modifiers.Alt && len(typed) == 1 {
+			ch := typed[0]
 			if (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') || (ch == '#' && len(cp.hexBuf) == 0) {
 				maxLen := 7
 				if cp.ShowAlpha {
 					maxLen = 9
 				}
 				if len(cp.hexBuf) < maxLen {
-					cp.hexBuf += ev.Key
+					cp.hexBuf += typed
 				}
 				return true
 			}

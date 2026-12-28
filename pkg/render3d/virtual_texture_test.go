@@ -1312,7 +1312,7 @@ func TestVirtualTextureHighMip32KAndAnisotropicFeedback(t *testing.T) {
 // (no double-gamma corruption).
 func TestVirtualTextureAndRVTSRGBTargetNoDoubleGamma(t *testing.T) {
 	renderBoth := func(colorFmt gpu.TextureFormat) (svtPx, rvtPx color.RGBA) {
-		sr := gpu.NewSoftwareRendererWithConfig(32, 32, colorFmt, gpu.FormatUndefined, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: colorFmt})
 		defer sr.Close()
 		dev := sr.Device()
 		root := core.NewRoot(core.RootOptions{})
@@ -1839,7 +1839,7 @@ func TestVirtualTextureReversedZSampleCountAndRVTValidation(t *testing.T) {
 		t.Fatalf("unexpected DefaultRVTDecal defaults: %+v", defDecal)
 	}
 
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	dev := sr.Device()
 	root := core.NewRoot(core.RootOptions{})

@@ -1340,7 +1340,7 @@ func TestLitPBRIBLFlatShadingAndDitheringMatchCPUReference(t *testing.T) {
 // TestScalableSkinnedAndHookedPBRHonorNoFog draws a red emissive quad under full green fog through NewLitPBRScalableSkinnedPipeline and a hooked PBR material with inline fog, and checks that NoFog gives the same pixels as drawing without fog.
 func TestScalableSkinnedAndHookedPBRHonorNoFog(t *testing.T) {
 	const w, h = 32, 32
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 	sc := core.NewRoot(core.RootOptions{})
@@ -1499,7 +1499,7 @@ func TestScalableSkinnedAndHookedPBRHonorNoFog(t *testing.T) {
 // TestHookedPBRNoToneMapFlatShadingAndDithering draws through hooked PBR materials and checks Material.NoToneMap (an ACES material then matches a ToneMapNone one), Material.FlatShading (uniform shading across a quad with diverging vertex normals) and Material.Dithering (some pixels move by one 8-bit level, none by more).
 func TestHookedPBRNoToneMapFlatShadingAndDithering(t *testing.T) {
 	const w, h = 64, 64
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatUndefined, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 	sc := core.NewRoot(core.RootOptions{})

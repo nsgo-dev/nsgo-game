@@ -74,7 +74,7 @@ func snapshotSwapchain(sr *gpu.SoftwareRenderer) *image.RGBA {
 
 func TestPostComposerCustomShaderPassBeforeAndAfterToneMap(t *testing.T) {
 	const w, h = 64, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -280,7 +280,7 @@ func TestPostComposerCustomShaderPassBeforeAndAfterToneMap(t *testing.T) {
 
 func TestPostComposerPrevColorLazyAndFeedback(t *testing.T) {
 	const w, h = 32, 24
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -369,7 +369,7 @@ func TestPostComposerPrevColorLazyAndFeedback(t *testing.T) {
 
 func TestPostComposerReorderingTogglingResizeAndLazyPingPong(t *testing.T) {
 	const w, h = 32, 24
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -526,7 +526,7 @@ func TestLensPassMatchesPostfxReference(t *testing.T) {
 	})
 
 	runGPU := func(cfg render3d.LensConfig, nearest bool, dstFmt gpu.TextureFormat) *image.RGBA {
-		sr := gpu.NewSoftwareRendererWithConfig(w, h, dstFmt, gpu.FormatUndefined, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: dstFmt})
 		defer sr.Close()
 		dev := sr.Device()
 		srcTex := uploadRGBA8Texture(t, dev, "lens.src", srcImg)
@@ -687,7 +687,7 @@ func TestLensPassMatchesPostfxReference(t *testing.T) {
 
 func TestShaderPassAndLensPassSameEncoderMultiDrawIsolation(t *testing.T) {
 	const w, h = 16, 16
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -786,7 +786,7 @@ func TestShaderPassAndLensPassSameEncoderMultiDrawIsolation(t *testing.T) {
 
 func TestPostComposerBuiltinAdaptersGPUTimerAndFrameCapture(t *testing.T) {
 	const w, h = 64, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -967,7 +967,7 @@ func TestPostComposerBuiltinAdaptersGPUTimerAndFrameCapture(t *testing.T) {
 
 func TestPostComposerZeroSteadyStateAllocs(t *testing.T) {
 	const w, h = 32, 24
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1073,7 +1073,7 @@ func TestPostComposerZeroSteadyStateAllocs(t *testing.T) {
 
 func TestPostComposerResourcesZeroLeaksAndScopeCapture(t *testing.T) {
 	const w, h = 32, 24
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1207,7 +1207,7 @@ func TestPostComposerSRGBTargetNoDoubleGamma(t *testing.T) {
 
 	runChain := func(t *testing.T, dstFmt gpu.TextureFormat, withHistory bool) *image.RGBA {
 		t.Helper()
-		sr := gpu.NewSoftwareRendererWithConfig(w, h, dstFmt, gpu.FormatUndefined, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: dstFmt})
 		defer sr.Close()
 		dev := sr.Device()
 
@@ -1357,7 +1357,7 @@ func TestPostComposerSRGBTargetNoDoubleGamma(t *testing.T) {
 
 func TestShaderPassFallbackDepthClearedToOne(t *testing.T) {
 	const w, h = 8, 8
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1405,7 +1405,7 @@ func TestShaderPassFallbackDepthClearedToOne(t *testing.T) {
 
 func TestSetShaderPassParamsMismatchNonCorruption(t *testing.T) {
 	const w, h = 8, 8
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1499,7 +1499,7 @@ func (m *mockResizePass) Close() error {
 
 func TestPostComposerResizeTransactionalRollback(t *testing.T) {
 	const w, h = 16, 12
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1586,7 +1586,7 @@ func TestLensPassAdditiveBloomAlphaZeroSRGB(t *testing.T) {
 
 	run := func(t *testing.T, dstFmt gpu.TextureFormat) color.RGBA {
 		t.Helper()
-		sr := gpu.NewSoftwareRendererWithConfig(w, h, dstFmt, gpu.FormatUndefined, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: dstFmt})
 		defer sr.Close()
 		dev := sr.Device()
 
@@ -1650,7 +1650,7 @@ func TestLensPassAdditiveBloomAlphaZeroSRGB(t *testing.T) {
 
 func TestPostComposerDepthGuardTrailingReadOnlyAndToneMapDepth(t *testing.T) {
 	const w, h = 16, 16
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 

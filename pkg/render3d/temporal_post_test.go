@@ -298,7 +298,7 @@ func TestAAModeTAAAndHaltonJitter(t *testing.T) {
 
 func TestVelocityPassPerObjectFloat16AndRGBA8(t *testing.T) {
 	const w, h = 64, 64
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -389,7 +389,7 @@ func TestVelocityPassPerObjectFloat16AndRGBA8(t *testing.T) {
 
 func TestVelocityPassCameraDepthReprojectionAllProjections(t *testing.T) {
 	const w, h = 64, 64
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -549,7 +549,7 @@ func TestVelocityPassCameraDepthReprojectionAllProjections(t *testing.T) {
 
 func TestTAAPassDiagonalEdgeReducesAliasing(t *testing.T) {
 	const w, h = 64, 64
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -670,7 +670,7 @@ func TestTAAPassDiagonalEdgeReducesAliasing(t *testing.T) {
 
 func TestTAAPassMovingObjectDisocclusionZeroGhosting(t *testing.T) {
 	const w, h = 64, 64
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -800,7 +800,7 @@ func TestTAAPassMovingObjectDisocclusionZeroGhosting(t *testing.T) {
 
 func TestTAAPassHDRAndSRGBNoDoubleGamma(t *testing.T) {
 	const w, h = 32, 32
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -899,7 +899,7 @@ func TestTAAPassHDRAndSRGBNoDoubleGamma(t *testing.T) {
 
 func TestMotionBlurPassDynamicObjectStationaryForegroundAndCameraToggle(t *testing.T) {
 	const w, h = 64, 64
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1084,7 +1084,7 @@ func TestMotionBlurPassDynamicObjectStationaryForegroundAndCameraToggle(t *testi
 
 func TestAfterimagePassDecayResetResizeAndZeroAllocs(t *testing.T) {
 	const w, h = 32, 32
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1206,7 +1206,7 @@ func TestAfterimagePassDecayResetResizeAndZeroAllocs(t *testing.T) {
 
 func TestTemporalPassesScopeOwnerCaptureRingGrowthAndZeroLeaks(t *testing.T) {
 	const w, h = 32, 32
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1459,7 +1459,7 @@ func TestTemporalPassesRetainedDeviceLossRestore(t *testing.T) {
 
 func TestTemporalPassesPostComposerIntegration(t *testing.T) {
 	const w, h = 48, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1546,7 +1546,7 @@ func TestTemporalPassesPostComposerIntegration(t *testing.T) {
 
 func TestTAAPassHDRSaturatedNeighborsNoBlowup(t *testing.T) {
 	const w, h = 32, 32
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1636,7 +1636,7 @@ func TestTAAPassHDRSaturatedNeighborsNoBlowup(t *testing.T) {
 
 func TestNegativeNearOrthoMotionBlurAndTAADisocclusion(t *testing.T) {
 	const w, h = 48, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1790,7 +1790,7 @@ func TestNegativeNearOrthoMotionBlurAndTAADisocclusion(t *testing.T) {
 
 func TestPostComposerSetCameraBeforeBeginFrameAndJitteredStationary(t *testing.T) {
 	const w, h = 48, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1943,7 +1943,7 @@ func TestPostComposerSetCameraBeforeBeginFrameAndJitteredStationary(t *testing.T
 
 func TestVelocityPassJitterAlignmentRegionSRGBRejectionAndReactiveNaN(t *testing.T) {
 	const w, h = 48, 48
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	dev := sr.Device()
 

@@ -153,7 +153,7 @@ func TestRendererRejectsMismatchedPartSkin(t *testing.T) {
 				t.Fatal("no skinned drawable")
 			}
 			tc.edit(d)
-			sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+			sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 			t.Cleanup(sr.Close)
 			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
 			if err == nil {
@@ -183,7 +183,7 @@ func TestSkinnedPoseReachesTheShadowFit(t *testing.T) {
 	if !ok {
 		t.Fatal("no camera")
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
 	if err != nil {
@@ -219,7 +219,7 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 			t.Fatalf("Build: %v", err)
 		}
 		cam, _ := built.ActiveCamera(1)
-		sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 		t.Cleanup(sr.Close)
 		r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: true})
 		if err != nil {
@@ -292,7 +292,7 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 				}
 			}
 			cam, _ := built.ActiveCamera(1)
-			sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+			sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 			t.Cleanup(sr.Close)
 			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DisableGPUSkinning: true})
 			if err != nil {
@@ -459,7 +459,7 @@ func TestGPUSkinCrossFadeDrawGroupCacheClothAndLODGuards(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	cam, _ := built.ActiveCamera(1)
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
 	if err != nil {

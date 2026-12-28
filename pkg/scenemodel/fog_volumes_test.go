@@ -530,7 +530,7 @@ func TestRendererRefusesMultisampledFogVolumes(t *testing.T) {
 	if len(built.FogVolumes) == 0 {
 		t.Fatal("Build made no fog volume")
 	}
-	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatUndefined, gpu.FormatDepth24Plus, 4)
+	sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24Plus, SampleCount: 4})
 	t.Cleanup(sr.Close)
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{SampleCount: 4})
 	if err == nil {

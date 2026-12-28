@@ -1590,7 +1590,7 @@ func TestWorldUIPanelSRGBTargetToneMappingMonotoneEmissiveAndOffscreenScale(t *t
 	}
 
 	// 2. sRGB render target (FormatRGBA8UnormSRGB) compiles and runs PBR tone mapping cleanly.
-	srSRGB := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8UnormSRGB, gpu.FormatUndefined, 1)
+	srSRGB := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8UnormSRGB})
 	t.Cleanup(srSRGB.Close)
 	devS := srSRGB.Device()
 	camBufS, err := render3d.NewCameraBuffer(nil, devS)

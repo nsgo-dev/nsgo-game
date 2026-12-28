@@ -207,7 +207,7 @@ func renderUVSetScene(t *testing.T, built *scenemodel.Built, kind uvSetKind) *im
 func renderUVSetFrames(t *testing.T, built *scenemodel.Built, kind uvSetKind, changes ...func()) []*image.RGBA {
 	t.Helper()
 	const width, height = 96, 72
-	sr := gpu.NewSoftwareRendererWithConfig(width, height, gpu.FormatRGBA8Unorm, gpu.FormatDepth32Float, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(width, height, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float})
 	defer sr.Close()
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
 		ColorFormat:        gpu.FormatRGBA8Unorm,

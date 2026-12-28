@@ -97,7 +97,7 @@ func parseGlowOrbDoc(t *testing.T, withGlow bool) *sceneformat.SceneDoc {
 
 func renderWithRendererRecordScene(t *testing.T, built *scenemodel.Built, w, h, samples int) *image.RGBA {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 
@@ -384,7 +384,7 @@ func TestRendererGlowWithMSAA(t *testing.T) {
 
 	// Render through an explicit 4x MSAA render target (with ResolveTarget) via Renderer.RecordScene.
 	renderMSAA := func(built *scenemodel.Built) *image.RGBA {
-		sr := gpu.NewSoftwareRendererWithConfig(bloomW, bloomH, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		sr := gpu.NewSoftwareRendererFromConfig(bloomW, bloomH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 		t.Cleanup(sr.Close)
 		dev := sr.Device()
 		msaa, err := render3d.NewMSAATarget(nil, dev, render3d.MSAATargetDesc{
@@ -501,7 +501,7 @@ func TestRendererGlowResizeAndCloseNoLeak(t *testing.T) {
 	plainDoc := parseGlowOrbDoc(t, false)
 
 	// Resize across multiple sizes and verify the halo renders cleanly at each size.
-	sr := gpu.NewSoftwareRendererWithConfig(64, 48, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(64, 48, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	built := buildDoc(t, glowDoc, assets)
@@ -585,7 +585,7 @@ func TestRendererGlowResizeAndCloseNoLeak(t *testing.T) {
 	}
 
 	// Repeated NewRenderer/Resize/RecordScene/Close cycles must leak zero tracked GPU resources.
-	leakSR := gpu.NewSoftwareRendererWithConfig(64, 48, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	leakSR := gpu.NewSoftwareRendererFromConfig(64, 48, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	t.Cleanup(leakSR.Close)
 	leakDev := leakSR.Device()
 	if _, err := render3d.AttachPipelineCache(nil, leakDev); err != nil {
@@ -675,7 +675,7 @@ func TestRendererGlowSkipsAuxiliaryAOVAndUnlit(t *testing.T) {
 			}
 
 			// Renderer.RecordScene after SetShading must also draw directly into the caller's RGBA8 target without bloom.
-			sr := gpu.NewSoftwareRendererWithConfig(bloomW, bloomH, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+			sr := gpu.NewSoftwareRendererFromConfig(bloomW, bloomH, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 			t.Cleanup(sr.Close)
 			built := buildDoc(t, glowDoc, assets)
 			r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{

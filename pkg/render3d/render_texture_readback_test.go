@@ -231,7 +231,7 @@ func TestRenderTextureMipmapsNativeAndShaderFallback(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
 			feats.MipmapGeneration = mode.nativeMip
-			sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+			sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(feats)})
 			defer sr.Close()
 			dev := sr.Device()
 
@@ -413,7 +413,7 @@ func TestRenderTextureArrayLayersAndMipmaps(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
 			feats.MipmapGeneration = mode.nativeMip
-			sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+			sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(feats)})
 			defer sr.Close()
 			dev := sr.Device()
 
@@ -1131,7 +1131,7 @@ func TestRenderTextureNewValidationAndErrorPaths(t *testing.T) {
 func TestRenderTextureSRGBMipmapsAndLinearFloat32Readback(t *testing.T) {
 	feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
 	feats.MipmapGeneration = false // exercise shader-fallback mipmap generation on sRGB
-	sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+	sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(feats)})
 	defer sr.Close()
 	dev := sr.Device()
 
@@ -1202,7 +1202,7 @@ func TestRenderTextureOddDimensionMipmapsNativeAndShaderFallback(t *testing.T) {
 			run := func(nativeMip bool) []*image.NRGBA {
 				feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
 				feats.MipmapGeneration = nativeMip
-				sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+				sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(feats)})
 				defer sr.Close()
 				dev := sr.Device()
 
@@ -1280,7 +1280,7 @@ func TestRenderTextureMSAA4xMipmaps(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
 			feats.MipmapGeneration = nativeMip
-			sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+			sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(feats)})
 			defer sr.Close()
 			dev := sr.Device()
 
@@ -1437,7 +1437,7 @@ func TestRenderTextureMipDownsamplerAndSnapshotMipResourceLeaks(t *testing.T) {
 
 	feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
 	feats.MipmapGeneration = false
-	sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+	sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: new(feats)})
 	defer sr.Close()
 	dev := sr.Device()
 

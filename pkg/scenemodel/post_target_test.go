@@ -51,7 +51,7 @@ type postFrame struct {
 
 func newPostFrame(t *testing.T, built *scenemodel.Built, w, h int, depth gpu.TextureFormat) *postFrame {
 	t.Helper()
-	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(w, h, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm})
 	t.Cleanup(sr.Close)
 	dev := sr.Device()
 	post, err := scenemodel.NewPostTarget(nil, dev, built, scenemodel.PostTargetOptions{Width: w, Height: h, TargetFormat: gpu.FormatRGBA8Unorm, DepthFormat: depth})
