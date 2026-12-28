@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	pathpkg "path"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -130,30 +131,32 @@ type Assets struct {
 	fsys      fs.FS
 	materials *resource.Library
 
-	mu               sync.Mutex
-	cacheGen         uint64
-	models           map[string]*gltf.Document
-	scenes           map[string]*sceneformat.SceneDoc
-	gridMaps         map[string]*world3d.GridMapDoc
-	terrains         map[string]*TerrainAsset
-	shaders          map[string][]byte
-	shaderGraphs     map[string]*render3d.ShaderGraph
-	images           map[string]image.Image
-	encodedImages    map[string]cachedEncodedImage
-	ktx2s            map[string][]byte
-	sidecars         map[string]*importsettings.File
-	sidecarLoaded    map[string]bool
-	hdrs             map[string]*render3d.HDRImage
-	luts             map[string]*image.NRGBA
-	lightProbes      map[string]*render3d.LightProbeGrid
-	lightmapSidecars map[string]*render3d.LightmapSidecarDoc
-	rawBytes         map[string][]byte
-	gltfTextures     map[textureKey]*Texture
-	fileTextures     map[fileTexKey]*Texture
-	simplifiedMeshes map[meshKey]render3d.Mesh
-	simplifyHits     uint64
-	simplifyMisses   uint64
-	packedImages     bool
+	mu                   sync.Mutex
+	cacheGen             uint64
+	models               map[string]*gltf.Document
+	modelInflight        map[string]*modelLoadCall
+	scenes               map[string]*sceneformat.SceneDoc
+	gridMaps             map[string]*world3d.GridMapDoc
+	terrains             map[string]*TerrainAsset
+	shaders              map[string][]byte
+	shaderGraphs         map[string]*render3d.ShaderGraph
+	images               map[string]image.Image
+	encodedImages        map[string]cachedEncodedImage
+	ktx2s                map[string][]byte
+	sidecars             map[string]*importsettings.File
+	sidecarLoaded        map[string]bool
+	hdrs                 map[string]*render3d.HDRImage
+	luts                 map[string]*image.NRGBA
+	lightProbes          map[string]*render3d.LightProbeGrid
+	lightmapSidecars     map[string]*render3d.LightmapSidecarDoc
+	rawBytes             map[string][]byte
+	gltfTextures         map[textureKey]*Texture
+	gltfTexturesByDigest map[gltfTextureDigestKey]*Texture
+	fileTextures         map[fileTexKey]*Texture
+	simplifiedMeshes     map[meshKey]render3d.Mesh
+	simplifyHits         uint64
+	simplifyMisses       uint64
+	packedImages         bool
 
 	primMu             sync.RWMutex
 	primCacheGen       uint64
@@ -183,6 +186,12 @@ func (a *Assets) KeepImagesPacked() *Assets {
 	return a
 }
 
+type modelLoadCall struct {
+	done chan struct{}
+	doc  *gltf.Document
+	err  error
+}
+
 type primMeshCall struct {
 	done  chan struct{}
 	entry cachedGLTFPrimMesh
@@ -201,35 +210,39 @@ type gltfPrimCacheStats struct {
 	SkinBoundsMisses uint64
 }
 
-var errPrimMeshPanicked = errors.New("scenemodel: primitive mesh build panicked")
+var (
+	errPrimMeshPanicked  = errors.New("scenemodel: primitive mesh build panicked")
+	errModelLoadPanicked = errors.New("scenemodel: model load panicked")
+)
 
 // NewAssets returns Assets that read from fsys, rooted at the project root.
 func NewAssets(fsys fs.FS) *Assets {
 	return &Assets{
-		fsys:               fsys,
-		materials:          resource.NewLibrary(fsys),
-		models:             make(map[string]*gltf.Document),
-		scenes:             make(map[string]*sceneformat.SceneDoc),
-		gridMaps:           make(map[string]*world3d.GridMapDoc),
-		terrains:           make(map[string]*TerrainAsset),
-		shaders:            make(map[string][]byte),
-		images:             make(map[string]image.Image),
-		encodedImages:      make(map[string]cachedEncodedImage),
-		ktx2s:              make(map[string][]byte),
-		sidecars:           make(map[string]*importsettings.File),
-		sidecarLoaded:      make(map[string]bool),
-		hdrs:               make(map[string]*render3d.HDRImage),
-		luts:               make(map[string]*image.NRGBA),
-		lightProbes:        make(map[string]*render3d.LightProbeGrid),
-		lightmapSidecars:   make(map[string]*render3d.LightmapSidecarDoc),
-		rawBytes:           make(map[string][]byte),
-		gltfTextures:       make(map[textureKey]*Texture),
-		fileTextures:       make(map[fileTexKey]*Texture),
-		simplifiedMeshes:   make(map[meshKey]render3d.Mesh),
-		gltfPrimMeshes:     make(map[gltfPrimMeshKey]cachedGLTFPrimMesh),
-		gltfPrimSkins:      make(map[gltfPrimSkinKey]*PartSkin),
-		gltfSkinLoss:       make(map[gltfPrimKey]render3d.SkinInfluenceLoss),
-		gltfSkinBindBounds: make(map[skinBindBoundsKey]skinBindBoundsEntry),
+		fsys:                 fsys,
+		materials:            resource.NewLibrary(fsys),
+		models:               make(map[string]*gltf.Document),
+		scenes:               make(map[string]*sceneformat.SceneDoc),
+		gridMaps:             make(map[string]*world3d.GridMapDoc),
+		terrains:             make(map[string]*TerrainAsset),
+		shaders:              make(map[string][]byte),
+		images:               make(map[string]image.Image),
+		encodedImages:        make(map[string]cachedEncodedImage),
+		ktx2s:                make(map[string][]byte),
+		sidecars:             make(map[string]*importsettings.File),
+		sidecarLoaded:        make(map[string]bool),
+		hdrs:                 make(map[string]*render3d.HDRImage),
+		luts:                 make(map[string]*image.NRGBA),
+		lightProbes:          make(map[string]*render3d.LightProbeGrid),
+		lightmapSidecars:     make(map[string]*render3d.LightmapSidecarDoc),
+		rawBytes:             make(map[string][]byte),
+		gltfTextures:         make(map[textureKey]*Texture),
+		gltfTexturesByDigest: make(map[gltfTextureDigestKey]*Texture),
+		fileTextures:         make(map[fileTexKey]*Texture),
+		simplifiedMeshes:     make(map[meshKey]render3d.Mesh),
+		gltfPrimMeshes:       make(map[gltfPrimMeshKey]cachedGLTFPrimMesh),
+		gltfPrimSkins:        make(map[gltfPrimSkinKey]*PartSkin),
+		gltfSkinLoss:         make(map[gltfPrimKey]render3d.SkinInfluenceLoss),
+		gltfSkinBindBounds:   make(map[skinBindBoundsKey]skinBindBoundsEntry),
 	}
 }
 
@@ -244,6 +257,7 @@ func (a *Assets) Clear() {
 	a.mu.Lock()
 	a.cacheGen++
 	clear(a.models)
+	clear(a.modelInflight)
 	clear(a.scenes)
 	clear(a.gridMaps)
 	clear(a.terrains)
@@ -260,6 +274,7 @@ func (a *Assets) Clear() {
 	clear(a.lightmapSidecars)
 	clear(a.rawBytes)
 	clear(a.gltfTextures)
+	clear(a.gltfTexturesByDigest)
 	clear(a.fileTextures)
 	clear(a.simplifiedMeshes)
 	a.mu.Unlock()
@@ -281,24 +296,106 @@ func (a *Assets) Clear() {
 }
 
 // Model loads the glTF model at path, a .gltf or .glb file, on first use and returns the same document after that.
+// Concurrent loads of distinct paths run in parallel outside a.mu; concurrent loads of the same path deduplicate via singleflight.
 func (a *Assets) Model(path string) (*gltf.Document, error) {
 	if err := a.check(path); err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if doc, ok := a.models[path]; ok {
+		a.mu.Unlock()
 		return doc, nil
 	}
-	if err := a.lfsContentError(path); err != nil {
+	if call, ok := a.modelInflight[path]; ok {
+		a.mu.Unlock()
+		<-call.done
+		return call.doc, call.err
+	}
+	gen := a.cacheGen
+	call := &modelLoadCall{done: make(chan struct{})}
+	if a.modelInflight == nil {
+		a.modelInflight = make(map[string]*modelLoadCall)
+	}
+	a.modelInflight[path] = call
+	a.mu.Unlock()
+
+	var (
+		doc       *gltf.Document
+		err       error
+		completed bool
+	)
+	defer func() {
+		a.mu.Lock()
+		if a.modelInflight[path] == call {
+			delete(a.modelInflight, path)
+		}
+		if completed && err == nil && a.cacheGen == gen {
+			if a.models == nil {
+				a.models = make(map[string]*gltf.Document)
+			}
+			a.models[path] = doc
+		}
+		a.mu.Unlock()
+		call.doc = doc
+		if !completed && err == nil {
+			call.err = errModelLoadPanicked
+		} else {
+			call.err = err
+		}
+		close(call.done)
+	}()
+
+	if err = a.lfsContentError(path); err != nil {
+		completed = true
 		return nil, err
 	}
-	doc, err := gltf.LoadModelFS(a.fsys, path)
+	doc, err = gltf.LoadModelFS(a.fsys, path)
+	completed = true
 	if err != nil {
 		return nil, err
 	}
-	a.models[path] = doc
 	return doc, nil
+}
+
+// prewarmModels concurrently loads uncached glTF model paths across up to
+// GOMAXPROCS workers so Build overlaps I/O and parsing while keeping its
+// document-order traversal and error reporting deterministic.
+func (a *Assets) prewarmModels(paths []string) {
+	if a == nil || a.fsys == nil || len(paths) < 2 {
+		return
+	}
+	workers := min(len(paths), runtime.GOMAXPROCS(0))
+	if workers < 2 {
+		return
+	}
+	var pending []string
+	a.mu.Lock()
+	for _, p := range paths {
+		if _, ok := a.models[p]; !ok {
+			pending = append(pending, p)
+		}
+	}
+	a.mu.Unlock()
+	if len(pending) < 2 {
+		return
+	}
+	workers = min(len(pending), workers)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(pending) {
+					return
+				}
+				_, _ = a.Model(pending[i])
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // Particles3D loads the particles3d YAML definition at path, loading the surface of a "mesh" emission shape from the model its meshPath names through Model, and the binary vector-field and SDF files it names.
@@ -843,7 +940,7 @@ func (a *Assets) Bytes(path string) ([]byte, error) {
 	return b, nil
 }
 
-// gltfTexture returns the cached decoded Texture for modelPath's glTF texture ti, decoding once per (modelPath, image, sampler) across Build, BuildObject and BuildPrefab calls sharing a.
+// gltfTexture returns the cached decoded Texture for modelPath's glTF texture ti, decoding once per (modelPath, image, sampler) and deduplicating byte-identical embedded images across distinct models by content digest and sampler configuration.
 func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int) (*Texture, error) {
 	t, imgIdx, err := gltfTextureImage(doc, ti)
 	if err != nil || imgIdx < 0 {
@@ -859,7 +956,7 @@ func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int) (*Tex
 	gen := a.cacheGen
 	a.mu.Unlock()
 
-	tex, err := decodeGLTFTexture(doc, t, imgIdx, key, packed)
+	prep, err := prepareGLTFTexture(doc, t, imgIdx, packed)
 	if err != nil {
 		return nil, err
 	}
@@ -869,11 +966,47 @@ func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int) (*Tex
 		a.mu.Unlock()
 		return existing, nil
 	}
+	if existing, ok := a.gltfTexturesByDigest[prep.digestKey]; ok {
+		if a.cacheGen == gen {
+			if a.gltfTextures == nil {
+				a.gltfTextures = make(map[textureKey]*Texture)
+			}
+			a.gltfTextures[key] = existing
+		}
+		a.mu.Unlock()
+		return existing, nil
+	}
+	a.mu.Unlock()
+
+	tex, err := finishDecodeGLTFTexture(imgIdx, key, prep)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.Lock()
+	if existing, ok := a.gltfTextures[key]; ok {
+		a.mu.Unlock()
+		return existing, nil
+	}
+	if existing, ok := a.gltfTexturesByDigest[prep.digestKey]; ok {
+		if a.cacheGen == gen {
+			if a.gltfTextures == nil {
+				a.gltfTextures = make(map[textureKey]*Texture)
+			}
+			a.gltfTextures[key] = existing
+		}
+		a.mu.Unlock()
+		return existing, nil
+	}
 	if a.cacheGen == gen {
 		if a.gltfTextures == nil {
 			a.gltfTextures = make(map[textureKey]*Texture)
 		}
+		if a.gltfTexturesByDigest == nil {
+			a.gltfTexturesByDigest = make(map[gltfTextureDigestKey]*Texture)
+		}
 		a.gltfTextures[key] = tex
+		a.gltfTexturesByDigest[prep.digestKey] = tex
 	}
 	a.mu.Unlock()
 	return tex, nil

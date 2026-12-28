@@ -91,10 +91,13 @@ func (b *Built) DropUploadedData() {
 // forget drops the models and everything made from them and from picture files, so that the next use loads them again.
 func (a *Assets) forget() {
 	a.mu.Lock()
+	a.cacheGen++
 	clear(a.models)
+	clear(a.modelInflight)
 	clear(a.images)
 	clear(a.encodedImages)
 	clear(a.gltfTextures)
+	clear(a.gltfTexturesByDigest)
 	clear(a.fileTextures)
 	clear(a.simplifiedMeshes)
 	a.mu.Unlock()

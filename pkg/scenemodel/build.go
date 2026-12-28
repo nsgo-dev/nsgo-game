@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -1475,6 +1476,9 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		b.worldGravity3D = *opts.WorldGravity3D
 	}
 	b.initCSGIndex(doc)
+	if b.assets != nil {
+		b.assets.prewarmModels(collectSceneModelPaths(doc, nodes.Objects))
+	}
 	var idxBuf [16]int
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
@@ -1636,6 +1640,9 @@ func buildObjectWithOptions(o *sceneformat.ObjectDoc, parent *scene3d.Node, mode
 	b.physicsLayers = opts.PhysicsLayers
 	b.materialVariants = opts.MaterialVariants
 	b.initCSGIndex(wrapper)
+	if b.assets != nil {
+		b.assets.prewarmModels(collectSceneModelPaths(wrapper, nodes.Objects))
+	}
 	var objErr error
 	var idxBuf [16]int
 	walkObjectIndices(wrapper.Layers[0].Objects, nil, idxBuf[:0], func(obj, po *sceneformat.ObjectDoc, indices []int) bool {
@@ -1765,6 +1772,7 @@ func newBuilder(built *Built, models ModelResolver) *builder {
 		gltfMats:         make(map[materialKey]Material),
 		fileMats:         make(map[string]Material),
 		textures:         make(map[textureKey]*Texture),
+		texturesByDigest: make(map[gltfTextureDigestKey]*Texture),
 		fileTexts:        make(map[fileTexKey]*Texture),
 		gltfLightmaps:    make(map[gltfLightmapKey]*LightmapTexture),
 		simplifiedMeshes: make(map[meshKey]render3d.Mesh),
@@ -1929,6 +1937,18 @@ type textureKey struct {
 	valid     bool
 }
 
+// gltfTextureDigestKey deduplicates byte-identical embedded glTF textures across
+// distinct models when their resolved sampler behavior, mipmap state, packing
+// mode, container kind, and upload precision match.
+type gltfTextureDigestKey struct {
+	digest    [32]byte
+	sampler   render3d.SamplerOptions
+	mipmaps   bool
+	packed    bool
+	ktx2      bool
+	precision render3d.TexturePrecision
+}
+
 func makeGLTFTextureKey(modelPath string, doc *gltf.Document, imgIdx, sampIdx int) textureKey {
 	if modelPath != "" {
 		return textureKey{modelPath: modelPath, image: imgIdx, sampler: sampIdx, valid: true}
@@ -1982,6 +2002,7 @@ type builder struct {
 	gltfMats         map[materialKey]Material
 	fileMats         map[string]Material
 	textures         map[textureKey]*Texture
+	texturesByDigest map[gltfTextureDigestKey]*Texture
 	fileTexts        map[fileTexKey]*Texture
 	gltfLightmaps    map[gltfLightmapKey]*LightmapTexture
 	simplifiedMeshes map[meshKey]render3d.Mesh
@@ -4527,81 +4548,182 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 	return m, g.materialID(key), key, nil
 }
 
-// decodeGLTFTexture decodes the image (or keeps the encoded KTX2 container, and with packed any other image as a render3d.EncodedImage) and sampler of the glTF texture t, whose image index is imgIdx.
-func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key textureKey, packed bool) (*Texture, error) {
+type preparedGLTFTexture struct {
+	raw       []byte
+	sampler   render3d.SamplerOptions
+	mipmaps   bool
+	packed    bool
+	ktx2      bool
+	name      string
+	rawName   string
+	digestKey gltfTextureDigestKey
+}
+
+// collectSceneModelPaths gathers unique glTF model paths referenced by active
+// objects in document order so Assets.prewarmModels can load them concurrently.
+func collectSceneModelPaths(doc *sceneformat.SceneDoc, builtObjects map[string]*scene3d.Node) []string {
+	var paths []string
+	var seen map[string]struct{}
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		if seen == nil {
+			seen = make(map[string]struct{})
+		}
+		if _, ok := seen[p]; ok {
+			return
+		}
+		seen[p] = struct{}{}
+		paths = append(paths, p)
+	}
+	for li := range doc.Layers {
+		sceneformat.WalkObjects(doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+			if builtObjects[o.ID] == nil {
+				return true
+			}
+			add(o.Model)
+			if o.Occluder != nil {
+				add(o.Occluder.Model)
+			}
+			return true
+		})
+	}
+	return paths
+}
+
+// prepareGLTFTexture resolves the glTF sampler, extracts the raw embedded image
+// or KTX2 bytes, and computes its content-deduplication key before any pixel
+// decoding occurs.
+func prepareGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, packed bool) (preparedGLTFTexture, error) {
 	var s gltf.Sampler
 	if t.Sampler >= 0 && t.Sampler < len(doc.Samplers) {
 		s = doc.Samplers[t.Sampler]
 	}
 	opts, mips, err := render3d.SamplerOptionsFromGLTF(s)
 	if err != nil {
-		return nil, err
+		return preparedGLTFTexture{}, err
 	}
 	rawName := doc.Images[imgIdx].Name
 	name := fmt.Sprintf("image %d", imgIdx)
 	if rawName != "" {
 		name = fmt.Sprintf("image %d (%s)", imgIdx, rawName)
 	}
-	if t.BasisSource >= 0 || isGLTFImageKTX2(doc.Images[imgIdx]) {
-		raw, err := doc.ImageKTX2(imgIdx)
+	isKTX2 := t.BasisSource >= 0 || isGLTFImageKTX2(doc.Images[imgIdx])
+	var raw []byte
+	if isKTX2 {
+		raw, err = doc.ImageKTX2(imgIdx)
 		if err != nil {
-			return nil, err
+			return preparedGLTFTexture{}, err
 		}
 		h, _, err := ktx2.DecodeHeader(raw)
 		if err != nil {
-			return nil, fmt.Errorf("ktx2 %s: %w", name, err)
+			return preparedGLTFTexture{}, fmt.Errorf("ktx2 %s: %w", name, err)
 		}
 		if opts, err = render3d.KTX2Sampler(raw, opts); err != nil {
-			return nil, fmt.Errorf("ktx2 %s: %w", name, err)
+			return preparedGLTFTexture{}, fmt.Errorf("ktx2 %s: %w", name, err)
 		}
-		return &Texture{Name: name, KTX2: &KTX2Data{Bytes: raw}, Sampler: opts, Mipmaps: h.LevelCount > 1, key: key, gltfLabel: name, gltfImageName: rawName}, nil
+		mips = h.LevelCount > 1
+	} else {
+		raw, err = doc.ImageBytes(imgIdx)
+		if err != nil {
+			return preparedGLTFTexture{}, err
+		}
+		if bytes.HasPrefix(raw, ktx2.Identifier[:]) {
+			return preparedGLTFTexture{}, fmt.Errorf("gltf: image %d is a KTX2 texture (KHR_texture_basisu); use ImageKTX2 instead of DecodeImage", imgIdx)
+		}
 	}
-	raw, err := doc.ImageBytes(imgIdx)
-	if err != nil {
-		return nil, err
+	samplerKey := opts
+	samplerKey.Label = ""
+	return preparedGLTFTexture{
+		raw:     raw,
+		sampler: opts,
+		mipmaps: mips,
+		packed:  packed && !isKTX2,
+		ktx2:    isKTX2,
+		name:    name,
+		rawName: rawName,
+		digestKey: gltfTextureDigestKey{
+			digest:    sha256.Sum256(raw),
+			sampler:   samplerKey,
+			mipmaps:   mips,
+			packed:    packed && !isKTX2,
+			ktx2:      isKTX2,
+			precision: render3d.TexturePrecision8,
+		},
+	}, nil
+}
+
+// finishDecodeGLTFTexture completes decoding (or packing) of a texture prepared
+// by prepareGLTFTexture into a *Texture.
+func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTexture) (*Texture, error) {
+	if prep.ktx2 {
+		return &Texture{
+			Name:          prep.name,
+			KTX2:          &KTX2Data{Bytes: prep.raw},
+			Sampler:       prep.sampler,
+			Mipmaps:       prep.mipmaps,
+			key:           key,
+			gltfLabel:     prep.name,
+			gltfImageName: prep.rawName,
+		}, nil
 	}
-	if bytes.HasPrefix(raw, ktx2.Identifier[:]) {
-		return nil, fmt.Errorf("gltf: image %d is a KTX2 texture (KHR_texture_basisu); use ImageKTX2 instead of DecodeImage", imgIdx)
-	}
-	if packed {
-		_, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if prep.packed {
+		_, format, err := image.DecodeConfig(bytes.NewReader(prep.raw))
 		if err != nil {
 			return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
 		}
 		// A copy, so that a texture does not hold the whole model file.
-		raw = bytes.Clone(raw)
+		raw := bytes.Clone(prep.raw)
 		img, err := render3d.NewEncodedImage(raw)
 		if err != nil {
 			return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
 		}
-		tex := &Texture{Name: name, Image: img, Sampler: opts, Mipmaps: mips, key: key, gltfLabel: name, gltfImageName: rawName}
+		tex := &Texture{
+			Name:          prep.name,
+			Image:         img,
+			Sampler:       prep.sampler,
+			Mipmaps:       prep.mipmaps,
+			key:           key,
+			gltfLabel:     prep.name,
+			gltfImageName: prep.rawName,
+		}
 		if mime := mimeTypeForImageFormat(format); mime != "" {
 			tex.Encoded = &EncodedImage{Bytes: raw, MimeType: mime}
 		}
 		return tex, nil
 	}
-	img, format, err := image.Decode(bytes.NewReader(raw))
+	img, format, err := image.Decode(bytes.NewReader(prep.raw))
 	if err != nil {
 		return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
 	}
 	var enc *EncodedImage
 	if mime := mimeTypeForImageFormat(format); mime != "" {
-		enc = &EncodedImage{Bytes: bytes.Clone(raw), MimeType: mime}
+		enc = &EncodedImage{Bytes: bytes.Clone(prep.raw), MimeType: mime}
 	}
 	tex := &Texture{
-		Name:          name,
+		Name:          prep.name,
 		Image:         img,
 		Encoded:       enc,
-		Sampler:       opts,
-		Mipmaps:       mips,
+		Sampler:       prep.sampler,
+		Mipmaps:       prep.mipmaps,
 		key:           key,
-		gltfLabel:     name,
-		gltfImageName: rawName,
+		gltfLabel:     prep.name,
+		gltfImageName: prep.rawName,
 	}
 	if enc != nil {
 		tex.sourceImageHash, tex.hasSourceImageHash = textureImageFingerprint(img)
 	}
 	return tex, nil
+}
+
+// decodeGLTFTexture decodes the image (or keeps the encoded KTX2 container, and with packed any other image as a render3d.EncodedImage) and sampler of the glTF texture t, whose image index is imgIdx.
+func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key textureKey, packed bool) (*Texture, error) {
+	prep, err := prepareGLTFTexture(doc, t, imgIdx, packed)
+	if err != nil {
+		return nil, err
+	}
+	return finishDecodeGLTFTexture(imgIdx, key, prep)
 }
 
 var imageFingerprintSeed = maphash.MakeSeed()
@@ -4776,11 +4898,23 @@ func (g *gltfObject) gltfTexture(ti int) (*Texture, error) {
 	if tex, ok := g.textures[key]; ok {
 		return tex, nil
 	}
-	tex, err := decodeGLTFTexture(g.doc, t, imgIdx, key, false)
+	prep, err := prepareGLTFTexture(g.doc, t, imgIdx, false)
+	if err != nil {
+		return nil, err
+	}
+	if existing, ok := g.texturesByDigest[prep.digestKey]; ok {
+		g.textures[key] = existing
+		return existing, nil
+	}
+	tex, err := finishDecodeGLTFTexture(imgIdx, key, prep)
 	if err != nil {
 		return nil, err
 	}
 	g.textures[key] = tex
+	if g.texturesByDigest == nil {
+		g.texturesByDigest = make(map[gltfTextureDigestKey]*Texture)
+	}
+	g.texturesByDigest[prep.digestKey] = tex
 	return tex, nil
 }
 
