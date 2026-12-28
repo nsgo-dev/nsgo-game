@@ -8,7 +8,7 @@ A character's last LOD level is often a card without a skin. `attachPartLODs` to
 
 ## Decision
 
-A coarser level of a skinned part without a `PartLOD.Skin` is rigid: it is drawn at the drawable's node and follows no joint. `Renderer` always registers it as a record of its own (`Part.ownLODItems`), as it does a level with its own material, so it takes the unskinned path everywhere: no skin state, the winding of the node alone, and its own morph targets. A level built by hand without a material draws in the part's.
+A coarser level of a skinned part without a `PartLOD.Skin` is rigid: it is drawn at the drawable's node, or at [its own](2026-12-28-lod-level-nodes-5230.md), and follows no joint. `Renderer` always registers it as a record of its own (`Part.ownLODItems`), as it does a level with its own material, so it takes the unskinned path everywhere: no skin state, the winding of the node alone, and its own morph targets. A level built by hand without a material draws in the part's.
 
 `Build` treats a level as rigid only when its mesh has no joint influences. A mesh with `JOINTS_0` that no usable skin poses is marked `Part.skinUnbound` and left out as before, since drawing it rigidly would show a character frozen in its bind pose. `LODSkinProblem` holds that rule for `game check`, which warns about every glTF level `Build` leaves out.
 

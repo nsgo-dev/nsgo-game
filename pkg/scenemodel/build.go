@@ -1373,11 +1373,11 @@ func sameVec3s(a, b []math3d.Vec3) bool {
 type Model struct {
 	// Doc is the parsed glTF document loaded for the object.
 	Doc *gltf.Document
-	// Nodes maps each glTF node index in Doc.Nodes to the scene3d.Node built for it, or nil for nodes Build did not create (such as consumed LOD siblings, nodes outside a ModelNode selection, or nodes outside the active glTF scene) and for a ModelNode selection drawn on the object's own node.
+	// Nodes maps each glTF node index in Doc.Nodes to the scene3d.Node built for it, or nil for nodes Build did not create (such as coarser LOD levels that need no node of their own, see LODNode, nodes outside a ModelNode selection, or nodes outside the active glTF scene) and for a ModelNode selection drawn on the object's own node.
 	Nodes []*scene3d.Node
 	// SkinInfluenceLoss reports the weight Build dropped from skinned vertices with more than four non-zero joint influences across their JOINTS_n / WEIGHTS_n sets, each of which keeps its four largest influences (render3d.GLTFSkinInfluences). It counts every vertex of each skinned primitive Build drew once, however many nodes draw it, and is zero when no vertex lost an influence.
 	SkinInfluenceLoss render3d.SkinInfluenceLoss
-	// LODProblems describes what Build left out below the MSFT_lod alternates of the nodes it drew for the object (LODAlternateProblems), and is nil when it drew every mesh there.
+	// LODProblems describes what Build left out of the coarser LOD levels of the nodes it drew for the object, _LOD<n> siblings and MSFT_lod alternates, and below them (LODAlternateProblems), and is nil when it kept everything there.
 	LODProblems []string
 
 	drawables           []*Drawable

@@ -29,7 +29,7 @@ type PartLOD struct {
 	// Triangles and Vertices are the geometry counts of Mesh.
 	Triangles uint32
 	Vertices  uint32
-	// Skin holds the level's joint influences, indexing the drawable's Skin.Joints like the base part's, when the part is skinned. A coarser level of a skinned part without a Skin is rigid, such as a far card: Renderer draws its Mesh unskinned at the drawable's node (in world space under a WorldSpace skin, as such a drawable's parts are), as an item of its own hidden at the part's other levels, and ExportGLB with ExportOptions.LODs writes it without a skin.
+	// Skin holds the level's joint influences, indexing the drawable's Skin.Joints like the base part's, when the part is skinned. A coarser level of a skinned part without a Skin is rigid, such as a far card: Renderer draws its Mesh unskinned at the drawable's node or the level's own (Drawable.LODNodes; in world space under a WorldSpace skin, as such a drawable's parts are), as an item of its own hidden at the part's other levels, and ExportGLB with ExportOptions.LODs writes it without a skin.
 	Skin *PartSkin
 	// SkinJoints, when not empty, lists the joints a coarser level of a skinned part is skinned to, as indices into the drawable's Skin.Joints: a far level bound to a smaller skeleton, whose fingers and face follow their parents. Skin still indexes the drawable's Skin.Joints, and every joint it gives a weight must be listed. Renderer skins the level again only when a listed joint moves, and ExportGLB with ExportOptions.LODs gives the level a glTF skin with these joints only when all of its parts list theirs. Build sets it for a level whose glTF skin has fewer joints than the base part's.
 	SkinJoints []int
@@ -503,7 +503,7 @@ func keepListedJoints(joints []math3d.Mat4, listed []int) {
 	}
 }
 
-// LODSkinProblem returns why Build leaves glTF node lod of doc out of the levels of the skinned node base, whose coarser _LOD<n> sibling or MSFT_lod alternate it is, as the rest of a sentence about lod such as "is skinned to joint node 8, which the finest level's skin does not have", or "" when Build uses it: a level is skinned to joints of base's skin in the same bind pose, or has no joint influences at all and draws rigidly at base's node.
+// LODSkinProblem returns why Build leaves glTF node lod of doc out of the levels of the skinned node base, whose coarser _LOD<n> sibling or MSFT_lod alternate it is, as the rest of a sentence about lod such as "is skinned to joint node 8, which the finest level's skin does not have", or "" when Build uses it: a level is skinned to joints of base's skin in the same bind pose, or has no joint influences at all and draws rigidly at its own node's place.
 func LODSkinProblem(doc *gltf.Document, base, lod int) string {
 	if doc == nil || base < 0 || base >= len(doc.Nodes) || lod < 0 || lod >= len(doc.Nodes) {
 		return ""
