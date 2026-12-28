@@ -213,9 +213,11 @@ type Queue struct {
 	opaque           []ResolvedDraw
 	opaqueRaw        []ResolvedDraw
 	opaqueSort       []queueSortEntry
+	opaqueScratch    []queueSortEntry
 	transparent      []ResolvedDraw
 	transparentRaw   []ResolvedDraw
 	transparentSort  []queueSortEntry
+	transScratch     []queueSortEntry
 	shadowCasters    []ResolvedDraw
 	batches          []InstanceBatch
 	transforms       []math3d.Mat4
@@ -242,7 +244,10 @@ type frustumCuller struct {
 }
 
 func newFrustumCuller(vp math3d.Mat4) frustumCuller {
-	f := math3d.FrustumFromMat4NO(vp)
+	return newFrustumCullerFromFrustum(math3d.FrustumFromMat4NO(vp))
+}
+
+func newFrustumCullerFromFrustum(f math3d.Frustum) frustumCuller {
 	var fc frustumCuller
 	fc.planes = f.Planes
 	for i := range 6 {
@@ -256,25 +261,359 @@ func (fc *frustumCuller) intersectsAABB(b math3d.AABB) bool {
 	if b.Min.X > b.Max.X || b.Min.Y > b.Max.Y || b.Min.Z > b.Max.Z {
 		return false
 	}
-	for i := range 6 {
-		p := fc.planes[i]
-		px := b.Min.X
+	// Unrolled 6-plane AABB test preserving exact floating-point arithmetic.
+	{
+		p := fc.planes[0]
+		px, py, pz := b.Min.X, b.Min.Y, b.Min.Z
 		if p.Normal.X >= 0 {
 			px = b.Max.X
 		}
-		py := b.Min.Y
 		if p.Normal.Y >= 0 {
 			py = b.Max.Y
 		}
-		pz := b.Min.Z
 		if p.Normal.Z >= 0 {
 			pz = b.Max.Z
 		}
-		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < fc.negTol[i] {
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < fc.negTol[0] {
+			return false
+		}
+	}
+	{
+		p := fc.planes[1]
+		px, py, pz := b.Min.X, b.Min.Y, b.Min.Z
+		if p.Normal.X >= 0 {
+			px = b.Max.X
+		}
+		if p.Normal.Y >= 0 {
+			py = b.Max.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = b.Max.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < fc.negTol[1] {
+			return false
+		}
+	}
+	{
+		p := fc.planes[2]
+		px, py, pz := b.Min.X, b.Min.Y, b.Min.Z
+		if p.Normal.X >= 0 {
+			px = b.Max.X
+		}
+		if p.Normal.Y >= 0 {
+			py = b.Max.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = b.Max.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < fc.negTol[2] {
+			return false
+		}
+	}
+	{
+		p := fc.planes[3]
+		px, py, pz := b.Min.X, b.Min.Y, b.Min.Z
+		if p.Normal.X >= 0 {
+			px = b.Max.X
+		}
+		if p.Normal.Y >= 0 {
+			py = b.Max.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = b.Max.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < fc.negTol[3] {
+			return false
+		}
+	}
+	{
+		p := fc.planes[4]
+		px, py, pz := b.Min.X, b.Min.Y, b.Min.Z
+		if p.Normal.X >= 0 {
+			px = b.Max.X
+		}
+		if p.Normal.Y >= 0 {
+			py = b.Max.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = b.Max.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < fc.negTol[4] {
+			return false
+		}
+	}
+	{
+		p := fc.planes[5]
+		px, py, pz := b.Min.X, b.Min.Y, b.Min.Z
+		if p.Normal.X >= 0 {
+			px = b.Max.X
+		}
+		if p.Normal.Y >= 0 {
+			py = b.Max.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = b.Max.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < fc.negTol[5] {
 			return false
 		}
 	}
 	return true
+}
+
+const queueRadixThreshold = 128
+
+func radixSortOpaque(entries []queueSortEntry, scratch *[]queueSortEntry, raw []ResolvedDraw) []queueSortEntry {
+	n := len(entries)
+	if n < 2 {
+		return entries
+	}
+	first := entries[0]
+	firstOrder := uint64(int64(first.order)) ^ (1 << 63)
+	var diffDepth uint32
+	var diffSub, diffKey, diffOrder uint64
+	for i := 1; i < n; i++ {
+		e := entries[i]
+		diffDepth |= e.depth ^ first.depth
+		diffSub |= e.sub ^ first.sub
+		diffKey |= e.key ^ first.key
+		diffOrder |= (uint64(int64(e.order)) ^ (1 << 63)) ^ firstOrder
+	}
+	if cap(*scratch) < n {
+		*scratch = make([]queueSortEntry, n)
+	}
+	src := entries
+	dst := (*scratch)[:n]
+	var counts [256]uint32
+
+	for shift := uint(0); shift < 32; shift += 8 {
+		if (diffDepth>>shift)&0xff == 0 {
+			continue
+		}
+		clear(counts[:])
+		for i := range src {
+			counts[byte(src[i].depth>>shift)]++
+		}
+		var sum uint32
+		for i := range 256 {
+			c := counts[i]
+			counts[i] = sum
+			sum += c
+		}
+		for i := range src {
+			e := src[i]
+			b := byte(e.depth >> shift)
+			pos := counts[b]
+			counts[b] = pos + 1
+			dst[pos] = e
+		}
+		src, dst = dst, src
+	}
+	for shift := uint(0); shift < 64; shift += 8 {
+		if (diffSub>>shift)&0xff == 0 {
+			continue
+		}
+		clear(counts[:])
+		for i := range src {
+			counts[byte(src[i].sub>>shift)]++
+		}
+		var sum uint32
+		for i := range 256 {
+			c := counts[i]
+			counts[i] = sum
+			sum += c
+		}
+		for i := range src {
+			e := src[i]
+			b := byte(e.sub >> shift)
+			pos := counts[b]
+			counts[b] = pos + 1
+			dst[pos] = e
+		}
+		src, dst = dst, src
+	}
+	for shift := uint(0); shift < 64; shift += 8 {
+		if (diffKey>>shift)&0xff == 0 {
+			continue
+		}
+		clear(counts[:])
+		for i := range src {
+			counts[byte(src[i].key>>shift)]++
+		}
+		var sum uint32
+		for i := range 256 {
+			c := counts[i]
+			counts[i] = sum
+			sum += c
+		}
+		for i := range src {
+			e := src[i]
+			b := byte(e.key >> shift)
+			pos := counts[b]
+			counts[b] = pos + 1
+			dst[pos] = e
+		}
+		src, dst = dst, src
+	}
+	for shift := uint(0); shift < 64; shift += 8 {
+		if (diffOrder>>shift)&0xff == 0 {
+			continue
+		}
+		clear(counts[:])
+		for i := range src {
+			counts[byte((uint64(int64(src[i].order))^(1<<63))>>shift)]++
+		}
+		var sum uint32
+		for i := range 256 {
+			c := counts[i]
+			counts[i] = sum
+			sum += c
+		}
+		for i := range src {
+			e := src[i]
+			b := byte((uint64(int64(e.order)) ^ (1 << 63)) >> shift)
+			pos := counts[b]
+			counts[b] = pos + 1
+			dst[pos] = e
+		}
+		src, dst = dst, src
+	}
+	*scratch = dst
+
+	// Resolve rare exact-(order, key, sub, depth) ties by (ID, idx).
+	for i := 0; i < n-1; {
+		e := src[i]
+		if src[i+1].depth != e.depth || src[i+1].sub != e.sub || src[i+1].key != e.key || src[i+1].order != e.order {
+			i++
+			continue
+		}
+		j := i + 2
+		for j < n && src[j].depth == e.depth && src[j].sub == e.sub && src[j].key == e.key && src[j].order == e.order {
+			j++
+		}
+		slices.SortFunc(src[i:j], func(a, b queueSortEntry) int {
+			if c := cmp.Compare(raw[a.idx].ID, raw[b.idx].ID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.idx, b.idx)
+		})
+		i = j
+	}
+	return src
+}
+
+func radixSortTransparent(entries []queueSortEntry, scratch *[]queueSortEntry, raw []ResolvedDraw) []queueSortEntry {
+	n := len(entries)
+	if n < 2 {
+		return entries
+	}
+	first := entries[0]
+	firstOrder := uint64(int64(first.order)) ^ (1 << 63)
+	var diffSub, diffKey, diffOrder uint64
+	for i := 1; i < n; i++ {
+		e := entries[i]
+		diffSub |= e.sub ^ first.sub
+		diffKey |= e.key ^ first.key
+		diffOrder |= (uint64(int64(e.order)) ^ (1 << 63)) ^ firstOrder
+	}
+	if cap(*scratch) < n {
+		*scratch = make([]queueSortEntry, n)
+	}
+	src := entries
+	dst := (*scratch)[:n]
+	var counts [256]uint32
+
+	for shift := uint(0); shift < 64; shift += 8 {
+		if (diffSub>>shift)&0xff == 0 {
+			continue
+		}
+		clear(counts[:])
+		for i := range src {
+			counts[byte(src[i].sub>>shift)]++
+		}
+		var sum uint32
+		for i := range 256 {
+			c := counts[i]
+			counts[i] = sum
+			sum += c
+		}
+		for i := range src {
+			e := src[i]
+			b := byte(e.sub >> shift)
+			pos := counts[b]
+			counts[b] = pos + 1
+			dst[pos] = e
+		}
+		src, dst = dst, src
+	}
+	for shift := uint(0); shift < 64; shift += 8 {
+		if (diffKey>>shift)&0xff == 0 {
+			continue
+		}
+		clear(counts[:])
+		for i := range src {
+			counts[byte(src[i].key>>shift)]++
+		}
+		var sum uint32
+		for i := range 256 {
+			c := counts[i]
+			counts[i] = sum
+			sum += c
+		}
+		for i := range src {
+			e := src[i]
+			b := byte(e.key >> shift)
+			pos := counts[b]
+			counts[b] = pos + 1
+			dst[pos] = e
+		}
+		src, dst = dst, src
+	}
+	for shift := uint(0); shift < 64; shift += 8 {
+		if (diffOrder>>shift)&0xff == 0 {
+			continue
+		}
+		clear(counts[:])
+		for i := range src {
+			counts[byte((uint64(int64(src[i].order))^(1<<63))>>shift)]++
+		}
+		var sum uint32
+		for i := range 256 {
+			c := counts[i]
+			counts[i] = sum
+			sum += c
+		}
+		for i := range src {
+			e := src[i]
+			b := byte((uint64(int64(e.order)) ^ (1 << 63)) >> shift)
+			pos := counts[b]
+			counts[b] = pos + 1
+			dst[pos] = e
+		}
+		src, dst = dst, src
+	}
+	*scratch = dst
+
+	// Resolve rare exact-(order, key, sub) ties by (ID, idx).
+	for i := 0; i < n-1; {
+		e := src[i]
+		if src[i+1].sub != e.sub || src[i+1].key != e.key || src[i+1].order != e.order {
+			i++
+			continue
+		}
+		j := i + 2
+		for j < n && src[j].sub == e.sub && src[j].key == e.key && src[j].order == e.order {
+			j++
+		}
+		slices.SortFunc(src[i:j], func(a, b queueSortEntry) int {
+			if c := cmp.Compare(raw[a.idx].ID, raw[b.idx].ID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.idx, b.idx)
+		})
+		i = j
+	}
+	return src
 }
 
 func float32SortKeyAsc(f float32) uint32 {
@@ -366,7 +705,10 @@ func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32,
 		if shadowLayer&effMask == 0 {
 			continue
 		}
-		bounds := expandedCullBounds(item.WorldBounds, item.ExtraCullMargin)
+		bounds := item.WorldBounds
+		if item.ExtraCullMargin > 0 {
+			bounds = expandedCullBounds(bounds, item.ExtraCullMargin)
+		}
 		if !item.SkipFrustumCull && !frustum.intersectsAABB(bounds) {
 			continue
 		}
@@ -464,6 +806,8 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 	transparentRaw := q.transparentRaw
 	transparentSort := q.transparentSort
 	visibleIDList := q.visibleIDList
+	var lodScaleY float32
+	hasLODScaleY := false
 
 	for i := range items {
 		item := &items[i]
@@ -477,32 +821,43 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			continue
 		}
 
-		cullBounds := expandedCullBounds(item.WorldBounds, item.ExtraCullMargin)
+		cullBounds := item.WorldBounds
+		if item.ExtraCullMargin > 0 {
+			cullBounds = expandedCullBounds(cullBounds, item.ExtraCullMargin)
+		}
 		if !item.SkipFrustumCull && !frustum.intersectsAABB(cullBounds) {
 			stats.CulledItems++
 			continue
 		}
-		if occluder != nil && !item.SkipFrustumCull && !item.SkipOcclusion && !cullBounds.Empty() && !occluder.TestAABB(cullBounds, viewProj) {
+		if occluder != nil && !item.SkipFrustumCull && !item.SkipOcclusion && !occluder.TestAABB(cullBounds, viewProj) {
 			stats.CulledItems++
 			stats.Occluded++
 			continue
 		}
 
 		var center math3d.Vec3
-		if item.WorldBounds.Empty() {
+		boundsEmpty := item.SkipFrustumCull && item.WorldBounds.Empty()
+		if boundsEmpty {
 			center = math3d.Vec3{X: item.Transform[12], Y: item.Transform[13], Z: item.Transform[14]}
 			if !center.IsFinite() {
 				center = math3d.Vec3Zero()
 			}
 		} else {
-			center = item.WorldBounds.Center()
+			center = math3d.Vec3{
+				X: (item.WorldBounds.Min.X + item.WorldBounds.Max.X) * 0.5,
+				Y: (item.WorldBounds.Min.Y + item.WorldBounds.Max.Y) * 0.5,
+				Z: (item.WorldBounds.Min.Z + item.WorldBounds.Max.Z) * 0.5,
+			}
 		}
-		distSq := center.DistSq(camPos)
+		dx := center.X - camPos.X
+		dy := center.Y - camPos.Y
+		dz := center.Z - camPos.Z
+		distSq := dx*dx + dy*dy + dz*dz
 		dist := float32(-1)
 
 		fade := float32(1)
 		fadeInverted := false
-		if item.Visibility.Active() {
+		if item.Visibility != (VisibilityRange{}) && item.Visibility.Active() {
 			dist = float32(math.Sqrt(float64(distSq)))
 			wasVisible := false
 			trackHysteresis := item.ID != 0 && item.Visibility.Fade == VisibilityFadeDisabled && (item.Visibility.BeginMargin > 0 || item.Visibility.EndMargin > 0)
@@ -544,8 +899,12 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 				dist = float32(math.Sqrt(float64(distSq)))
 			}
 			var screenRatio float32
-			if !item.WorldBounds.Empty() {
-				screenRatio = ProjectScreenRatio(item.WorldBounds, lodViewProj)
+			if !boundsEmpty {
+				if !hasLODScaleY {
+					lodScaleY = lodViewProj.Row(1).XYZ().Len()
+					hasLODScaleY = true
+				}
+				screenRatio = projectScreenRatioWithScaleY(item.WorldBounds, lodViewProj, lodScaleY)
 			}
 			prev := -1
 			if q.LODHysteresis > 0 && item.ID != 0 && q.prevLOD != nil {
@@ -730,6 +1089,8 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			}
 			return cmp.Compare(a.idx, b.idx)
 		})
+	} else if len(q.opaqueSort) >= queueRadixThreshold {
+		q.opaqueSort = radixSortOpaque(q.opaqueSort, &q.opaqueScratch, opaqueRaw)
 	} else {
 		slices.SortFunc(q.opaqueSort, func(a, b queueSortEntry) int {
 			if a.order != b.order {
@@ -771,6 +1132,8 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 			}
 			return cmp.Compare(a.idx, b.idx)
 		})
+	} else if len(q.transparentSort) >= queueRadixThreshold {
+		q.transparentSort = radixSortTransparent(q.transparentSort, &q.transScratch, transparentRaw)
 	} else {
 		slices.SortFunc(q.transparentSort, func(a, b queueSortEntry) int {
 			if a.order != b.order {
@@ -799,8 +1162,9 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		})
 	}
 
-	// Gather sorted opaque draws and contiguous transform buffer in one pass so
-	// batch subslices never alias a reallocated backing array.
+	// Gather sorted opaque draws, contiguous transform buffer, InstanceBatches,
+	// and exact pipeline/material state switches in one cache-friendly pass so
+	// batch subslices never alias a reallocated backing array (#246).
 	nOpaque := len(q.opaqueSort)
 	if cap(q.opaque) < nOpaque {
 		q.opaque = make([]ResolvedDraw, nOpaque)
@@ -812,10 +1176,80 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 	} else {
 		q.transforms = q.transforms[:nOpaque]
 	}
-	for i, e := range q.opaqueSort {
-		d := opaqueRaw[e.idx]
-		q.opaque[i] = d
-		q.transforms[i] = d.Transform
+
+	var (
+		hasState bool
+		curPipe  uint32
+		curMat   uint32
+	)
+	if nOpaque > 0 {
+		opaque := q.opaque
+		transforms := q.transforms
+		batches := q.batches
+		disableInst := q.DisableInstancing
+		d0 := &opaqueRaw[q.opaqueSort[0].idx]
+		opaque[0] = *d0
+		transforms[0] = d0.Transform
+		batchStart := 0
+		batchFirst := d0
+		for i := 1; i < nOpaque; i++ {
+			d := &opaqueRaw[q.opaqueSort[i].idx]
+			opaque[i] = *d
+			transforms[i] = d.Transform
+			if disableInst || !canInstanceTogether(batchFirst, d) {
+				batches = append(batches, InstanceBatch{
+					RenderOrder: batchFirst.RenderOrder,
+					PipelineID:  batchFirst.PipelineID,
+					MaterialID:  batchFirst.MaterialID,
+					MeshID:      batchFirst.MeshID,
+					Blend:       batchFirst.Blend,
+					Transforms:  transforms[batchStart:i:i],
+					Triangles:   batchFirst.Triangles,
+					Vertices:    batchFirst.Vertices,
+				})
+				if !hasState {
+					hasState = true
+					curPipe = batchFirst.PipelineID
+					curMat = batchFirst.MaterialID
+				} else {
+					if batchFirst.PipelineID != curPipe {
+						stats.PipelineSwitches++
+						curPipe = batchFirst.PipelineID
+					}
+					if batchFirst.MaterialID != curMat {
+						stats.MaterialSwitches++
+						curMat = batchFirst.MaterialID
+					}
+				}
+				batchStart = i
+				batchFirst = d
+			}
+		}
+		batches = append(batches, InstanceBatch{
+			RenderOrder: batchFirst.RenderOrder,
+			PipelineID:  batchFirst.PipelineID,
+			MaterialID:  batchFirst.MaterialID,
+			MeshID:      batchFirst.MeshID,
+			Blend:       batchFirst.Blend,
+			Transforms:  transforms[batchStart:nOpaque:nOpaque],
+			Triangles:   batchFirst.Triangles,
+			Vertices:    batchFirst.Vertices,
+		})
+		if !hasState {
+			hasState = true
+			curPipe = batchFirst.PipelineID
+			curMat = batchFirst.MaterialID
+		} else {
+			if batchFirst.PipelineID != curPipe {
+				stats.PipelineSwitches++
+				curPipe = batchFirst.PipelineID
+			}
+			if batchFirst.MaterialID != curMat {
+				stats.MaterialSwitches++
+				curMat = batchFirst.MaterialID
+			}
+		}
+		q.batches = batches
 	}
 
 	nTrans := len(q.transparentSort)
@@ -824,31 +1258,24 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 	} else {
 		q.transparent = q.transparent[:nTrans]
 	}
+	transparent := q.transparent
 	for i, e := range q.transparentSort {
-		q.transparent[i] = transparentRaw[e.idx]
-	}
-
-	// Group consecutive identical (RenderOrder, PipelineID, MaterialID, MeshID, Blend)
-	// opaque draws into InstanceBatches (#246).
-	for i := 0; i < len(q.opaque); {
-		first := q.opaque[i]
-		end := i + 1
-		if !q.DisableInstancing {
-			for end < len(q.opaque) && canInstanceTogether(first, q.opaque[end]) {
-				end++
+		d := &transparentRaw[e.idx]
+		transparent[i] = *d
+		if !hasState {
+			hasState = true
+			curPipe = d.PipelineID
+			curMat = d.MaterialID
+		} else {
+			if d.PipelineID != curPipe {
+				stats.PipelineSwitches++
+				curPipe = d.PipelineID
+			}
+			if d.MaterialID != curMat {
+				stats.MaterialSwitches++
+				curMat = d.MaterialID
 			}
 		}
-		q.batches = append(q.batches, InstanceBatch{
-			RenderOrder: first.RenderOrder,
-			PipelineID:  first.PipelineID,
-			MaterialID:  first.MaterialID,
-			MeshID:      first.MeshID,
-			Blend:       first.Blend,
-			Transforms:  q.transforms[i:end:end],
-			Triangles:   first.Triangles,
-			Vertices:    first.Vertices,
-		})
-		i = end
 	}
 
 	// Hysteresis history only serves IDs still submitted; evict the rest so
@@ -873,36 +1300,6 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 	stats.InstancedBatches = len(q.batches)
 	stats.TotalDrawCalls = stats.InstancedBatches + stats.TransparentDraws
 
-	// Count exact pipeline and material state switches across submission order
-	// (instanced opaque pass followed by back-to-front transparent pass).
-	var (
-		hasState bool
-		curPipe  uint32
-		curMat   uint32
-	)
-	recordState := func(pipe, mat uint32) {
-		if !hasState {
-			hasState = true
-			curPipe = pipe
-			curMat = mat
-			return
-		}
-		if pipe != curPipe {
-			stats.PipelineSwitches++
-			curPipe = pipe
-		}
-		if mat != curMat {
-			stats.MaterialSwitches++
-			curMat = mat
-		}
-	}
-	for i := range q.batches {
-		recordState(q.batches[i].PipelineID, q.batches[i].MaterialID)
-	}
-	for i := range q.transparent {
-		recordState(q.transparent[i].PipelineID, q.transparent[i].MaterialID)
-	}
-
 	return RenderPlan{
 		Opaque:      q.opaque,
 		Batches:     q.batches,
@@ -911,7 +1308,7 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 	}
 }
 
-func canInstanceTogether(a, b ResolvedDraw) bool {
+func canInstanceTogether(a, b *ResolvedDraw) bool {
 	return a.RenderOrder == b.RenderOrder &&
 		a.PipelineID == b.PipelineID &&
 		a.MaterialID == b.MaterialID &&

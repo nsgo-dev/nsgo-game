@@ -1836,25 +1836,32 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 		panic("render3d: PBRDrawUniform.Encode: dst shorter than PBRDrawUniformSize")
 	}
 	dst = dst[:PBRDrawUniformSize]
-	off := 0
-	for _, m := range [...]*math3d.Mat4{&u.Model, &u.NormalMatrix} {
-		for _, f := range m {
-			binary.LittleEndian.PutUint32(dst[off:], math.Float32bits(f))
-			off += 4
-		}
-	}
-	putVec4(dst[128:], u.BaseColor)
-	putVec4(dst[144:], u.PBRParams)
+	_ = dst[PBRDrawUniformSize-1]
+	encodeMat4Into(dst[0:64], u.Model)
+	encodeMat4Into(dst[64:128], u.NormalMatrix)
+	binary.LittleEndian.PutUint32(dst[128:132], math.Float32bits(u.BaseColor.X))
+	binary.LittleEndian.PutUint32(dst[132:136], math.Float32bits(u.BaseColor.Y))
+	binary.LittleEndian.PutUint32(dst[136:140], math.Float32bits(u.BaseColor.Z))
+	binary.LittleEndian.PutUint32(dst[140:144], math.Float32bits(u.BaseColor.W))
+	binary.LittleEndian.PutUint32(dst[144:148], math.Float32bits(u.PBRParams.X))
+	binary.LittleEndian.PutUint32(dst[148:152], math.Float32bits(u.PBRParams.Y))
+	binary.LittleEndian.PutUint32(dst[152:156], math.Float32bits(u.PBRParams.Z))
+	binary.LittleEndian.PutUint32(dst[156:160], math.Float32bits(u.PBRParams.W))
 	emissive := u.Emissive
-	if rot := wrapUVRotation(u.UVRotation); rot != 0 {
-		if emissive.W > 0.5 {
-			emissive.W = 1 + rot
-		} else {
-			emissive.W = -rot
+	if u.UVRotation != 0 {
+		if rot := wrapUVRotation(u.UVRotation); rot != 0 {
+			if emissive.W > 0.5 {
+				emissive.W = 1 + rot
+			} else {
+				emissive.W = -rot
+			}
 		}
 	}
-	putVec4(dst[160:], emissive)
-	binary.LittleEndian.PutUint32(dst[176:], EffectiveLayer(u.Layer))
+	binary.LittleEndian.PutUint32(dst[160:164], math.Float32bits(emissive.X))
+	binary.LittleEndian.PutUint32(dst[164:168], math.Float32bits(emissive.Y))
+	binary.LittleEndian.PutUint32(dst[168:172], math.Float32bits(emissive.Z))
+	binary.LittleEndian.PutUint32(dst[172:176], math.Float32bits(emissive.W))
+	binary.LittleEndian.PutUint32(dst[176:180], EffectiveLayer(u.Layer))
 	visY := encodeVisibilityDither(u.Fade, u.InvertDither)
 	if u.AlphaHash {
 		visY |= 1 << 16
@@ -1877,21 +1884,22 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	if u.Dithering {
 		visY |= DrawFlagDithering
 	}
-	binary.LittleEndian.PutUint32(dst[180:], visY)
-	binary.LittleEndian.PutUint32(dst[184:], u.ObjectID)
-	binary.LittleEndian.PutUint32(dst[188:], math.Float32bits(ClampDepthLayer(u.DepthLayer)))
+	binary.LittleEndian.PutUint32(dst[180:184], visY)
+	binary.LittleEndian.PutUint32(dst[184:188], u.ObjectID)
+	binary.LittleEndian.PutUint32(dst[188:192], math.Float32bits(ClampDepthLayer(u.DepthLayer)))
 	uvt := u.UVTransform.Normalized()
-	putVec4(dst[192:], math3d.Vec4{X: uvt.Scale[0], Y: uvt.Scale[1], Z: uvt.Offset[0], W: uvt.Offset[1]})
+	binary.LittleEndian.PutUint32(dst[192:196], math.Float32bits(uvt.Scale[0]))
+	binary.LittleEndian.PutUint32(dst[196:200], math.Float32bits(uvt.Scale[1]))
+	binary.LittleEndian.PutUint32(dst[200:204], math.Float32bits(uvt.Offset[0]))
+	binary.LittleEndian.PutUint32(dst[204:208], math.Float32bits(uvt.Offset[1]))
 	ior := u.IOR
-	if ior < 1 || math.IsNaN(float64(ior)) || math.IsInf(float64(ior), 0) {
+	if !finite(ior) || ior < 1 {
 		ior = DefaultMaterialIOR
 	}
-	putVec4(dst[208:], math3d.Vec4{
-		X: clamp01(u.Clearcoat),
-		Y: clamp01(u.ClearcoatRoughness),
-		Z: clamp01(u.Transmission),
-		W: ior,
-	})
+	binary.LittleEndian.PutUint32(dst[208:212], math.Float32bits(clamp01(u.Clearcoat)))
+	binary.LittleEndian.PutUint32(dst[212:216], math.Float32bits(clamp01(u.ClearcoatRoughness)))
+	binary.LittleEndian.PutUint32(dst[216:220], math.Float32bits(clamp01(u.Transmission)))
+	binary.LittleEndian.PutUint32(dst[220:224], math.Float32bits(ior))
 	return dst
 }
 

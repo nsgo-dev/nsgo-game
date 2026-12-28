@@ -715,20 +715,19 @@ func BuildStaticMegaBatch(cx *core.Scope, dev *gpu.Device, sources []StaticBatch
 	appendVert := func(b *staticBatchAcc, wp, wn math3d.Vec3, uv math3d.Vec2, matSlotF float32) uint32 {
 		id := b.vertCnt
 		b.vertCnt++
-		var raw [StaticBatchVertexStride]byte
-		put := func(o int, v float32) {
-			binary.LittleEndian.PutUint32(raw[o:o+4], math.Float32bits(v))
-		}
-		put(StaticBatchPositionOffset, wp.X)
-		put(StaticBatchPositionOffset+4, wp.Y)
-		put(StaticBatchPositionOffset+8, wp.Z)
-		put(StaticBatchNormalOffset, wn.X)
-		put(StaticBatchNormalOffset+4, wn.Y)
-		put(StaticBatchNormalOffset+8, wn.Z)
-		put(StaticBatchUVOffset, uv.X)
-		put(StaticBatchUVOffset+4, uv.Y)
-		put(StaticBatchMaterialSlotOffset, matSlotF)
-		b.vbytes = append(b.vbytes, raw[:]...)
+		off := len(b.vbytes)
+		b.vbytes = grow(b.vbytes, StaticBatchVertexStride)
+		raw := b.vbytes[off : off+StaticBatchVertexStride]
+		_ = raw[StaticBatchVertexStride-1]
+		binary.LittleEndian.PutUint32(raw[StaticBatchPositionOffset+0:], math.Float32bits(wp.X))
+		binary.LittleEndian.PutUint32(raw[StaticBatchPositionOffset+4:], math.Float32bits(wp.Y))
+		binary.LittleEndian.PutUint32(raw[StaticBatchPositionOffset+8:], math.Float32bits(wp.Z))
+		binary.LittleEndian.PutUint32(raw[StaticBatchNormalOffset+0:], math.Float32bits(wn.X))
+		binary.LittleEndian.PutUint32(raw[StaticBatchNormalOffset+4:], math.Float32bits(wn.Y))
+		binary.LittleEndian.PutUint32(raw[StaticBatchNormalOffset+8:], math.Float32bits(wn.Z))
+		binary.LittleEndian.PutUint32(raw[StaticBatchUVOffset+0:], math.Float32bits(uv.X))
+		binary.LittleEndian.PutUint32(raw[StaticBatchUVOffset+4:], math.Float32bits(uv.Y))
+		binary.LittleEndian.PutUint32(raw[StaticBatchMaterialSlotOffset:], math.Float32bits(matSlotF))
 		if wp.X < b.wmin.X {
 			b.wmin.X = wp.X
 		}
@@ -1287,26 +1286,47 @@ func (b *StaticMegaBatch) FilterVisible(params StaticCullParams, dst *StaticVisi
 	} else {
 		frustum = math3d.FrustumFromMat4(params.ViewProj)
 	}
+	fc := newFrustumCullerFromFrustum(frustum)
 
 	occ := params.Occluder
 	eye := params.Eye
+	catMaxDist := params.CategoryMaxDist
+	minRatio := params.MinScreenRatio
+	minDist := params.MinScreenDist
+	maxScreenR := params.MaxScreenCullRadius
+	checkScreen := minRatio > 0
+	eyeFinite := finite3(eye)
+	screenParamsFinite := finite(minRatio) && finite(minDist)
+	effMinDist := max(minDist, float32(0))
 
 	dst.Stats.TotalDraws = len(b.draws)
 	for i := range b.draws {
 		d := &b.draws[i]
-		if !frustum.IntersectsAABB(d.Bounds) {
+		if !fc.intersectsAABB(d.Bounds) {
 			dst.Stats.FrustumCulled++
 			continue
 		}
 		if (d.Flags & StaticFlagPinned) == 0 {
-			if int(d.Category) < len(params.CategoryMaxDist) {
-				if lim := params.CategoryMaxDist[d.Category]; lim > 0 && AABBDistanceSq(eye, d.Bounds) > lim*lim {
+			if int(d.Category) < len(catMaxDist) {
+				if lim := catMaxDist[d.Category]; lim > 0 && AABBDistanceSq(eye, d.Bounds) > lim*lim {
 					dst.Stats.DistanceCulled++
 					continue
 				}
 			}
-			if params.MinScreenRatio > 0 && (params.MaxScreenCullRadius <= 0 || d.Radius <= params.MaxScreenCullRadius) {
-				if !VisibleByScreenRatio(d.Center, d.Radius, eye, params.MinScreenRatio, params.MinScreenDist) {
+			if checkScreen && (maxScreenR <= 0 || d.Radius <= maxScreenR) {
+				if !eyeFinite || !screenParamsFinite || !finite3(d.Center) || !finite(d.Radius) {
+					dst.Stats.ScreenSizeCulled++
+					continue
+				}
+				rad := max(d.Radius, float32(0))
+				maxDist := rad / minRatio
+				if maxDist < effMinDist {
+					maxDist = effMinDist
+				}
+				dx := d.Center.X - eye.X
+				dy := d.Center.Y - eye.Y
+				dz := d.Center.Z - eye.Z
+				if dx*dx+dy*dy+dz*dz > maxDist*maxDist {
 					dst.Stats.ScreenSizeCulled++
 					continue
 				}

@@ -415,10 +415,11 @@ func CubemapFromEquirectangular(img image.Image, faceSize int, srgb bool) (*Cube
 	src := imageToRGBA(img)
 	cm := &Cubemap{SRGB: srgb}
 	invSize := 1.0 / float64(faceSize)
-	for face := range gpu.CubeFace(6) {
+	runFace := func(face gpu.CubeFace) {
 		dst := image.NewRGBA(image.Rect(0, 0, faceSize, faceSize))
 		for py := range faceSize {
 			v := float32((float64(py) + 0.5) * invSize)
+			rowOff := dst.PixOffset(0, py)
 			for px := range faceSize {
 				u := float32((float64(px) + 0.5) * invSize)
 				d := CubeFaceDirection(face, u, v)
@@ -427,7 +428,7 @@ func CubemapFromEquirectangular(img image.Image, faceSize int, srgb bool) (*Cube
 				eu := 0.5 + phi/(2*math.Pi)
 				ev := theta / math.Pi
 				r, g, bl, a := sampleEquirectBilinear(src, w, h, eu, ev)
-				off := dst.PixOffset(px, py)
+				off := rowOff + px*4
 				dst.Pix[off+0] = r
 				dst.Pix[off+1] = g
 				dst.Pix[off+2] = bl
@@ -435,6 +436,21 @@ func CubemapFromEquirectangular(img image.Image, faceSize int, srgb bool) (*Cube
 			}
 		}
 		cm.Faces[face] = dst
+	}
+	if faceSize >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range gpu.CubeFace(6) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(6) {
+			runFace(f)
+		}
 	}
 	return cm, nil
 }
@@ -1018,51 +1034,76 @@ func ComputeIrradianceSH(env *Cubemap) (IrradianceSH, error) {
 	}
 	ensureSRGBLUTs()
 	size := env.Size()
-	invSize := 1.0 / float64(size)
 	isSRGB := env.SRGB
+	dwTable, coords, invNormTable := cubemapFaceSHGeom(size)
 
 	var faceAccum [6][9][3]float64
 	runFace := func(face gpu.CubeFace) {
 		img := env.Faces[face]
 		b := img.Bounds()
+		pix := img.Pix
 		var local [9][3]float64
+		const inv255 = 1.0 / 255.0
 		for py := range size {
-			v := float32((float64(py) + 0.5) * invSize)
+			t := coords[py]
 			rowOff := img.PixOffset(b.Min.X, b.Min.Y+py)
+			geomRow := py * size
+			dwRow := dwTable[geomRow : geomRow+size]
+			invRow := invNormTable[geomRow : geomRow+size]
 			for px := range size {
-				u := float32((float64(px) + 0.5) * invSize)
-				d := CubeFaceDirection(face, u, v)
-				dw := cubemapTexelSolidAngle(px, py, size)
+				s := coords[px]
+				inv := invRow[px]
+				x, y, z := cubeFaceDirFromST(face, s, t, inv)
+				dw := dwRow[px]
 				off := rowOff + px*4
 				var r, g, bl float64
 				if isSRGB {
-					r = srgbToLinearLUT[img.Pix[off+0]]
-					g = srgbToLinearLUT[img.Pix[off+1]]
-					bl = srgbToLinearLUT[img.Pix[off+2]]
+					r = srgbToLinearLUT[pix[off+0]]
+					g = srgbToLinearLUT[pix[off+1]]
+					bl = srgbToLinearLUT[pix[off+2]]
 				} else {
-					r = float64(img.Pix[off+0]) / 255.0
-					g = float64(img.Pix[off+1]) / 255.0
-					bl = float64(img.Pix[off+2]) / 255.0
+					r = float64(pix[off+0]) * inv255
+					g = float64(pix[off+1]) * inv255
+					bl = float64(pix[off+2]) * inv255
 				}
 
-				x, y, z := float64(d.X), float64(d.Y), float64(d.Z)
-				basis := [9]float64{
-					shBasisC0,
-					shBasisC1 * y,
-					shBasisC1 * z,
-					shBasisC1 * x,
-					shBasisC2 * x * y,
-					shBasisC2 * y * z,
-					shBasisC3 * (3*z*z - 1),
-					shBasisC2 * x * z,
-					shBasisC4 * (x*x - y*y),
-				}
-				for k := range 9 {
-					w := basis[k] * dw
-					local[k][0] += r * w
-					local[k][1] += g * w
-					local[k][2] += bl * w
-				}
+				w0 := shBasisC0 * dw
+				w1 := shBasisC1 * y * dw
+				w2 := shBasisC1 * z * dw
+				w3 := shBasisC1 * x * dw
+				w4 := shBasisC2 * x * y * dw
+				w5 := shBasisC2 * y * z * dw
+				w6 := shBasisC3 * (3*z*z - 1) * dw
+				w7 := shBasisC2 * x * z * dw
+				w8 := shBasisC4 * (x*x - y*y) * dw
+
+				local[0][0] += r * w0
+				local[0][1] += g * w0
+				local[0][2] += bl * w0
+				local[1][0] += r * w1
+				local[1][1] += g * w1
+				local[1][2] += bl * w1
+				local[2][0] += r * w2
+				local[2][1] += g * w2
+				local[2][2] += bl * w2
+				local[3][0] += r * w3
+				local[3][1] += g * w3
+				local[3][2] += bl * w3
+				local[4][0] += r * w4
+				local[4][1] += g * w4
+				local[4][2] += bl * w4
+				local[5][0] += r * w5
+				local[5][1] += g * w5
+				local[5][2] += bl * w5
+				local[6][0] += r * w6
+				local[6][1] += g * w6
+				local[6][2] += bl * w6
+				local[7][0] += r * w7
+				local[7][1] += g * w7
+				local[7][2] += bl * w7
+				local[8][0] += r * w8
+				local[8][1] += g * w8
+				local[8][2] += bl * w8
 			}
 		}
 		faceAccum[face] = local
@@ -1725,6 +1766,94 @@ func cubemapTexelSolidAngle(px, py, size int) float64 {
 	return cubemapAreaElement(u0, v0) - cubemapAreaElement(u0, v1) - cubemapAreaElement(u1, v0) + cubemapAreaElement(u1, v1)
 }
 
+// cubemapFaceSHGeom precomputes face-invariant per-texel solid angles, normalized
+// face-plane coordinates s/t, and inverse direction lengths 1/sqrt(1+s^2+t^2)
+// once for all six faces, using 8-way octant symmetry to cut atan2/sqrt calls
+// by ~48x vs per-face per-texel evaluation.
+func cubemapFaceSHGeom(size int) (dw, coords, invNorm []float64) {
+	inv := 1.0 / float64(size)
+	coords = make([]float64, size)
+	for i := range size {
+		coords[i] = 2.0*float64(float32((float64(i)+0.5)*inv)) - 1.0
+	}
+	half := (size + 1) / 2
+	edges := make([]float64, half+1)
+	for i := range half + 1 {
+		edges[i] = 2.0*float64(i)*inv - 1.0
+	}
+	// Lower-triangular table of cubemapAreaElement(edges[i], edges[j]) for 0 <= i <= j <= half.
+	tri := make([]float64, (half+1)*(half+2)/2)
+	for j := range half + 1 {
+		ej := edges[j]
+		ej2 := ej*ej + 1.0
+		row := j * (j + 1) / 2
+		for i := range j + 1 {
+			ei := edges[i]
+			tri[row+i] = math.Atan2(ei*ej, math.Sqrt(ei*ei+ej2))
+		}
+	}
+	getArea := func(a, b int) float64 {
+		if a > b {
+			a, b = b, a
+		}
+		return tri[b*(b+1)/2+a]
+	}
+
+	n := size * size
+	dw = make([]float64, n)
+	invNorm = make([]float64, n)
+	last := size - 1
+	for py := range half {
+		t := coords[py]
+		t2 := 1.0 + t*t
+		my := last - py
+		for px := range py + 1 {
+			s := coords[px]
+			mx := last - px
+			val := getArea(px, py) - getArea(px, py+1) - getArea(px+1, py) + getArea(px+1, py+1)
+			in := 1.0 / math.Sqrt(s*s+t2)
+
+			dw[py*size+px] = val
+			dw[py*size+mx] = val
+			dw[my*size+px] = val
+			dw[my*size+mx] = val
+			dw[px*size+py] = val
+			dw[px*size+my] = val
+			dw[mx*size+py] = val
+			dw[mx*size+my] = val
+
+			invNorm[py*size+px] = in
+			invNorm[py*size+mx] = in
+			invNorm[my*size+px] = in
+			invNorm[my*size+mx] = in
+			invNorm[px*size+py] = in
+			invNorm[px*size+my] = in
+			invNorm[mx*size+py] = in
+			invNorm[mx*size+my] = in
+		}
+	}
+	return dw, coords, invNorm
+}
+
+func cubeFaceDirFromST(face gpu.CubeFace, s, t, inv float64) (x, y, z float64) {
+	switch face {
+	case gpu.CubeFacePosX:
+		return inv, -t * inv, -s * inv
+	case gpu.CubeFaceNegX:
+		return -inv, -t * inv, s * inv
+	case gpu.CubeFacePosY:
+		return s * inv, inv, t * inv
+	case gpu.CubeFaceNegY:
+		return s * inv, -inv, -t * inv
+	case gpu.CubeFacePosZ:
+		return s * inv, -t * inv, inv
+	case gpu.CubeFaceNegZ:
+		return -s * inv, -t * inv, -inv
+	default:
+		return inv, -t * inv, -s * inv
+	}
+}
+
 func srgbToLinear(c float64) float64 {
 	c = clamp64(c, 0, 1)
 	if c <= 0.04045 {
@@ -1864,44 +1993,65 @@ func sampleRGBAFace(img *image.RGBA, u, v float32, srgb bool) [3]float32 {
 }
 
 func sampleEquirectBilinear(img *image.RGBA, w, h int, u, v float64) (byte, byte, byte, byte) {
-	u = u - math.Floor(u)
+	if u < 0 || u >= 1 {
+		u = u - math.Floor(u)
+	}
 	v = clamp64(v, 0, 1)
 	fx := u*float64(w) - 0.5
 	fy := v*float64(h) - 0.5
-	x0 := int(math.Floor(fx))
-	y0 := int(math.Floor(fy))
+	x0 := int(fx)
+	if fx < 0 {
+		x0 = -1
+	}
+	y0 := int(fy)
+	if fy < 0 {
+		y0 = -1
+	}
 	tx := fx - float64(x0)
 	ty := fy - float64(y0)
 
-	wrapX := func(x int) int {
-		r := x % w
-		if r < 0 {
-			r += w
-		}
-		return r
+	sx0 := x0
+	if sx0 < 0 {
+		sx0 += w
+	} else if sx0 >= w {
+		sx0 -= w
 	}
-	sx0, sx1 := wrapX(x0), wrapX(x0+1)
-	sy0, sy1 := clampInt(y0, 0, h-1), clampInt(y0+1, 0, h-1)
+	sx1 := sx0 + 1
+	if sx1 >= w {
+		sx1 = 0
+	}
+	sy0 := y0
+	if sy0 < 0 {
+		sy0 = 0
+	} else if sy0 >= h {
+		sy0 = h - 1
+	}
+	sy1 := y0 + 1
+	if sy1 < 0 {
+		sy1 = 0
+	} else if sy1 >= h {
+		sy1 = h - 1
+	}
 
-	i00 := img.PixOffset(sx0, sy0)
-	i10 := img.PixOffset(sx1, sy0)
-	i01 := img.PixOffset(sx0, sy1)
-	i11 := img.PixOffset(sx1, sy1)
+	i00 := sy0*img.Stride + sx0*4
+	i10 := sy0*img.Stride + sx1*4
+	i01 := sy1*img.Stride + sx0*4
+	i11 := sy1*img.Stride + sx1*4
 
 	w00 := (1 - tx) * (1 - ty)
 	w10 := tx * (1 - ty)
 	w01 := (1 - tx) * ty
 	w11 := tx * ty
+	pix := img.Pix
 
-	var out [4]byte
-	for ch := range 4 {
-		val := float64(img.Pix[i00+ch])*w00 +
-			float64(img.Pix[i10+ch])*w10 +
-			float64(img.Pix[i01+ch])*w01 +
-			float64(img.Pix[i11+ch])*w11
-		out[ch] = byte(clamp64(math.Round(val), 0, 255))
-	}
-	return out[0], out[1], out[2], out[3]
+	r := float64(pix[i00+0])*w00 + float64(pix[i10+0])*w10 + float64(pix[i01+0])*w01 + float64(pix[i11+0])*w11
+	g := float64(pix[i00+1])*w00 + float64(pix[i10+1])*w10 + float64(pix[i01+1])*w01 + float64(pix[i11+1])*w11
+	b := float64(pix[i00+2])*w00 + float64(pix[i10+2])*w10 + float64(pix[i01+2])*w01 + float64(pix[i11+2])*w11
+	a := float64(pix[i00+3])*w00 + float64(pix[i10+3])*w10 + float64(pix[i01+3])*w01 + float64(pix[i11+3])*w11
+	return byte(clamp64(math.Round(r), 0, 255)),
+		byte(clamp64(math.Round(g), 0, 255)),
+		byte(clamp64(math.Round(b), 0, 255)),
+		byte(clamp64(math.Round(a), 0, 255))
 }
 
 type linearCubeLevel struct {
@@ -1913,82 +2063,165 @@ type linearCubePyramid struct {
 	levels []linearCubeLevel
 }
 
+func downsampleLinearCubeFace(src [][3]float64, sw, dw int) [][3]float64 {
+	dst := make([][3]float64, dw*dw)
+	if dw*2 == sw {
+		for dy := range dw {
+			r0 := src[(dy*2)*sw : (dy*2+1)*sw]
+			r1 := src[(dy*2+1)*sw : (dy*2+2)*sw]
+			out := dst[dy*dw : (dy+1)*dw]
+			_ = r0[sw-1]
+			_ = r1[sw-1]
+			_ = out[dw-1]
+			for dx := range dw {
+				sx := dx * 2
+				c00 := r0[sx]
+				c10 := r0[sx+1]
+				c01 := r1[sx]
+				c11 := r1[sx+1]
+				out[dx] = [3]float64{
+					0.25 * (c00[0] + c10[0] + c01[0] + c11[0]),
+					0.25 * (c00[1] + c10[1] + c01[1] + c11[1]),
+					0.25 * (c00[2] + c10[2] + c01[2] + c11[2]),
+				}
+			}
+		}
+		return dst
+	}
+	for dy := range dw {
+		sy0 := min(dy*2, sw-1)
+		sy1 := min(sy0+1, sw-1)
+		for dx := range dw {
+			sx0 := min(dx*2, sw-1)
+			sx1 := min(sx0+1, sw-1)
+			c00 := src[sy0*sw+sx0]
+			c10 := src[sy0*sw+sx1]
+			c01 := src[sy1*sw+sx0]
+			c11 := src[sy1*sw+sx1]
+			dst[dy*dw+dx] = [3]float64{
+				0.25 * (c00[0] + c10[0] + c01[0] + c11[0]),
+				0.25 * (c00[1] + c10[1] + c01[1] + c11[1]),
+				0.25 * (c00[2] + c10[2] + c01[2] + c11[2]),
+			}
+		}
+	}
+	return dst
+}
+
 func buildLinearCubemapPyramid(env *Cubemap) *linearCubePyramid {
 	size := env.Size()
 	nMips := int(gpu.MaxMipLevels(uint32(size), uint32(size)))
 	levels := make([]linearCubeLevel, nMips)
+	levels[0].size = size
+	for l := 1; l < nMips; l++ {
+		levels[l].size = max(levels[l-1].size/2, 1)
+	}
 
-	// Level 0: decode base cubemap faces to linear float64.
-	lvl0 := linearCubeLevel{size: size}
-	for face := range 6 {
+	buildFace := func(face int) {
 		img := env.Faces[face]
 		b := img.Bounds()
 		pix := make([][3]float64, size*size)
-		for y := range size {
-			for x := range size {
-				off := img.PixOffset(b.Min.X+x, b.Min.Y+y)
-				r, g, bl := decodeTexelRGB(img.Pix[off+0], img.Pix[off+1], img.Pix[off+2], env.SRGB)
-				pix[y*size+x] = [3]float64{r, g, bl}
-			}
-		}
-		lvl0.faces[face] = pix
-	}
-	levels[0] = lvl0
-
-	// Box-filter down to 1x1 in linear space.
-	for l := 1; l < nMips; l++ {
-		prev := levels[l-1]
-		sw := prev.size
-		dw := max(sw/2, 1)
-		cur := linearCubeLevel{size: dw}
-		for face := range 6 {
-			src := prev.faces[face]
-			dst := make([][3]float64, dw*dw)
-			for dy := range dw {
-				sy0 := min(dy*2, sw-1)
-				sy1 := min(sy0+1, sw-1)
-				for dx := range dw {
-					sx0 := min(dx*2, sw-1)
-					sx1 := min(sx0+1, sw-1)
-					c00 := src[sy0*sw+sx0]
-					c10 := src[sy0*sw+sx1]
-					c01 := src[sy1*sw+sx0]
-					c11 := src[sy1*sw+sx1]
-					dst[dy*dw+dx] = [3]float64{
-						0.25 * (c00[0] + c10[0] + c01[0] + c11[0]),
-						0.25 * (c00[1] + c10[1] + c01[1] + c11[1]),
-						0.25 * (c00[2] + c10[2] + c01[2] + c11[2]),
+		if env.SRGB {
+			for y := range size {
+				rowOff := img.PixOffset(b.Min.X, b.Min.Y+y)
+				dstRow := pix[y*size : (y+1)*size]
+				for x := range size {
+					off := rowOff + x*4
+					dstRow[x] = [3]float64{
+						srgbToLinearLUT[img.Pix[off+0]],
+						srgbToLinearLUT[img.Pix[off+1]],
+						srgbToLinearLUT[img.Pix[off+2]],
 					}
 				}
 			}
-			cur.faces[face] = dst
+		} else {
+			const inv255 = 1.0 / 255.0
+			for y := range size {
+				rowOff := img.PixOffset(b.Min.X, b.Min.Y+y)
+				dstRow := pix[y*size : (y+1)*size]
+				for x := range size {
+					off := rowOff + x*4
+					dstRow[x] = [3]float64{
+						float64(img.Pix[off+0]) * inv255,
+						float64(img.Pix[off+1]) * inv255,
+						float64(img.Pix[off+2]) * inv255,
+					}
+				}
+			}
 		}
-		levels[l] = cur
+		levels[0].faces[face] = pix
+		for l := 1; l < nMips; l++ {
+			levels[l].faces[face] = downsampleLinearCubeFace(levels[l-1].faces[face], levels[l-1].size, levels[l].size)
+		}
+	}
+
+	if size >= 32 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range 6 {
+			go func(face int) {
+				defer wg.Done()
+				buildFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range 6 {
+			buildFace(f)
+		}
 	}
 	return &linearCubePyramid{levels: levels}
 }
 
 func (p *linearCubePyramid) sampleLevel(lvl int, face gpu.CubeFace, u, v float32) [3]float64 {
-	lv := p.levels[lvl]
+	lv := &p.levels[lvl]
 	w := lv.size
 	fx := float64(u)*float64(w) - 0.5
 	fy := float64(v)*float64(w) - 0.5
-	x0 := int(math.Floor(fx))
-	y0 := int(math.Floor(fy))
+	x0 := int(fx)
+	if fx < 0 {
+		x0 = -1
+	}
+	y0 := int(fy)
+	if fy < 0 {
+		y0 = -1
+	}
 	tx := fx - float64(x0)
 	ty := fy - float64(y0)
-	x1 := clampInt(x0+1, 0, w-1)
-	y1 := clampInt(y0+1, 0, w-1)
-	x0 = clampInt(x0, 0, w-1)
-	y0 = clampInt(y0, 0, w-1)
+	x1 := x0 + 1
+	y1 := y0 + 1
+	if x0 < 0 {
+		x0 = 0
+	} else if x0 >= w {
+		x0 = w - 1
+	}
+	if x1 < 0 {
+		x1 = 0
+	} else if x1 >= w {
+		x1 = w - 1
+	}
+	if y0 < 0 {
+		y0 = 0
+	} else if y0 >= w {
+		y0 = w - 1
+	}
+	if y1 < 0 {
+		y1 = 0
+	} else if y1 >= w {
+		y1 = w - 1
+	}
 	pix := lv.faces[face]
-	c00 := pix[y0*w+x0]
-	c10 := pix[y0*w+x1]
-	c01 := pix[y1*w+x0]
-	c11 := pix[y1*w+x1]
-	w00 := (1 - tx) * (1 - ty)
-	w10 := tx * (1 - ty)
-	w01 := (1 - tx) * ty
+	r0 := y0 * w
+	r1 := y1 * w
+	c00 := pix[r0+x0]
+	c10 := pix[r0+x1]
+	c01 := pix[r1+x0]
+	c11 := pix[r1+x1]
+	oneMinusTx := 1 - tx
+	oneMinusTy := 1 - ty
+	w00 := oneMinusTx * oneMinusTy
+	w10 := tx * oneMinusTy
+	w01 := oneMinusTx * ty
 	w11 := tx * ty
 	return [3]float64{
 		c00[0]*w00 + c10[0]*w10 + c01[0]*w01 + c11[0]*w11,
@@ -2006,8 +2239,11 @@ func (p *linearCubePyramid) sampleLOD(dir math3d.Vec3, lod float64) [3]float64 {
 	if lod >= float64(maxLvl) {
 		return p.sampleLevel(maxLvl, face, u, v)
 	}
-	lo := int(math.Floor(lod))
-	hi := min(lo+1, maxLvl)
+	lo := int(lod)
+	hi := lo + 1
+	if hi > maxLvl {
+		hi = maxLvl
+	}
 	frac := lod - float64(lo)
 	c0 := p.sampleLevel(lo, face, u, v)
 	if lo == hi || frac <= 0 {

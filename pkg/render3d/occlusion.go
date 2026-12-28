@@ -417,6 +417,7 @@ func (b *OcclusionBuffer) Rasterize(viewProj math3d.Mat4, occluders ...Occluder)
 	} else {
 		frustum = math3d.FrustumFromMat4(viewProj)
 	}
+	fc := newFrustumCullerFromFrustum(frustum)
 
 	ident := math3d.Mat4Identity()
 	zeroMat := math3d.Mat4{}
@@ -428,7 +429,7 @@ func (b *OcclusionBuffer) Rasterize(viewProj math3d.Mat4, occluders ...Occluder)
 			continue
 		}
 		if !occ.Bounds.Empty() && occ.Bounds.Min != occ.Bounds.Max {
-			if !frustum.IntersectsAABB(occ.Bounds) {
+			if !fc.intersectsAABB(occ.Bounds) {
 				continue
 			}
 		}
@@ -874,24 +875,26 @@ func (b *OcclusionBuffer) TestAABB(bounds math3d.AABB, viewProj math3d.Mat4) boo
 
 	// Transform all 8 AABB corners incrementally using base + axis deltas.
 	base := mulMat4Point(viewProj, bounds.Min)
-	size := bounds.Max.Sub(bounds.Min)
-	dx := viewProj.Col(0).Scale(size.X)
-	dy := viewProj.Col(1).Scale(size.Y)
-	dz := viewProj.Col(2).Scale(size.Z)
+	sx := bounds.Max.X - bounds.Min.X
+	sy := bounds.Max.Y - bounds.Min.Y
+	sz := bounds.Max.Z - bounds.Min.Z
+	dx := math3d.Vec4{X: viewProj[0] * sx, Y: viewProj[1] * sx, Z: viewProj[2] * sx, W: viewProj[3] * sx}
+	dy := math3d.Vec4{X: viewProj[4] * sy, Y: viewProj[5] * sy, Z: viewProj[6] * sy, W: viewProj[7] * sy}
+	dz := math3d.Vec4{X: viewProj[8] * sz, Y: viewProj[9] * sz, Z: viewProj[10] * sz, W: viewProj[11] * sz}
 
 	c0 := base
-	c1 := base.Add(dx)
-	c2 := base.Add(dy)
-	c3 := c1.Add(dy)
+	c1 := math3d.Vec4{X: base.X + dx.X, Y: base.Y + dx.Y, Z: base.Z + dx.Z, W: base.W + dx.W}
+	c2 := math3d.Vec4{X: base.X + dy.X, Y: base.Y + dy.Y, Z: base.Z + dy.Z, W: base.W + dy.W}
+	c3 := math3d.Vec4{X: c1.X + dy.X, Y: c1.Y + dy.Y, Z: c1.Z + dy.Z, W: c1.W + dy.W}
 	corners := [8]math3d.Vec4{
 		c0,
 		c1,
 		c2,
 		c3,
-		c0.Add(dz),
-		c1.Add(dz),
-		c2.Add(dz),
-		c3.Add(dz),
+		{X: c0.X + dz.X, Y: c0.Y + dz.Y, Z: c0.Z + dz.Z, W: c0.W + dz.W},
+		{X: c1.X + dz.X, Y: c1.Y + dz.Y, Z: c1.Z + dz.Z, W: c1.W + dz.W},
+		{X: c2.X + dz.X, Y: c2.Y + dz.Y, Z: c2.Z + dz.Z, W: c2.W + dz.W},
+		{X: c3.X + dz.X, Y: c3.Y + dz.Y, Z: c3.Z + dz.Z, W: c3.W + dz.W},
 	}
 
 	minNX := float32(math.Inf(1))
@@ -901,52 +904,90 @@ func (b *OcclusionBuffer) TestAABB(bounds math3d.AABB, viewProj math3d.Mat4) boo
 	minZ := float32(math.Inf(1))
 
 	behindNear := 0
+	reversedZ := b.ReversedZ
 	depthNO := b.DepthNO
-	for i := range 8 {
-		c := corners[i]
-		if b.ReversedZ {
-			c.Z = c.W - c.Z
-		}
-		behind := c.W <= occlusionMinW
-		if !behind {
-			if depthNO {
-				behind = c.Z < -c.W
-			} else {
-				behind = c.Z < 0
+	if !reversedZ && !depthNO {
+		for i := range 8 {
+			c := corners[i]
+			if c.W <= occlusionMinW || c.Z < 0 {
+				if behindNear < i {
+					// At least one earlier corner was in front while this one is behind.
+					return true
+				}
+				behindNear++
+				continue
+			}
+			if behindNear > 0 {
+				return true
+			}
+			invW := 1.0 / c.W
+			nx := c.X * invW
+			ny := c.Y * invW
+			nz := c.Z * invW
+			if nx < minNX {
+				minNX = nx
+			}
+			if nx > maxNX {
+				maxNX = nx
+			}
+			if ny < minNY {
+				minNY = ny
+			}
+			if ny > maxNY {
+				maxNY = ny
+			}
+			if nz < minZ {
+				minZ = nz
 			}
 		}
-		if behind {
-			behindNear++
-			continue
-		}
-
-		invW := 1.0 / c.W
-		nx := c.X * invW
-		ny := c.Y * invW
-		nz := c.Z * invW
-
-		if nx < minNX {
-			minNX = nx
-		}
-		if nx > maxNX {
-			maxNX = nx
-		}
-		if ny < minNY {
-			minNY = ny
-		}
-		if ny > maxNY {
-			maxNY = ny
-		}
-		if nz < minZ {
-			minZ = nz
+	} else {
+		for i := range 8 {
+			c := corners[i]
+			if reversedZ {
+				c.Z = c.W - c.Z
+			}
+			behind := c.W <= occlusionMinW
+			if !behind {
+				if depthNO {
+					behind = c.Z < -c.W
+				} else {
+					behind = c.Z < 0
+				}
+			}
+			if behind {
+				if behindNear < i {
+					return true
+				}
+				behindNear++
+				continue
+			}
+			if behindNear > 0 {
+				return true
+			}
+			invW := 1.0 / c.W
+			nx := c.X * invW
+			ny := c.Y * invW
+			nz := c.Z * invW
+			if nx < minNX {
+				minNX = nx
+			}
+			if nx > maxNX {
+				maxNX = nx
+			}
+			if ny < minNY {
+				minNY = ny
+			}
+			if ny > maxNY {
+				maxNY = ny
+			}
+			if nz < minZ {
+				minZ = nz
+			}
 		}
 	}
 
 	if behindNear == 8 {
 		return false
-	}
-	if behindNear > 0 {
-		return true
 	}
 	if maxNX < -1 || minNX > 1 || maxNY < -1 || minNY > 1 || minZ > 1 {
 		return false
@@ -980,14 +1021,23 @@ func (b *OcclusionBuffer) TestAABB(bounds math3d.AABB, viewProj math3d.Mat4) boo
 		cy1 = mip.height - 1
 	}
 
-	maxZ := float32(-math.MaxFloat32)
 	mw := mip.width
 	data := mip.data
-	for cy := cy0; cy <= cy1; cy++ {
-		row := data[cy*mw : cy*mw+mw]
-		for cx := cx0; cx <= cx1; cx++ {
-			if v := row[cx]; v > maxZ {
-				maxZ = v
+	var maxZ float32
+	if cx0 == cx1 && cy0 == cy1 {
+		maxZ = data[cy0*mw+cx0]
+	} else if cx1-cx0 <= 1 && cy1-cy0 <= 1 {
+		r0 := cy0 * mw
+		r1 := cy1 * mw
+		maxZ = max(max(data[r0+cx0], data[r0+cx1]), max(data[r1+cx0], data[r1+cx1]))
+	} else {
+		maxZ = float32(-math.MaxFloat32)
+		for cy := cy0; cy <= cy1; cy++ {
+			row := data[cy*mw : cy*mw+mw]
+			for cx := cx0; cx <= cx1; cx++ {
+				if v := row[cx]; v > maxZ {
+					maxZ = v
+				}
 			}
 		}
 	}

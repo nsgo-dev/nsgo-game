@@ -165,11 +165,15 @@ func (m MultiMesh) CullFrustum(frustum math3d.Frustum, localBounds math3d.AABB, 
 	if n == 0 || localBounds.Empty() || !aabbFinite(localBounds) {
 		return outIndices
 	}
+	fc := newFrustumCullerFromFrustum(frustum)
+	vis := m.Visible
+	hasVis := len(vis) > 0
+	transforms := m.Transforms[:n]
 	for i := range n {
-		if !m.isVisible(i) {
+		if hasVis && i < len(vis) && !vis[i] {
 			continue
 		}
-		xf := m.Transforms[i]
+		xf := transforms[i]
 		if !mat4Finite(xf) {
 			continue
 		}
@@ -177,7 +181,7 @@ func (m MultiMesh) CullFrustum(frustum math3d.Frustum, localBounds math3d.AABB, 
 		if !aabbFinite(wb) {
 			continue
 		}
-		if frustum.IntersectsAABB(wb) {
+		if fc.intersectsAABB(wb) {
 			outIndices = append(outIndices, i)
 		}
 	}
@@ -215,25 +219,37 @@ func (m MultiMesh) DrawCulled(pass *gpu.RenderPass, culled GPUCullResult) error 
 
 // AppendInstanceData appends deterministic little-endian instance records to dst.
 func AppendInstanceData(dst []byte, transforms []math3d.Mat4, colors []core.Color, custom []math3d.Vec4) []byte {
+	n := len(transforms)
+	if n == 0 {
+		return dst
+	}
 	start := len(dst)
-	dst = grow(dst, len(transforms)*InstanceStride)
-	for i, m := range transforms {
-		rec := dst[start+i*InstanceStride:]
-		for j, v := range m {
-			binary.LittleEndian.PutUint32(rec[j*4:], math.Float32bits(v))
+	dst = grow(dst, n*InstanceStride)
+	hasColors := len(colors) == n
+	hasCustom := len(custom) == n
+	for i := range n {
+		m := &transforms[i]
+		rec := dst[start+i*InstanceStride : start+(i+1)*InstanceStride]
+		_ = rec[InstanceStride-1]
+		encodeMat4Into(rec[:64], *m)
+		if hasColors {
+			c := uint32(colors[i])
+			rec[InstanceColorOffset+0] = byte(c >> 24)
+			rec[InstanceColorOffset+1] = byte(c >> 16)
+			rec[InstanceColorOffset+2] = byte(c >> 8)
+			rec[InstanceColorOffset+3] = byte(c)
+		} else {
+			rec[InstanceColorOffset+0] = 0xff
+			rec[InstanceColorOffset+1] = 0xff
+			rec[InstanceColorOffset+2] = 0xff
+			rec[InstanceColorOffset+3] = 0xff
 		}
-		c := uint32(0xffffffff)
-		if len(colors) == len(transforms) {
-			c = uint32(colors[i])
-		}
-		rec[InstanceColorOffset+0] = byte(c >> 24)
-		rec[InstanceColorOffset+1] = byte(c >> 16)
-		rec[InstanceColorOffset+2] = byte(c >> 8)
-		rec[InstanceColorOffset+3] = byte(c)
-		if len(custom) == len(transforms) {
-			for j, v := range [4]float32{custom[i].X, custom[i].Y, custom[i].Z, custom[i].W} {
-				binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+j*4:], math.Float32bits(v))
-			}
+		if hasCustom {
+			v := custom[i]
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+0:], math.Float32bits(v.X))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+4:], math.Float32bits(v.Y))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+8:], math.Float32bits(v.Z))
+			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+12:], math.Float32bits(v.W))
 		} else {
 			clear(rec[InstanceCustomOffset : InstanceCustomOffset+16])
 		}
@@ -256,9 +272,8 @@ func floatToUnorm8(v float32) byte {
 }
 
 func writeInstanceRecordRGBA(rec []byte, m math3d.Mat4, color [4]float32, hasColor bool, custom [4]float32, hasCustom bool) {
-	for j, v := range m {
-		binary.LittleEndian.PutUint32(rec[j*4:], math.Float32bits(v))
-	}
+	_ = rec[InstanceStride-1]
+	encodeMat4Into(rec[:64], m)
 	if hasColor {
 		rec[InstanceColorOffset+0] = floatToUnorm8(color[0])
 		rec[InstanceColorOffset+1] = floatToUnorm8(color[1])
@@ -271,9 +286,10 @@ func writeInstanceRecordRGBA(rec []byte, m math3d.Mat4, color [4]float32, hasCol
 		rec[InstanceColorOffset+3] = 0xff
 	}
 	if hasCustom {
-		for j, v := range custom {
-			binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+j*4:], math.Float32bits(v))
-		}
+		binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+0:], math.Float32bits(custom[0]))
+		binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+4:], math.Float32bits(custom[1]))
+		binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+8:], math.Float32bits(custom[2]))
+		binary.LittleEndian.PutUint32(rec[InstanceCustomOffset+12:], math.Float32bits(custom[3]))
 	} else {
 		clear(rec[InstanceCustomOffset : InstanceCustomOffset+16])
 	}

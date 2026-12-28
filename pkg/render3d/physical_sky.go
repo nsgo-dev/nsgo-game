@@ -3,6 +3,8 @@ package render3d
 import (
 	"fmt"
 	"math"
+	"runtime"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -156,10 +158,12 @@ func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 
 	a := newPhysSkyAtmosphere(p)
 	lut := a.buildLUT()
+	hasRot := !isIdentityOrZeroQuat(p.Rotation)
 	rot := p.Rotation.Norm()
 	inv := rot.Inverse()
 
 	sun := a.sun
+	sunHS := math.Hypot(sun[0], sun[2])
 	diskRadius := min(physSkySunAngularRadius*float64(p.SunDiskScale), math.Pi)
 	var disk [3]float64
 	if diskRadius > 0 {
@@ -172,15 +176,19 @@ func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 	sinDip := math.Sin(lut.dip)
 
 	invSize := 1.0 / float64(faceSize)
-	for face := range gpu.CubeFace(6) {
+	runFace := func(face gpu.CubeFace) {
 		dst := cm.Faces[face]
 		for py := range faceSize {
 			v := float32((float64(py) + 0.5) * invSize)
+			row := dst[py*faceSize : (py+1)*faceSize]
 			for px := range faceSize {
 				u := float32((float64(px) + 0.5) * invSize)
-				d := inv.RotateVec3(CubeFaceDirection(face, u, v))
+				d := CubeFaceDirection(face, u, v)
+				if hasRot {
+					d = inv.RotateVec3(d)
+				}
 				dir := physNormalize([3]float64{float64(d.X), float64(d.Y), float64(d.Z)})
-				col := lut.lookup(dir, sun)
+				col := lut.lookupWithSunHS(dir, sun, sunHS)
 				if diskRadius > 0 && dir[1] >= -sinDip {
 					if cosTheta := physDot(dir, sun); cosTheta > cosDisk {
 						limb := physSkyLimb(math.Acos(max(-1, min(1, cosTheta))) / diskRadius)
@@ -189,8 +197,23 @@ func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 						}
 					}
 				}
-				dst[py*faceSize+px] = [3]float32{float32(col[0]), float32(col[1]), float32(col[2])}
+				row[px] = [3]float32{float32(col[0]), float32(col[1]), float32(col[2])}
 			}
+		}
+	}
+	if faceSize >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range gpu.CubeFace(6) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(6) {
+			runFace(f)
 		}
 	}
 
@@ -226,18 +249,21 @@ type physSkyAtmosphere struct {
 	// skyLightMinSin is minus the sine of the sun's elevation below a ground point's horizon at which the top of the atmosphere straight above it enters the planet's shadow; a ground point whose sun is lower gets no sky light.
 	skyLightMinSin float64
 
-	planetRadius, topRadius float64
-	observer                [3]float64
+	planetRadius, topRadius     float64
+	planetRadiusSq, topRadiusSq float64
+	observer                    [3]float64
 	// dip is the angle below the horizontal at which the observer's view first meets the ground.
 	dip float64
 
-	rayleigh                     [3]float64
-	rayleighHeight, mieHeight    float64
-	mieScattering, mieExtinction float64
-	mieG                         float64
-	ozone                        [3]float64
-	hasOzone                     bool
-	ozoneCenter, ozoneHalfWidth  float64
+	rayleigh                        [3]float64
+	rayleighHeight, mieHeight       float64
+	invRayleighHeight, invMieHeight float64
+	mieScattering, mieExtinction    float64
+	mieG                            float64
+	ozone                           [3]float64
+	hasOzone                        bool
+	ozoneCenter, ozoneHalfWidth     float64
+	invOzoneHalfWidth               float64
 }
 
 // physOpticalDepth holds the Rayleigh, Mie and ozone optical depths along a path, in density-weighted meters.
@@ -251,20 +277,25 @@ func newPhysSkyAtmosphere(p PhysicalSky) *physSkyAtmosphere {
 		atm = *p.Atmosphere
 	}
 	a := &physSkyAtmosphere{
-		sun:            physNormalize([3]float64{float64(p.SunDirection.X), float64(p.SunDirection.Y), float64(p.SunDirection.Z)}),
-		planetRadius:   atm.PlanetRadius,
-		topRadius:      atm.PlanetRadius + atm.AtmosphereHeight,
-		observer:       [3]float64{0, atm.PlanetRadius + atm.ObserverAltitude, 0},
-		rayleigh:       atm.RayleighScattering,
-		rayleighHeight: atm.RayleighScaleHeight,
-		mieHeight:      atm.MieScaleHeight,
-		mieScattering:  atm.MieScattering,
-		mieExtinction:  atm.MieScattering / physSkyMieAlbedo,
-		mieG:           atm.MieG,
-		ozone:          atm.OzoneAbsorption,
-		hasOzone:       atm.OzoneAbsorption != [3]float64{},
-		ozoneCenter:    atm.AtmosphereHeight * 5 / 12,
-		ozoneHalfWidth: atm.AtmosphereHeight / 4,
+		sun:               physNormalize([3]float64{float64(p.SunDirection.X), float64(p.SunDirection.Y), float64(p.SunDirection.Z)}),
+		planetRadius:      atm.PlanetRadius,
+		topRadius:         atm.PlanetRadius + atm.AtmosphereHeight,
+		planetRadiusSq:    atm.PlanetRadius * atm.PlanetRadius,
+		topRadiusSq:       (atm.PlanetRadius + atm.AtmosphereHeight) * (atm.PlanetRadius + atm.AtmosphereHeight),
+		observer:          [3]float64{0, atm.PlanetRadius + atm.ObserverAltitude, 0},
+		rayleigh:          atm.RayleighScattering,
+		rayleighHeight:    atm.RayleighScaleHeight,
+		mieHeight:         atm.MieScaleHeight,
+		invRayleighHeight: -1.0 / atm.RayleighScaleHeight,
+		invMieHeight:      -1.0 / atm.MieScaleHeight,
+		mieScattering:     atm.MieScattering,
+		mieExtinction:     atm.MieScattering / physSkyMieAlbedo,
+		mieG:              atm.MieG,
+		ozone:             atm.OzoneAbsorption,
+		hasOzone:          atm.OzoneAbsorption != [3]float64{},
+		ozoneCenter:       atm.AtmosphereHeight * 5 / 12,
+		ozoneHalfWidth:    atm.AtmosphereHeight / 4,
+		invOzoneHalfWidth: 4.0 / atm.AtmosphereHeight,
 	}
 	a.dip = math.Acos(a.planetRadius / a.observer[1])
 	shadow := a.planetRadius / a.topRadius
@@ -304,23 +335,32 @@ func (a *physSkyAtmosphere) groundHit(origin, dir [3]float64) (float64, bool) {
 
 // densities returns the Rayleigh and Mie densities at height h above the ground relative to ground level, and the ozone density relative to its peak (zero without ozone).
 func (a *physSkyAtmosphere) densities(h float64) (r, m, o float64) {
-	r = math.Exp(-h / a.rayleighHeight)
-	m = math.Exp(-h / a.mieHeight)
+	r = math.Exp(h * a.invRayleighHeight)
+	m = math.Exp(h * a.invMieHeight)
 	if a.hasOzone {
-		o = max(0, 1-math.Abs(h-a.ozoneCenter)/a.ozoneHalfWidth)
+		o = max(0, 1-math.Abs(h-a.ozoneCenter)*a.invOzoneHalfWidth)
 	}
 	return r, m, o
 }
 
 // lightOpticalDepth returns the optical depths from pos toward the sun, and false when the planet blocks the sun.
 func (a *physSkyAtmosphere) lightOpticalDepth(pos [3]float64) (od physOpticalDepth, lit bool) {
-	if _, hit := a.groundHit(pos, a.sun); hit {
+	b := physDot(pos, a.sun)
+	posLenSq := physDot(pos, pos)
+	discGround := b*b - (posLenSq - a.planetRadiusSq)
+	if discGround >= 0 && -b-math.Sqrt(discGround) > 0 {
 		return od, false
 	}
-	_, far, _ := physRaySphere(pos, a.sun, a.topRadius)
+	discTop := b*b - (posLenSq - a.topRadiusSq)
+	var far float64
+	if discTop >= 0 {
+		far = -b + math.Sqrt(discTop)
+	}
+	twoB := 2 * b
 	for i := range physSkyLightSamples {
 		t, ds := physSample(far, i, physSkyLightSamples)
-		dR, dM, dO := a.densities(physLen(physAdd(pos, physScale(a.sun, t))) - a.planetRadius)
+		h := math.Sqrt(max(posLenSq+t*(twoB+t), 0)) - a.planetRadius
+		dR, dM, dO := a.densities(h)
 		od.r += dR * ds
 		od.m += dM * ds
 		od.o += dO * ds
@@ -475,7 +515,13 @@ func (a *physSkyAtmosphere) buildLUT() *physSkyLUT {
 		l.band = new([physSkyLUTElevations][physSkyLUTAzimuths][3]float64)
 	}
 	sunAz := math.Atan2(a.sun[2], a.sun[0])
-	for i := range physSkyLUTElevations {
+	var cosAz, sinAz [physSkyLUTAzimuths]float64
+	for j := range physSkyLUTAzimuths {
+		s := float64(j) / (physSkyLUTAzimuths - 1)
+		az := sunAz + math.Pi*s*s
+		sinAz[j], cosAz[j] = math.Sincos(az)
+	}
+	buildRow := func(i int) {
 		t := float64(i) / (physSkyLUTElevations - 1)
 		up := math.Pi / 2 * t * t
 		down := -l.dip - (math.Pi/2-l.dip)*t*t
@@ -485,14 +531,40 @@ func (a *physSkyAtmosphere) buildLUT() *physSkyLUT {
 			down -= 1e-9
 			band += 1e-9
 		}
+		sinUp, cosUp := math.Sincos(up)
+		sinDown, cosDown := math.Sincos(down)
+		var sinBand, cosBand float64
+		if l.band != nil {
+			sinBand, cosBand = math.Sincos(band)
+		}
 		for j := range physSkyLUTAzimuths {
-			s := float64(j) / (physSkyLUTAzimuths - 1)
-			az := sunAz + math.Pi*s*s
-			l.upper[i][j] = a.scatter(a.observer, physDirection(up, az))
-			l.lower[i][j] = a.scatter(a.observer, physDirection(down, az))
+			ca, sa := cosAz[j], sinAz[j]
+			l.upper[i][j] = a.scatter(a.observer, [3]float64{cosUp * ca, sinUp, cosUp * sa})
+			l.lower[i][j] = a.scatter(a.observer, [3]float64{cosDown * ca, sinDown, cosDown * sa})
 			if l.band != nil {
-				l.band[i][j] = a.scatter(a.observer, physDirection(band, az))
+				l.band[i][j] = a.scatter(a.observer, [3]float64{cosBand * ca, sinBand, cosBand * sa})
 			}
+		}
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 1 {
+		nWorkers := min(workers, physSkyLUTElevations)
+		var wg sync.WaitGroup
+		wg.Add(nWorkers)
+		for wi := range nWorkers {
+			start := wi * physSkyLUTElevations / nWorkers
+			end := (wi + 1) * physSkyLUTElevations / nWorkers
+			go func(lo, hi int) {
+				defer wg.Done()
+				for i := lo; i < hi; i++ {
+					buildRow(i)
+				}
+			}(start, end)
+		}
+		wg.Wait()
+	} else {
+		for i := range physSkyLUTElevations {
+			buildRow(i)
 		}
 	}
 	return l
@@ -500,6 +572,10 @@ func (a *physSkyAtmosphere) buildLUT() *physSkyLUT {
 
 // lookup interpolates the table at unit dir for the unit sun direction sun.
 func (l *physSkyLUT) lookup(dir, sun [3]float64) [3]float64 {
+	return l.lookupWithSunHS(dir, sun, math.Hypot(sun[0], sun[2]))
+}
+
+func (l *physSkyLUT) lookupWithSunHS(dir, sun [3]float64, hs float64) [3]float64 {
 	elev := math.Asin(max(-1, min(1, dir[1])))
 	table := &l.upper
 	var te float64
@@ -514,7 +590,7 @@ func (l *physSkyLUT) lookup(dir, sun [3]float64) [3]float64 {
 		te = math.Sqrt(min((-elev-l.dip)/(math.Pi/2-l.dip), 1))
 	}
 	var phi float64
-	hd, hs := math.Hypot(dir[0], dir[2]), math.Hypot(sun[0], sun[2])
+	hd := math.Sqrt(dir[0]*dir[0] + dir[2]*dir[2])
 	if hd > 1e-9 && hs > 1e-9 {
 		phi = math.Acos(max(-1, min(1, (dir[0]*sun[0]+dir[2]*sun[2])/(hd*hs))))
 	}
@@ -525,13 +601,17 @@ func (l *physSkyLUT) lookup(dir, sun [3]float64) [3]float64 {
 	i0 := min(int(fe), physSkyLUTElevations-2)
 	j0 := min(int(fa), physSkyLUTAzimuths-2)
 	we, wa := fe-float64(i0), fa-float64(j0)
-	var out [3]float64
-	for c := range 3 {
-		top := table[i0][j0][c]*(1-wa) + table[i0][j0+1][c]*wa
-		bot := table[i0+1][j0][c]*(1-wa) + table[i0+1][j0+1][c]*wa
-		out[c] = top*(1-we) + bot*we
+	oneMinusWa := 1 - wa
+	oneMinusWe := 1 - we
+	c00 := table[i0][j0]
+	c01 := table[i0][j0+1]
+	c10 := table[i0+1][j0]
+	c11 := table[i0+1][j0+1]
+	return [3]float64{
+		(c00[0]*oneMinusWa+c01[0]*wa)*oneMinusWe + (c10[0]*oneMinusWa+c11[0]*wa)*we,
+		(c00[1]*oneMinusWa+c01[1]*wa)*oneMinusWe + (c10[1]*oneMinusWa+c11[1]*wa)*we,
+		(c00[2]*oneMinusWa+c01[2]*wa)*oneMinusWe + (c10[2]*oneMinusWa+c11[2]*wa)*we,
 	}
-	return out
 }
 
 // physSkyLimb returns the limb-darkened disk intensity at the fraction r in [0, 1] of the disk radius.

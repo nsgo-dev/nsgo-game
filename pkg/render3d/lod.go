@@ -303,13 +303,17 @@ func ProjectScreenRatio(bounds math3d.AABB, viewProj math3d.Mat4) float32 {
 	if bounds.Empty() {
 		return 0
 	}
+	return projectScreenRatioWithScaleY(bounds, viewProj, viewProj.Row(1).XYZ().Len())
+}
+
+func projectScreenRatioWithScaleY(bounds math3d.AABB, viewProj math3d.Mat4, scaleY float32) float32 {
 	radius := bounds.HalfExtents().Len()
 	if radius <= 0 {
 		return 0
 	}
 	center := bounds.Center()
-	clip := viewProj.MulVec4(center.Vec4(1))
-	if clip.W <= 1e-6 {
+	clipW := viewProj[3]*center.X + viewProj[7]*center.Y + viewProj[11]*center.Z + viewProj[15]
+	if clipW <= 1e-6 {
 		// The center is at or behind the camera while the bounds still reach
 		// the view (a floor or a giant body). Take the finest LOD rather than
 		// the coarsest; the frustum culls what is wholly behind (#546).
@@ -319,8 +323,7 @@ func ProjectScreenRatio(bounds math3d.AABB, viewProj math3d.Mat4) float32 {
 	// (f = cot(fovY/2) for perspective, 2/(top-bottom) for orthographic).
 	// A sphere of radius r projects to NDC height 2*(scaleY*r)/w, which is
 	// (scaleY*r)/w of the [-1, 1] viewport height.
-	scaleY := viewProj.Row(1).XYZ().Len()
-	ratio := (scaleY * radius) / clip.W
+	ratio := (scaleY * radius) / clipW
 	return math3d.Clamp(ratio, 0, 1)
 }
 

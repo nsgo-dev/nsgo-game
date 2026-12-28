@@ -3,6 +3,8 @@ package render3d
 import (
 	"fmt"
 	"math"
+	"runtime"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -107,18 +109,34 @@ func studioEnvironmentHDRCubemap(faceSize int, inverse *math3d.Mat4) (*HDRCubema
 		return nil, err
 	}
 	invSize := 1.0 / float64(faceSize)
-	for face := range gpu.CubeFace(ProbeCubeFaceCount) {
+	runFace := func(face gpu.CubeFace) {
 		dst := cm.Faces[face]
 		for py := range faceSize {
 			v := float32((float64(py) + 0.5) * invSize)
+			row := dst[py*faceSize : (py+1)*faceSize]
 			for px := range faceSize {
 				u := float32((float64(px) + 0.5) * invSize)
 				d := CubeFaceDirection(face, u, v)
 				if inverse != nil {
 					d = inverse.TransformDir(d)
 				}
-				dst[py*faceSize+px] = evaluateStudioDirection(d)
+				row[px] = evaluateStudioDirection(d)
 			}
+		}
+	}
+	if faceSize >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range gpu.CubeFace(ProbeCubeFaceCount) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(ProbeCubeFaceCount) {
+			runFace(f)
 		}
 	}
 	return cm, nil

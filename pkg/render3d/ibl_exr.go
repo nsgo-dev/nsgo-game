@@ -180,8 +180,25 @@ func DecodeEXRImage(r io.Reader) (*FloatImage, error) {
 		return nil
 	}, func(y, slot int, c exrChannel, samples []byte) error {
 		row := img.Pix[y*img.Stride : (y+1)*img.Stride]
-		for x := range img.Rect.Dx() {
-			v := exrSample(c, samples, x)
+		w := img.Rect.Dx()
+		if w == 0 {
+			return nil
+		}
+		_ = row[(w-1)*4+slot]
+		if c.pixelType == exrHalf {
+			_ = samples[w*2-1]
+			for x := range w {
+				v := float16ToFloat32(binary.LittleEndian.Uint16(samples[x*2:]))
+				if !finite(v) {
+					return fmt.Errorf("EXR channel %q sample at (%d, %d) is %v; data textures need finite values", c.name, x, y, v)
+				}
+				row[x*4+slot] = v
+			}
+			return nil
+		}
+		_ = samples[w*4-1]
+		for x := range w {
+			v := math.Float32frombits(binary.LittleEndian.Uint32(samples[x*4:]))
 			if !finite(v) {
 				return fmt.Errorf("EXR channel %q sample at (%d, %d) is %v; data textures need finite values", c.name, x, y, v)
 			}
@@ -205,8 +222,21 @@ func decodeEXR(data []byte) (*HDRImage, error) {
 		return nil
 	}, func(y, slot int, c exrChannel, samples []byte) error {
 		dst := img.RGB[y*img.Width : (y+1)*img.Width]
-		for x := range dst {
-			dst[x][slot] = exrRadiance(exrSample(c, samples, x))
+		w := len(dst)
+		if w == 0 {
+			return nil
+		}
+		_ = dst[w-1]
+		if c.pixelType == exrHalf {
+			_ = samples[w*2-1]
+			for x := range w {
+				dst[x][slot] = exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(samples[x*2:])))
+			}
+			return nil
+		}
+		_ = samples[w*4-1]
+		for x := range w {
+			dst[x][slot] = exrRadiance(math.Float32frombits(binary.LittleEndian.Uint32(samples[x*4:])))
 		}
 		return nil
 	})
@@ -214,14 +244,6 @@ func decodeEXR(data []byte) (*HDRImage, error) {
 		return nil, err
 	}
 	return img, nil
-}
-
-// exrSample returns sample x of one scanline of channel c.
-func exrSample(c exrChannel, samples []byte, x int) float32 {
-	if c.pixelType == exrHalf {
-		return float16ToFloat32(binary.LittleEndian.Uint16(samples[x*2:]))
-	}
-	return math.Float32frombits(binary.LittleEndian.Uint32(samples[x*4:]))
 }
 
 // decodeEXRScanlines decodes the single-part scanline OpenEXR file data and hands the samples of the channels named in want to emit, one scanline of one channel at a time: y counts from the top of the data window and slot is the channel's index in want. Before the first scanline it calls begin with the image size, which of want the file has, and the names of all its channels, after bounding the decoded size at outPixelBytes per pixel. A wanted channel must be HALF or FLOAT.
@@ -355,6 +377,13 @@ func decodeEXRScanlines(data []byte, want []string, outPixelBytes int64, begin f
 	raw := make([]byte, lineBytes*min(linesPerChunk, height))
 	var scratch []byte
 	var piz *pizDecoder
+	var zr io.ReadCloser
+	var zsrc bytes.Reader
+	defer func() {
+		if zr != nil {
+			_ = zr.Close()
+		}
+	}()
 	for ci := range chunks {
 		off := binary.LittleEndian.Uint64(table[ci*8:])
 		if off < uint64(tableEnd) || off > uint64(len(data))-8 {
@@ -393,7 +422,7 @@ func decodeEXRScanlines(data []byte, want []string, outPixelBytes int64, begin f
 			if compression == exrRLE {
 				err = exrUnRLE(payload, tmp)
 			} else {
-				err = exrUnzip(payload, tmp)
+				err = exrUnzipReuse(&zr, &zsrc, payload, tmp)
 			}
 			if err != nil {
 				return fmt.Errorf("EXR chunk %d: %s: %w", ci, exrCompressionName(byte(compression)), err)
@@ -429,12 +458,20 @@ func exrRadiance(v float32) float32 {
 	return v
 }
 
-func exrUnzip(in, out []byte) error {
-	zr, err := zlib.NewReader(bytes.NewReader(in))
-	if err != nil {
-		return err
+func exrUnzipReuse(zr *io.ReadCloser, src *bytes.Reader, in, out []byte) error {
+	src.Reset(in)
+	if *zr == nil {
+		r, err := zlib.NewReader(src)
+		if err != nil {
+			return err
+		}
+		*zr = r
+	} else {
+		if err := (*zr).(zlib.Resetter).Reset(src, nil); err != nil {
+			return err
+		}
 	}
-	if _, err := io.ReadFull(zr, out); err != nil {
+	if _, err := io.ReadFull(*zr, out); err != nil {
 		return fmt.Errorf("inflate %d bytes: %w", len(out), err)
 	}
 	return nil
@@ -472,16 +509,30 @@ func exrUnRLE(in, out []byte) error {
 
 // exrUnpredict reverses the byte delta predictor and the split into even and odd bytes that RLE and ZIP apply before compressing.
 func exrUnpredict(t, out []byte) {
-	for i := 1; i < len(t); i++ {
-		t[i] = t[i-1] + t[i] - 128
+	n := len(t)
+	if n == 0 {
+		return
 	}
-	half := (len(t) + 1) / 2
-	for i := range out {
-		if i&1 == 0 {
-			out[i] = t[i/2]
-		} else {
-			out[i] = t[half+i/2]
+	prev := t[0]
+	for i := 1; i < n; i++ {
+		prev = prev + t[i] - 128
+		t[i] = prev
+	}
+	half := (n + 1) / 2
+	lo := t[:half]
+	hi := t[half:]
+	pairs := len(hi)
+	_ = out[n-1]
+	if pairs > 0 {
+		_ = lo[pairs-1]
+		_ = hi[pairs-1]
+		for i := range pairs {
+			out[i*2] = lo[i]
+			out[i*2+1] = hi[i]
 		}
+	}
+	if n&1 != 0 {
+		out[n-1] = lo[pairs]
 	}
 }
 

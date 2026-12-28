@@ -1993,9 +1993,23 @@ func ReadCSMDepthAtlas(dev *gpu.Device, csm *CascadedShadowMap) (CSMDepthAtlas, 
 }
 
 func encodeMat4Into(dst []byte, m math3d.Mat4) {
-	for i, v := range m {
-		binary.LittleEndian.PutUint32(dst[i*4:], math.Float32bits(v))
-	}
+	_ = dst[63]
+	binary.LittleEndian.PutUint32(dst[0:4], math.Float32bits(m[0]))
+	binary.LittleEndian.PutUint32(dst[4:8], math.Float32bits(m[1]))
+	binary.LittleEndian.PutUint32(dst[8:12], math.Float32bits(m[2]))
+	binary.LittleEndian.PutUint32(dst[12:16], math.Float32bits(m[3]))
+	binary.LittleEndian.PutUint32(dst[16:20], math.Float32bits(m[4]))
+	binary.LittleEndian.PutUint32(dst[20:24], math.Float32bits(m[5]))
+	binary.LittleEndian.PutUint32(dst[24:28], math.Float32bits(m[6]))
+	binary.LittleEndian.PutUint32(dst[28:32], math.Float32bits(m[7]))
+	binary.LittleEndian.PutUint32(dst[32:36], math.Float32bits(m[8]))
+	binary.LittleEndian.PutUint32(dst[36:40], math.Float32bits(m[9]))
+	binary.LittleEndian.PutUint32(dst[40:44], math.Float32bits(m[10]))
+	binary.LittleEndian.PutUint32(dst[44:48], math.Float32bits(m[11]))
+	binary.LittleEndian.PutUint32(dst[48:52], math.Float32bits(m[12]))
+	binary.LittleEndian.PutUint32(dst[52:56], math.Float32bits(m[13]))
+	binary.LittleEndian.PutUint32(dst[56:60], math.Float32bits(m[14]))
+	binary.LittleEndian.PutUint32(dst[60:64], math.Float32bits(m[15]))
 }
 
 // finiteMat4 reports whether every element of m is finite, so it can serve as a map key that compares equal to itself.

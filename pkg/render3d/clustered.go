@@ -692,23 +692,22 @@ func (g *ClusterGrid) BuildFrustum(proj math3d.Mat4, near, far float32) bool {
 	invTX := 2.0 / float32(txN)
 	invTY := 2.0 / float32(tyN)
 
-	// Unproject a screen-NDC corner (nx, ny) onto view plane z = -depth using invProj.
-	unprojectAtDepth := func(nx, ny, depth float32) math3d.Vec3 {
-		z := -depth
-		clipZ := proj[10]*z + proj[14]
-		clipW := proj[11]*z + proj[15]
-		if clipW == 0 {
-			return math3d.Vec3{Z: z}
-		}
-		ndcZ := clipZ / clipW
-		p := invProj.TransformPoint(math3d.Vec3{X: nx, Y: ny, Z: ndcZ})
-		p.Z = z
-		return p
-	}
-
 	for s := range slices {
 		z0 := g.sliceDepths[s]
 		z1 := g.sliceDepths[s+1]
+		negZ0 := -z0
+		negZ1 := -z1
+		w0 := proj[11]*negZ0 + proj[15]
+		w1 := proj[11]*negZ1 + proj[15]
+		hasW0 := w0 != 0
+		hasW1 := w1 != 0
+		var ndcZ0, ndcZ1 float32
+		if hasW0 {
+			ndcZ0 = (proj[10]*negZ0 + proj[14]) / w0
+		}
+		if hasW1 {
+			ndcZ1 = (proj[10]*negZ1 + proj[14]) / w1
+		}
 		sliceBase := s * tyN * txN
 		for ty := range tyN {
 			ndcYTop := 1.0 - float32(ty)*invTY
@@ -718,14 +717,21 @@ func (g *ClusterGrid) BuildFrustum(proj math3d.Mat4, near, far float32) bool {
 				ndcXL := -1.0 + float32(tx)*invTX
 				ndcXR := -1.0 + float32(tx+1)*invTX
 
-				c0 := unprojectAtDepth(ndcXL, ndcYBot, z0)
-				c1 := unprojectAtDepth(ndcXR, ndcYBot, z0)
-				c2 := unprojectAtDepth(ndcXL, ndcYTop, z0)
-				c3 := unprojectAtDepth(ndcXR, ndcYTop, z0)
-				c4 := unprojectAtDepth(ndcXL, ndcYBot, z1)
-				c5 := unprojectAtDepth(ndcXR, ndcYBot, z1)
-				c6 := unprojectAtDepth(ndcXL, ndcYTop, z1)
-				c7 := unprojectAtDepth(ndcXR, ndcYTop, z1)
+				var c0, c1, c2, c3, c4, c5, c6, c7 math3d.Vec3
+				if hasW0 {
+					c0 = invProj.TransformPoint(math3d.Vec3{X: ndcXL, Y: ndcYBot, Z: ndcZ0})
+					c1 = invProj.TransformPoint(math3d.Vec3{X: ndcXR, Y: ndcYBot, Z: ndcZ0})
+					c2 = invProj.TransformPoint(math3d.Vec3{X: ndcXL, Y: ndcYTop, Z: ndcZ0})
+					c3 = invProj.TransformPoint(math3d.Vec3{X: ndcXR, Y: ndcYTop, Z: ndcZ0})
+				}
+				c0.Z, c1.Z, c2.Z, c3.Z = negZ0, negZ0, negZ0, negZ0
+				if hasW1 {
+					c4 = invProj.TransformPoint(math3d.Vec3{X: ndcXL, Y: ndcYBot, Z: ndcZ1})
+					c5 = invProj.TransformPoint(math3d.Vec3{X: ndcXR, Y: ndcYBot, Z: ndcZ1})
+					c6 = invProj.TransformPoint(math3d.Vec3{X: ndcXL, Y: ndcYTop, Z: ndcZ1})
+					c7 = invProj.TransformPoint(math3d.Vec3{X: ndcXR, Y: ndcYTop, Z: ndcZ1})
+				}
+				c4.Z, c5.Z, c6.Z, c7.Z = negZ1, negZ1, negZ1, negZ1
 
 				minV := c0.Min(c1).Min(c2).Min(c3).Min(c4).Min(c5).Min(c6).Min(c7)
 				maxV := c0.Max(c1).Max(c2).Max(c3).Max(c4).Max(c5).Max(c6).Max(c7)
@@ -838,30 +844,63 @@ func (g *ClusterGrid) AssignLights(view, proj math3d.Mat4, near, far float32, li
 		}
 
 		rSq := sphereRadius * sphereRadius
+		cosOuterSq := cosOuter * cosOuter
+		sinOuterSq := sinOuter * sinOuter
+		checkCone := isSpot && cosOuter > 0
+		scX, scY, scZ := sphereCenter.X, sphereCenter.Y, sphereCenter.Z
+		aabbs := g.aabbs
+		spheres := g.spheres
+		counts := g.clusterCounts
+		trunc := g.clusterTrunc
+		scratch := g.scratchIndices
 		anyCell := false
 		for s := sliceMin; s <= sliceMax; s++ {
+			// Every cell in depth slice s shares exact Z bounds [-sliceDepths[s+1], -sliceDepths[s]].
+			minZ := -g.sliceDepths[s+1]
+			maxZ := -g.sliceDepths[s]
+			var dz float32
+			if scZ < minZ {
+				dz = scZ - minZ
+			} else if scZ > maxZ {
+				dz = scZ - maxZ
+			}
+			dzSq := dz * dz
+			if dzSq > rSq {
+				continue
+			}
 			sliceBase := s * tilesY * tilesX
 			for ty := tyMin; ty <= tyMax; ty++ {
 				rowBase := sliceBase + ty*tilesX
 				for tx := txMin; tx <= txMax; tx++ {
 					cIdx := rowBase + tx
-					box := g.aabbs[cIdx]
-					if !sphereIntersectsAABBSq(sphereCenter, rSq, box) {
+					box := aabbs[cIdx]
+					var dx, dy float32
+					if scX < box.Min.X {
+						dx = scX - box.Min.X
+					} else if scX > box.Max.X {
+						dx = scX - box.Max.X
+					}
+					if scY < box.Min.Y {
+						dy = scY - box.Min.Y
+					} else if scY > box.Max.Y {
+						dy = scY - box.Max.Y
+					}
+					if dx*dx+dy*dy+dzSq > rSq {
 						continue
 					}
-					if isSpot && cosOuter > 0 {
-						sp := g.spheres[cIdx]
-						if !spotConeIntersectsSphere(posV, dirV, l.Range, cosOuter, sinOuter, sp.center, sp.radius) {
+					if checkCone {
+						sp := spheres[cIdx]
+						if !spotConeIntersectsSpherePre(posV, dirV, l.Range, cosOuter, sinOuter, cosOuterSq, sinOuterSq, sp.center, sp.radius) {
 							continue
 						}
 					}
 					anyCell = true
-					cnt := int(g.clusterCounts[cIdx])
+					cnt := int(counts[cIdx])
 					if cnt < maxPerCluster {
-						g.scratchIndices[cIdx*maxPerCluster+cnt] = lightIdx
-						g.clusterCounts[cIdx] = uint32(cnt + 1)
+						scratch[cIdx*maxPerCluster+cnt] = lightIdx
+						counts[cIdx] = uint32(cnt + 1)
 					} else {
-						g.clusterTrunc[cIdx] = true
+						trunc[cIdx] = true
 					}
 				}
 			}
@@ -877,42 +916,35 @@ func (g *ClusterGrid) AssignLights(view, proj math3d.Mat4, near, far float32, li
 
 	stats.VisibleLights = len(g.activeLights)
 
-	// Compact scratch lists into contiguous lightIndices + offsets table.
-	var total int
+	// Single-pass compaction into contiguous lightIndices + offsets table.
+	lightIndices := g.lightIndices[:0]
+	offsets := g.offsets
+	counts := g.clusterCounts
+	trunc := g.clusterTrunc
+	scratch := g.scratchIndices
 	for cIdx := range numClusters {
-		cnt := int(g.clusterCounts[cIdx])
-		if g.clusterTrunc[cIdx] {
+		cnt := int(counts[cIdx])
+		if trunc[cIdx] {
 			stats.TruncatedClusters++
 		}
 		if cnt == 0 {
-			g.offsets[cIdx] = ClusterOffsetCount{}
+			offsets[cIdx] = ClusterOffsetCount{}
 			continue
 		}
 		stats.ActiveClusters++
 		if cnt > stats.MaxClusterLights {
 			stats.MaxClusterLights = cnt
 		}
-		g.offsets[cIdx] = ClusterOffsetCount{
-			Offset: uint32(total),
+		off := len(lightIndices)
+		offsets[cIdx] = ClusterOffsetCount{
+			Offset: uint32(off),
 			Count:  uint32(cnt),
 		}
-		total += cnt
-	}
-
-	if cap(g.lightIndices) < total {
-		g.lightIndices = make([]uint32, total)
-	} else {
-		g.lightIndices = g.lightIndices[:total]
-	}
-	for cIdx := range numClusters {
-		cnt := int(g.clusterCounts[cIdx])
-		if cnt == 0 {
-			continue
-		}
-		off := int(g.offsets[cIdx].Offset)
 		srcOff := cIdx * maxPerCluster
-		copy(g.lightIndices[off:off+cnt], g.scratchIndices[srcOff:srcOff+cnt])
+		lightIndices = append(lightIndices, scratch[srcOff:srcOff+cnt]...)
 	}
+	g.lightIndices = lightIndices
+	total := len(lightIndices)
 
 	stats.TotalAssignments = total
 	if stats.ActiveClusters > 0 {
@@ -952,9 +984,15 @@ func spotConeIntersectsAABB(apex, dir math3d.Vec3, lightRange, cosOuter, sinOute
 
 // spotConeIntersectsSphere conservatively tests whether a spotlight cone (cosOuter > 0) intersects a sphere (center, radius) without any square roots. Guaranteed zero false negatives.
 func spotConeIntersectsSphere(apex, dir math3d.Vec3, lightRange, cosOuter, sinOuter float32, center math3d.Vec3, radius float32) bool {
-	v := center.Sub(apex)
-	vLenSq := v.LenSq()
-	v1Len := v.Dot(dir)
+	return spotConeIntersectsSpherePre(apex, dir, lightRange, cosOuter, sinOuter, cosOuter*cosOuter, sinOuter*sinOuter, center, radius)
+}
+
+func spotConeIntersectsSpherePre(apex, dir math3d.Vec3, lightRange, cosOuter, sinOuter, cosOuterSq, sinOuterSq float32, center math3d.Vec3, radius float32) bool {
+	vx := center.X - apex.X
+	vy := center.Y - apex.Y
+	vz := center.Z - apex.Z
+	vLenSq := vx*vx + vy*vy + vz*vz
+	v1Len := vx*dir.X + vy*dir.Y + vz*dir.Z
 
 	if v1Len < -radius || v1Len > lightRange+radius {
 		return false
@@ -967,17 +1005,17 @@ func spotConeIntersectsSphere(apex, dir math3d.Vec3, lightRange, cosOuter, sinOu
 
 	if v1Len < 0 {
 		v1Cos := -v1Len * cosOuter
-		if perpSq*(sinOuter*sinOuter) <= v1Cos*v1Cos {
+		if perpSq*sinOuterSq <= v1Cos*v1Cos {
 			return vLenSq <= radius*radius
 		}
 		rhs := radius + v1Len*sinOuter
 		if rhs < 0 {
 			return false
 		}
-		return perpSq*(cosOuter*cosOuter) <= rhs*rhs
+		return perpSq*cosOuterSq <= rhs*rhs
 	}
 	rhs := radius + v1Len*sinOuter
-	return perpSq*(cosOuter*cosOuter) <= rhs*rhs
+	return perpSq*cosOuterSq <= rhs*rhs
 }
 
 // projectSphereTiles computes a conservative [txMin..txMax] x [tyMin..tyMax] screen-tile rectangle for a view-space bounding sphere.
@@ -995,47 +1033,82 @@ func projectSphereTiles(proj math3d.Mat4, isPersp bool, near, far float32, cente
 		zMax = -near
 	}
 
-	xs := [2]float32{center.X - radius, center.X + radius}
-	ys := [2]float32{center.Y - radius, center.Y + radius}
-	zs := [2]float32{zMin, zMax}
+	x0, y0 := center.X-radius, center.Y-radius
+	diam := radius * 2
+	dzSpan := zMax - zMin
+	base := math3d.Vec4{
+		X: proj[0]*x0 + proj[4]*y0 + proj[8]*zMin + proj[12],
+		Y: proj[1]*x0 + proj[5]*y0 + proj[9]*zMin + proj[13],
+		W: proj[3]*x0 + proj[7]*y0 + proj[11]*zMin + proj[15],
+	}
+	dxX, dxY, dxW := proj[0]*diam, proj[1]*diam, proj[3]*diam
+	dyX, dyY, dyW := proj[4]*diam, proj[5]*diam, proj[7]*diam
+	dzX, dzY, dzW := proj[8]*dzSpan, proj[9]*dzSpan, proj[11]*dzSpan
 
-	minX, maxX := float32(math.Inf(1)), float32(math.Inf(-1))
-	minY, maxY := float32(math.Inf(1)), float32(math.Inf(-1))
+	c0X, c0Y, c0W := base.X, base.Y, base.W
+	c1X, c1Y, c1W := c0X+dxX, c0Y+dxY, c0W+dxW
+	c2X, c2Y, c2W := c0X+dyX, c0Y+dyY, c0W+dyW
+	c3X, c3Y, c3W := c1X+dyX, c1Y+dyY, c1W+dyW
+	c4X, c4Y, c4W := c0X+dzX, c0Y+dzY, c0W+dzW
+	c5X, c5Y, c5W := c1X+dzX, c1Y+dzY, c1W+dzW
+	c6X, c6Y, c6W := c2X+dzX, c2Y+dzY, c2W+dzW
+	c7X, c7Y, c7W := c3X+dzX, c3Y+dzY, c3W+dzW
 
-	for _, x := range xs {
-		for _, y := range ys {
-			for _, z := range zs {
-				clip := proj.MulVec4(math3d.Vec4{X: x, Y: y, Z: z, W: 1})
-				if clip.W <= 1e-6 {
-					return 0, tilesX - 1, 0, tilesY - 1, true
-				}
-				invW := 1.0 / clip.W
-				nx := clip.X * invW
-				ny := clip.Y * invW
-				if nx < minX {
-					minX = nx
-				}
-				if nx > maxX {
-					maxX = nx
-				}
-				if ny < minY {
-					minY = ny
-				}
-				if ny > maxY {
-					maxY = ny
-				}
-			}
+	if c0W <= 1e-6 || c1W <= 1e-6 || c2W <= 1e-6 || c3W <= 1e-6 ||
+		c4W <= 1e-6 || c5W <= 1e-6 || c6W <= 1e-6 || c7W <= 1e-6 {
+		return 0, tilesX - 1, 0, tilesY - 1, true
+	}
+
+	invW := 1.0 / c0W
+	minX := c0X * invW
+	maxX := minX
+	minY := c0Y * invW
+	maxY := minY
+
+	update := func(cx, cy, cw float32) {
+		iw := 1.0 / cw
+		nx := cx * iw
+		ny := cy * iw
+		if nx < minX {
+			minX = nx
+		} else if nx > maxX {
+			maxX = nx
+		}
+		if ny < minY {
+			minY = ny
+		} else if ny > maxY {
+			maxY = ny
 		}
 	}
+	update(c1X, c1Y, c1W)
+	update(c2X, c2Y, c2W)
+	update(c3X, c3Y, c3W)
+	update(c4X, c4Y, c4W)
+	update(c5X, c5Y, c5W)
+	update(c6X, c6Y, c6W)
+	update(c7X, c7Y, c7W)
 
 	if maxX < -1 || minX > 1 || maxY < -1 || minY > 1 {
 		return 0, 0, 0, 0, false
 	}
 
-	txMin = clusterClampInt(int(math.Floor(float64((minX+1)*0.5*float32(tilesX)))), 0, tilesX-1)
-	txMax = clusterClampInt(int(math.Floor(float64((maxX+1)*0.5*float32(tilesX)))), 0, tilesX-1)
-	tyMin = clusterClampInt(int(math.Floor(float64((1-maxY)*0.5*float32(tilesY)))), 0, tilesY-1)
-	tyMax = clusterClampInt(int(math.Floor(float64((1-minY)*0.5*float32(tilesY)))), 0, tilesY-1)
+	if minX < -1 {
+		minX = -1
+	}
+	if maxX > 1 {
+		maxX = 1
+	}
+	if minY < -1 {
+		minY = -1
+	}
+	if maxY > 1 {
+		maxY = 1
+	}
+
+	txMin = min(int((minX+1)*0.5*float32(tilesX)), tilesX-1)
+	txMax = min(int((maxX+1)*0.5*float32(tilesX)), tilesX-1)
+	tyMin = min(int((1-maxY)*0.5*float32(tilesY)), tilesY-1)
+	tyMax = min(int((1-minY)*0.5*float32(tilesY)), tilesY-1)
 	return txMin, txMax, tyMin, tyMax, true
 }
 

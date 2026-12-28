@@ -8,8 +8,10 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -516,11 +518,22 @@ func DecodeHDR(r io.Reader) (*HDRImage, error) {
 		return nil, fmt.Errorf("%w: scanline 0: %w", ErrInvalidCubemap, err)
 	}
 
+	// Precompute RGBE exponent scale table once per image (256 entries vs per-pixel math.Ldexp).
+	var expScale [256]float64
+	for e := 1; e < 256; e++ {
+		expScale[e] = math.Ldexp(1.0, e-(128+8)) * invExposure
+	}
+	const maxSafeScale = math.MaxFloat32 / 255.0
+
 	scan := make([]byte, width*4)
+	chR := scan[0:width]
+	chG := scan[width : width*2]
+	chB := scan[width*2 : width*3]
+	chE := scan[width*3 : width*4]
 	totalPixels := width * height
 	var rgb [][3]float32
 	for row := range height {
-		if err := readHDRScanline(br, scan, width); err != nil {
+		if err := readHDRScanlinePlanar(br, scan, width); err != nil {
 			return nil, fmt.Errorf("%w: scanline %d: %w", ErrInvalidCubemap, row, err)
 		}
 		need := (row + 1) * width
@@ -542,16 +555,57 @@ func DecodeHDR(r io.Reader) (*HDRImage, error) {
 		}
 		rowOff := row * width
 		rgb = rgb[:need]
-		for col := range width {
-			dstX := col
-			if flipX {
-				dstX = width - 1 - col
+		dstRow := rgb[rowOff : rowOff+width]
+		_ = chR[width-1]
+		_ = chG[width-1]
+		_ = chB[width-1]
+		_ = chE[width-1]
+		_ = dstRow[width-1]
+		if !flipX {
+			for col := range width {
+				eB := chE[col]
+				if eB == 0 {
+					dstRow[col] = [3]float32{}
+					continue
+				}
+				sc := expScale[eB]
+				if sc <= maxSafeScale {
+					dstRow[col] = [3]float32{
+						float32(float64(chR[col]) * sc),
+						float32(float64(chG[col]) * sc),
+						float32(float64(chB[col]) * sc),
+					}
+				} else {
+					dstRow[col] = [3]float32{
+						clampFiniteFloat32(float64(chR[col]) * sc),
+						clampFiniteFloat32(float64(chG[col]) * sc),
+						clampFiniteFloat32(float64(chB[col]) * sc),
+					}
+				}
 			}
-			rB := scan[col*4+0]
-			gB := scan[col*4+1]
-			bB := scan[col*4+2]
-			eB := scan[col*4+3]
-			rgb[rowOff+dstX] = rgbeToLinearRGB(rB, gB, bB, eB, invExposure)
+		} else {
+			last := width - 1
+			for col := range width {
+				eB := chE[col]
+				if eB == 0 {
+					dstRow[last-col] = [3]float32{}
+					continue
+				}
+				sc := expScale[eB]
+				if sc <= maxSafeScale {
+					dstRow[last-col] = [3]float32{
+						float32(float64(chR[col]) * sc),
+						float32(float64(chG[col]) * sc),
+						float32(float64(chB[col]) * sc),
+					}
+				} else {
+					dstRow[last-col] = [3]float32{
+						clampFiniteFloat32(float64(chR[col]) * sc),
+						clampFiniteFloat32(float64(chG[col]) * sc),
+						clampFiniteFloat32(float64(chB[col]) * sc),
+					}
+				}
+			}
 		}
 	}
 	if flipY {
@@ -662,7 +716,9 @@ func readHDRLine(br *bufio.Reader, remaining *int) (string, error) {
 	}
 }
 
-func readHDRScanline(br *bufio.Reader, dst []byte, width int) error {
+// readHDRScanlinePlanar decodes one Radiance RGBE scanline into four contiguous
+// planar channel slices inside dst (length 4*width): R=[0:w], G=[w:2w], B=[2w:3w], E=[3w:4w].
+func readHDRScanlinePlanar(br *bufio.Reader, dst []byte, width int) error {
 	var head [4]byte
 	if _, err := io.ReadFull(br, head[:]); err != nil {
 		return err
@@ -674,6 +730,7 @@ func readHDRScanline(br *bufio.Reader, dst []byte, width int) error {
 			return fmt.Errorf("RLE scanline width %d does not match header width %d", scanW, width)
 		}
 		for ch := range 4 {
+			chDst := dst[ch*width : (ch+1)*width]
 			x := 0
 			for x < width {
 				code, err := br.ReadByte()
@@ -689,23 +746,20 @@ func readHDRScanline(br *bufio.Reader, dst []byte, width int) error {
 					if err != nil {
 						return err
 					}
-					for range count {
-						dst[x*4+ch] = val
-						x++
+					run := chDst[x : x+count]
+					for i := range run {
+						run[i] = val
 					}
+					x += count
 				} else {
 					count := int(code)
 					if count == 0 || x+count > width {
 						return fmt.Errorf("invalid RLE literal length %d at x=%d (width %d)", count, x, width)
 					}
-					for range count {
-						val, err := br.ReadByte()
-						if err != nil {
-							return err
-						}
-						dst[x*4+ch] = val
-						x++
+					if _, err := io.ReadFull(br, chDst[x:x+count]); err != nil {
+						return err
 					}
+					x += count
 				}
 			}
 		}
@@ -713,7 +767,11 @@ func readHDRScanline(br *bufio.Reader, dst []byte, width int) error {
 	}
 
 	// Uncompressed or old-style RLE scanline.
-	copy(dst[0:4], head[:])
+	chR := dst[0:width]
+	chG := dst[width : width*2]
+	chB := dst[width*2 : width*3]
+	chE := dst[width*3 : width*4]
+	chR[0], chG[0], chB[0], chE[0] = head[0], head[1], head[2], head[3]
 	x := 1
 	rleShift := uint(0)
 	for x < width {
@@ -729,14 +787,15 @@ func readHDRScanline(br *bufio.Reader, dst []byte, width int) error {
 			if count <= 0 || count > width-x {
 				return fmt.Errorf("invalid old-style RLE run length %d at x=%d (width %d)", count, x, width)
 			}
-			prev := dst[(x-1)*4 : x*4]
-			for range count {
-				copy(dst[x*4:x*4+4], prev)
-				x++
+			pr, pg, pb, pe := chR[x-1], chG[x-1], chB[x-1], chE[x-1]
+			end := x + count
+			for k := x; k < end; k++ {
+				chR[k], chG[k], chB[k], chE[k] = pr, pg, pb, pe
 			}
+			x = end
 			rleShift += 8
 		} else {
-			copy(dst[x*4:x*4+4], p[:])
+			chR[x], chG[x], chB[x], chE[x] = p[0], p[1], p[2], p[3]
 			x++
 			rleShift = 0
 		}
@@ -781,18 +840,6 @@ func writeHDRRLEChannel(bw *bufio.Writer, data []byte) error {
 		}
 	}
 	return nil
-}
-
-func rgbeToLinearRGB(r, g, b, e byte, invExposure float64) [3]float32 {
-	if e == 0 {
-		return [3]float32{}
-	}
-	scale := math.Ldexp(1.0, int(e)-(128+8)) * invExposure
-	return [3]float32{
-		clampFiniteFloat32(float64(r) * scale),
-		clampFiniteFloat32(float64(g) * scale),
-		clampFiniteFloat32(float64(b) * scale),
-	}
 }
 
 func clampFiniteFloat32(v float64) float32 {
@@ -1041,10 +1088,11 @@ func gradientSkyHDRCubemap(zenith, horizon, ground [3]float32, faceSize int, inv
 		return nil, err
 	}
 	invSize := 1.0 / float64(faceSize)
-	for face := range gpu.CubeFace(6) {
+	runFace := func(face gpu.CubeFace) {
 		dst := cm.Faces[face]
 		for py := range faceSize {
 			v := float32((float64(py) + 0.5) * invSize)
+			row := dst[py*faceSize : (py+1)*faceSize]
 			for px := range faceSize {
 				u := float32((float64(px) + 0.5) * invSize)
 				d := CubeFaceDirection(face, u, v)
@@ -1059,8 +1107,23 @@ func gradientSkyHDRCubemap(zenith, horizon, ground [3]float32, faceSize int, inv
 					t := math.Pow(clamp64(float64(-d.Y), 0, 1), 0.45)
 					col = lerpRGB64(horizon, ground, t)
 				}
-				dst[py*faceSize+px] = [3]float32{float32(col[0]), float32(col[1]), float32(col[2])}
+				row[px] = [3]float32{float32(col[0]), float32(col[1]), float32(col[2])}
 			}
+		}
+	}
+	if faceSize >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range gpu.CubeFace(6) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(6) {
+			runFace(f)
 		}
 	}
 	return cm, nil
@@ -1162,20 +1225,22 @@ func ProceduralSkyHDRCubemap(sky ProceduralSky, faceSize int) (*HDRCubemap, erro
 
 	hasSun := sky.hasSunDisk()
 	var sunTo [3]float64
-	var innerAngle, outerAngle float64
+	var innerAngle, outerAngle, cosOuterAngle float64
 	if hasSun {
 		sx, sy, sz := float64(sky.SunDir.X), float64(sky.SunDir.Y), float64(sky.SunDir.Z)
 		invLen := -1.0 / math.Sqrt(sx*sx+sy*sy+sz*sz)
 		sunTo = [3]float64{sx * invLen, sy * invLen, sz * invLen}
 		outerAngle = float64(sky.SunAngularRadius)
 		innerAngle = outerAngle * 0.75
+		cosOuterAngle = math.Cos(outerAngle)
 	}
 
 	invSize := 1.0 / float64(faceSize)
-	for face := range gpu.CubeFace(6) {
+	runFace := func(face gpu.CubeFace) {
 		dst := cm.Faces[face]
 		for py := range faceSize {
 			v := float32((float64(py) + 0.5) * invSize)
+			row := dst[py*faceSize : (py+1)*faceSize]
 			for px := range faceSize {
 				u := float32((float64(px) + 0.5) * invSize)
 				d := CubeFaceDirection(face, u, v)
@@ -1188,30 +1253,47 @@ func ProceduralSkyHDRCubemap(sky ProceduralSky, faceSize int) (*HDRCubemap, erro
 					col = lerpRGB64(sky.Horizon, sky.Top, t)
 					if hasSun {
 						cosAngle := clamp64(float64(d.X)*sunTo[0]+float64(d.Y)*sunTo[1]+float64(d.Z)*sunTo[2], -1, 1)
-						angle := math.Acos(cosAngle)
-						if angle < outerAngle {
-							var w float64
-							if angle <= innerAngle || outerAngle <= innerAngle {
-								w = 1
-							} else {
-								edge := (outerAngle - angle) / (outerAngle - innerAngle)
-								w = edge * edge * (3 - 2*edge)
+						if cosAngle > cosOuterAngle {
+							angle := math.Acos(cosAngle)
+							if angle < outerAngle {
+								var w float64
+								if angle <= innerAngle || outerAngle <= innerAngle {
+									w = 1
+								} else {
+									edge := (outerAngle - angle) / (outerAngle - innerAngle)
+									w = edge * edge * (3 - 2*edge)
+								}
+								col[0] += float64(sky.SunColor[0]) * w
+								col[1] += float64(sky.SunColor[1]) * w
+								col[2] += float64(sky.SunColor[2]) * w
 							}
-							col[0] += float64(sky.SunColor[0]) * w
-							col[1] += float64(sky.SunColor[1]) * w
-							col[2] += float64(sky.SunColor[2]) * w
 						}
 					}
 				} else {
 					t := clamp64(1.0-math.Pow(1.0-clamp64(float64(-d.Y), 0, 1), invCurve), 0, 1)
 					col = lerpRGB64(sky.Horizon, sky.Ground, t)
 				}
-				dst[py*faceSize+px] = [3]float32{
+				row[px] = [3]float32{
 					float32(min(col[0], math.MaxFloat32)),
 					float32(min(col[1], math.MaxFloat32)),
 					float32(min(col[2], math.MaxFloat32)),
 				}
 			}
+		}
+	}
+	if faceSize >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range gpu.CubeFace(6) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(6) {
+			runFace(f)
 		}
 	}
 	return cm, nil
@@ -1243,10 +1325,13 @@ func cubemapFromHDREquirectangular(img *HDRImage, faceSize int, inverse *math3d.
 		return nil, err
 	}
 	invSize := 1.0 / float64(faceSize)
-	for face := range gpu.CubeFace(6) {
+	const invTwoPi = 1.0 / (2 * math.Pi)
+	const invPi = 1.0 / math.Pi
+	runFace := func(face gpu.CubeFace) {
 		dst := cm.Faces[face]
 		for py := range faceSize {
 			v := float32((float64(py) + 0.5) * invSize)
+			row := dst[py*faceSize : (py+1)*faceSize]
 			for px := range faceSize {
 				u := float32((float64(px) + 0.5) * invSize)
 				d := CubeFaceDirection(face, u, v)
@@ -1255,10 +1340,25 @@ func cubemapFromHDREquirectangular(img *HDRImage, faceSize int, inverse *math3d.
 				}
 				phi := math.Atan2(float64(d.Z), float64(d.X))
 				theta := math.Acos(clamp64(float64(d.Y), -1, 1))
-				eu := 0.5 + phi/(2*math.Pi)
-				ev := theta / math.Pi
-				dst[py*faceSize+px] = sampleEquirectHDRBilinear(img, eu, ev)
+				eu := 0.5 + phi*invTwoPi
+				ev := theta * invPi
+				row[px] = sampleEquirectHDRBilinear(img, eu, ev)
 			}
+		}
+	}
+	if faceSize >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range gpu.CubeFace(6) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(6) {
+			runFace(f)
 		}
 	}
 	return cm, nil
@@ -1282,38 +1382,91 @@ func ComputeIrradianceSHHDR(env *HDRCubemap) (IrradianceSH, error) {
 		return IrradianceSH{}, err
 	}
 	size := env.Size
-	invSize := 1.0 / float64(size)
-	var accum [9][3]float64
-	for face := range gpu.CubeFace(6) {
+	dwTable, coords, invNormTable := cubemapFaceSHGeom(size)
+
+	var faceAccum [6][9][3]float64
+	runFace := func(face gpu.CubeFace) {
 		pix := env.Faces[face]
+		var local [9][3]float64
 		for py := range size {
-			v := float32((float64(py) + 0.5) * invSize)
+			t := coords[py]
+			geomRow := py * size
+			dwRow := dwTable[geomRow : geomRow+size]
+			invRow := invNormTable[geomRow : geomRow+size]
+			pixRow := pix[geomRow : geomRow+size]
 			for px := range size {
-				u := float32((float64(px) + 0.5) * invSize)
-				d := CubeFaceDirection(face, u, v)
-				dw := cubemapTexelSolidAngle(px, py, size)
-				rgb := pix[py*size+px]
+				s := coords[px]
+				inv := invRow[px]
+				x, y, z := cubeFaceDirFromST(face, s, t, inv)
+				dw := dwRow[px]
+				rgb := pixRow[px]
 				r, g, bl := float64(rgb[0]), float64(rgb[1]), float64(rgb[2])
 
-				x, y, z := float64(d.X), float64(d.Y), float64(d.Z)
-				basis := [9]float64{
-					shBasisC0,
-					shBasisC1 * y,
-					shBasisC1 * z,
-					shBasisC1 * x,
-					shBasisC2 * x * y,
-					shBasisC2 * y * z,
-					shBasisC3 * (3*z*z - 1),
-					shBasisC2 * x * z,
-					shBasisC4 * (x*x - y*y),
-				}
-				for k := range 9 {
-					w := basis[k] * dw
-					accum[k][0] += r * w
-					accum[k][1] += g * w
-					accum[k][2] += bl * w
-				}
+				w0 := shBasisC0 * dw
+				w1 := shBasisC1 * y * dw
+				w2 := shBasisC1 * z * dw
+				w3 := shBasisC1 * x * dw
+				w4 := shBasisC2 * x * y * dw
+				w5 := shBasisC2 * y * z * dw
+				w6 := shBasisC3 * (3*z*z - 1) * dw
+				w7 := shBasisC2 * x * z * dw
+				w8 := shBasisC4 * (x*x - y*y) * dw
+
+				local[0][0] += r * w0
+				local[0][1] += g * w0
+				local[0][2] += bl * w0
+				local[1][0] += r * w1
+				local[1][1] += g * w1
+				local[1][2] += bl * w1
+				local[2][0] += r * w2
+				local[2][1] += g * w2
+				local[2][2] += bl * w2
+				local[3][0] += r * w3
+				local[3][1] += g * w3
+				local[3][2] += bl * w3
+				local[4][0] += r * w4
+				local[4][1] += g * w4
+				local[4][2] += bl * w4
+				local[5][0] += r * w5
+				local[5][1] += g * w5
+				local[5][2] += bl * w5
+				local[6][0] += r * w6
+				local[6][1] += g * w6
+				local[6][2] += bl * w6
+				local[7][0] += r * w7
+				local[7][1] += g * w7
+				local[7][2] += bl * w7
+				local[8][0] += r * w8
+				local[8][1] += g * w8
+				local[8][2] += bl * w8
 			}
+		}
+		faceAccum[face] = local
+	}
+
+	if size >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range gpu.CubeFace(6) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(6) {
+			runFace(f)
+		}
+	}
+
+	// Deterministic reduction in fixed face order 0..5.
+	var accum [9][3]float64
+	for f := range 6 {
+		for k := range 9 {
+			accum[k][0] += faceAccum[f][k][0]
+			accum[k][1] += faceAccum[f][k][1]
+			accum[k][2] += faceAccum[f][k][2]
 		}
 	}
 	conv := [9]float64{
@@ -1355,12 +1508,14 @@ func PrefilterEnvironmentHDR(env *HDRCubemap, opts PrefilterOptions) (*HDRCubema
 	srcPyr := buildLinearHDRCubemapPyramid(env)
 	srcBaseSize := float64(env.Size)
 	saTexel := 4.0 * math.Pi / (6.0 * srcBaseSize * srcBaseSize)
+	hammersley := precomputeHammersley(sampleCount)
 
 	out := &HDRCubemap{Size: baseSize}
 	if mipLevels > 1 {
 		out.Mips = make([][6][][3]float32, mipLevels-1)
 	}
 
+	workers := runtime.GOMAXPROCS(0)
 	for lvl := range mipLevels {
 		mwU, _ := gpu.MipSize(uint32(baseSize), uint32(baseSize), uint32(lvl))
 		mw := int(mwU)
@@ -1369,28 +1524,56 @@ func PrefilterEnvironmentHDR(env *HDRCubemap, opts PrefilterOptions) (*HDRCubema
 		if mipLevels > 1 {
 			roughness = float64(lvl) / float64(mipLevels-1)
 		}
+		var ggxSamples []ggxPrefilterSample
+		if lvl > 0 && roughness > 1e-4 {
+			ggxSamples = precomputeGGXPrefilterSamples(hammersley, roughness, sampleCount, saTexel)
+		}
 		var faces [6][][3]float32
 		for face := range gpu.CubeFace(6) {
-			dst := make([][3]float32, mw*mw)
-			for py := range mw {
-				v := float32((float64(py) + 0.5) * invW)
-				for px := range mw {
-					u := float32((float64(px) + 0.5) * invW)
-					n := CubeFaceDirection(face, u, v)
-					var col [3]float64
-					if lvl == 0 || roughness <= 1e-4 {
-						col = srcPyr.sampleLOD(n, 0)
-					} else {
-						col = prefilterTexelGGX(srcPyr, n, roughness, sampleCount, saTexel)
-					}
-					dst[py*mw+px] = [3]float32{
-						float32(max(col[0], 0)),
-						float32(max(col[1], 0)),
-						float32(max(col[2], 0)),
-					}
+			faces[face] = make([][3]float32, mw*mw)
+		}
+		renderRow := func(face gpu.CubeFace, py int) {
+			dst := faces[face][py*mw : (py+1)*mw]
+			v := float32((float64(py) + 0.5) * invW)
+			for px := range mw {
+				u := float32((float64(px) + 0.5) * invW)
+				n := CubeFaceDirection(face, u, v)
+				var col [3]float64
+				if ggxSamples == nil {
+					col = srcPyr.sampleLOD(n, 0)
+				} else {
+					col = prefilterTexelGGXPrecomputed(srcPyr, n, ggxSamples)
+				}
+				dst[px] = [3]float32{
+					float32(max(col[0], 0)),
+					float32(max(col[1], 0)),
+					float32(max(col[2], 0)),
 				}
 			}
-			faces[face] = dst
+		}
+
+		totalRows := 6 * mw
+		if workers > 1 && totalRows >= 24 && (ggxSamples != nil || mw >= 32) {
+			nWorkers := min(workers, totalRows)
+			var wg sync.WaitGroup
+			wg.Add(nWorkers)
+			for wi := range nWorkers {
+				start := wi * totalRows / nWorkers
+				end := (wi + 1) * totalRows / nWorkers
+				go func(lo, hi int) {
+					defer wg.Done()
+					for r := lo; r < hi; r++ {
+						renderRow(gpu.CubeFace(r/mw), r%mw)
+					}
+				}(start, end)
+			}
+			wg.Wait()
+		} else {
+			for face := range gpu.CubeFace(6) {
+				for py := range mw {
+					renderRow(face, py)
+				}
+			}
 		}
 		if lvl == 0 {
 			out.Faces = faces
@@ -1605,33 +1788,59 @@ func sampleHDRFace(pix [][3]float32, size int, u, v float32) [3]float32 {
 
 func sampleEquirectHDRBilinear(img *HDRImage, u, v float64) [3]float32 {
 	w, h := img.Width, img.Height
-	u = u - math.Floor(u)
+	if u < 0 || u >= 1 {
+		u = u - math.Floor(u)
+	}
 	v = clamp64(v, 0, 1)
 	fx := u*float64(w) - 0.5
 	fy := v*float64(h) - 0.5
-	x0 := int(math.Floor(fx))
-	y0 := int(math.Floor(fy))
+	x0 := int(fx)
+	if fx < 0 {
+		x0 = -1
+	}
+	y0 := int(fy)
+	if fy < 0 {
+		y0 = -1
+	}
 	tx := fx - float64(x0)
 	ty := fy - float64(y0)
 
-	wrapX := func(x int) int {
-		r := x % w
-		if r < 0 {
-			r += w
-		}
-		return r
+	sx0 := x0
+	if sx0 < 0 {
+		sx0 += w
+	} else if sx0 >= w {
+		sx0 -= w
 	}
-	sx0, sx1 := wrapX(x0), wrapX(x0+1)
-	sy0, sy1 := clampInt(y0, 0, h-1), clampInt(y0+1, 0, h-1)
+	sx1 := sx0 + 1
+	if sx1 >= w {
+		sx1 = 0
+	}
+	sy0 := y0
+	if sy0 < 0 {
+		sy0 = 0
+	} else if sy0 >= h {
+		sy0 = h - 1
+	}
+	sy1 := y0 + 1
+	if sy1 < 0 {
+		sy1 = 0
+	} else if sy1 >= h {
+		sy1 = h - 1
+	}
 
-	c00 := img.RGB[sy0*w+sx0]
-	c10 := img.RGB[sy0*w+sx1]
-	c01 := img.RGB[sy1*w+sx0]
-	c11 := img.RGB[sy1*w+sx1]
+	rgb := img.RGB
+	r0 := sy0 * w
+	r1 := sy1 * w
+	c00 := rgb[r0+sx0]
+	c10 := rgb[r0+sx1]
+	c01 := rgb[r1+sx0]
+	c11 := rgb[r1+sx1]
 
-	w00 := (1 - tx) * (1 - ty)
-	w10 := tx * (1 - ty)
-	w01 := (1 - tx) * ty
+	oneMinusTx := 1 - tx
+	oneMinusTy := 1 - ty
+	w00 := oneMinusTx * oneMinusTy
+	w10 := tx * oneMinusTy
+	w01 := oneMinusTx * ty
 	w11 := tx * ty
 	return [3]float32{
 		float32(float64(c00[0])*w00 + float64(c10[0])*w10 + float64(c01[0])*w01 + float64(c11[0])*w11),
@@ -1644,46 +1853,37 @@ func buildLinearHDRCubemapPyramid(env *HDRCubemap) *linearCubePyramid {
 	size := env.Size
 	nMips := int(gpu.MaxMipLevels(uint32(size), uint32(size)))
 	levels := make([]linearCubeLevel, nMips)
+	levels[0].size = size
+	for l := 1; l < nMips; l++ {
+		levels[l].size = max(levels[l-1].size/2, 1)
+	}
 
-	lvl0 := linearCubeLevel{size: size}
-	for face := range 6 {
+	buildFace := func(face int) {
 		src := env.Faces[face]
 		pix := make([][3]float64, size*size)
 		for i, c := range src {
 			pix[i] = [3]float64{float64(c[0]), float64(c[1]), float64(c[2])}
 		}
-		lvl0.faces[face] = pix
-	}
-	levels[0] = lvl0
-
-	for l := 1; l < nMips; l++ {
-		prev := levels[l-1]
-		sw := prev.size
-		dw := max(sw/2, 1)
-		cur := linearCubeLevel{size: dw}
-		for face := range 6 {
-			src := prev.faces[face]
-			dst := make([][3]float64, dw*dw)
-			for dy := range dw {
-				sy0 := min(dy*2, sw-1)
-				sy1 := min(sy0+1, sw-1)
-				for dx := range dw {
-					sx0 := min(dx*2, sw-1)
-					sx1 := min(sx0+1, sw-1)
-					c00 := src[sy0*sw+sx0]
-					c10 := src[sy0*sw+sx1]
-					c01 := src[sy1*sw+sx0]
-					c11 := src[sy1*sw+sx1]
-					dst[dy*dw+dx] = [3]float64{
-						0.25 * (c00[0] + c10[0] + c01[0] + c11[0]),
-						0.25 * (c00[1] + c10[1] + c01[1] + c11[1]),
-						0.25 * (c00[2] + c10[2] + c01[2] + c11[2]),
-					}
-				}
-			}
-			cur.faces[face] = dst
+		levels[0].faces[face] = pix
+		for l := 1; l < nMips; l++ {
+			levels[l].faces[face] = downsampleLinearCubeFace(levels[l-1].faces[face], levels[l-1].size, levels[l].size)
 		}
-		levels[l] = cur
+	}
+
+	if size >= 32 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range 6 {
+			go func(face int) {
+				defer wg.Done()
+				buildFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range 6 {
+			buildFace(f)
+		}
 	}
 	return &linearCubePyramid{levels: levels}
 }
@@ -1694,35 +1894,44 @@ func encodeHDRFaceBytes(pix [][3]float32, size int, format gpu.TextureFormat) ([
 		const oneHalf uint16 = 0x3C00 // 1.0 in IEEE 754 binary16
 		bytesPerRow := uint32(size * 8)
 		out := make([]byte, size*size*8)
-		for i, c := range pix {
-			off := i * 8
-			binary.LittleEndian.PutUint16(out[off+0:], float32ToHalfFinite(c[0]))
-			binary.LittleEndian.PutUint16(out[off+2:], float32ToHalfFinite(c[1]))
-			binary.LittleEndian.PutUint16(out[off+4:], float32ToHalfFinite(c[2]))
-			binary.LittleEndian.PutUint16(out[off+6:], oneHalf)
+		if len(pix) > 0 {
+			_ = out[len(pix)*8-1]
+			for i, c := range pix {
+				off := i * 8
+				binary.LittleEndian.PutUint16(out[off+0:], float32ToHalfFinite(c[0]))
+				binary.LittleEndian.PutUint16(out[off+2:], float32ToHalfFinite(c[1]))
+				binary.LittleEndian.PutUint16(out[off+4:], float32ToHalfFinite(c[2]))
+				binary.LittleEndian.PutUint16(out[off+6:], oneHalf)
+			}
 		}
 		return out, bytesPerRow
 	case gpu.FormatRGBA32Float:
 		oneBits := math.Float32bits(1.0)
 		bytesPerRow := uint32(size * 16)
 		out := make([]byte, size*size*16)
-		for i, c := range pix {
-			off := i * 16
-			binary.LittleEndian.PutUint32(out[off+0:], math.Float32bits(max(c[0], 0)))
-			binary.LittleEndian.PutUint32(out[off+4:], math.Float32bits(max(c[1], 0)))
-			binary.LittleEndian.PutUint32(out[off+8:], math.Float32bits(max(c[2], 0)))
-			binary.LittleEndian.PutUint32(out[off+12:], oneBits)
+		if len(pix) > 0 {
+			_ = out[len(pix)*16-1]
+			for i, c := range pix {
+				off := i * 16
+				binary.LittleEndian.PutUint32(out[off+0:], math.Float32bits(max(c[0], 0)))
+				binary.LittleEndian.PutUint32(out[off+4:], math.Float32bits(max(c[1], 0)))
+				binary.LittleEndian.PutUint32(out[off+8:], math.Float32bits(max(c[2], 0)))
+				binary.LittleEndian.PutUint32(out[off+12:], oneBits)
+			}
 		}
 		return out, bytesPerRow
 	default: // FormatRGBA8Unorm fallback
 		bytesPerRow := uint32(size * 4)
 		out := make([]byte, size*size*4)
-		for i, c := range pix {
-			off := i * 4
-			out[off+0] = floatToByte(float64(c[0]))
-			out[off+1] = floatToByte(float64(c[1]))
-			out[off+2] = floatToByte(float64(c[2]))
-			out[off+3] = 255
+		if len(pix) > 0 {
+			_ = out[len(pix)*4-1]
+			for i, c := range pix {
+				off := i * 4
+				out[off+0] = floatToByte(float64(c[0]))
+				out[off+1] = floatToByte(float64(c[1]))
+				out[off+2] = floatToByte(float64(c[2]))
+				out[off+3] = 255
+			}
 		}
 		return out, bytesPerRow
 	}

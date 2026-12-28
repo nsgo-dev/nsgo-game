@@ -1010,6 +1010,12 @@ func (b *BatchedMesh) Prepare(frustum *math3d.Frustum) (int, error) {
 		b.geomCursor = b.geomCursor[:buckets]
 	}
 
+	var fc frustumCuller
+	hasFrustum := frustum != nil
+	if hasFrustum {
+		fc = newFrustumCullerFromFrustum(*frustum)
+	}
+
 	// Pass 1: frustum-cull active visible instances and count per (geomID, mirrored) bucket.
 	for i := range b.instances {
 		inst := &b.instances[i]
@@ -1027,7 +1033,7 @@ func (b *BatchedMesh) Prepare(frustum *math3d.Frustum) (int, error) {
 		if !aabbFinite(wb) {
 			continue
 		}
-		if frustum != nil && !frustum.IntersectsAABB(wb) {
+		if hasFrustum && !fc.intersectsAABB(wb) {
 			continue
 		}
 		bucket := gid * 2
