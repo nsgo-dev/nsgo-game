@@ -2689,18 +2689,21 @@ func parse(data []byte, reg *ComponentRegistry, layers *PhysicsLayerTable, visLa
 		return nil
 	}
 	if reg != nil {
-		if err := loadRoot(); err != nil {
-			return nil, err
-		}
-		if err := checkComponentNodes(&root, &doc, reg); err != nil {
-			return nil, err
-		}
-		// The node walk above locates errors in plain mappings; this pass also covers values it could not see key by key, such as merge keys.
 		if err := ValidateComponents(&doc, reg); err != nil {
+			if loadErr := loadRoot(); loadErr == nil {
+				if nodeErr := checkComponentNodes(&root, &doc, reg); nodeErr != nil {
+					return nil, nodeErr
+				}
+			}
 			return nil, err
 		}
 		if _, ok := reg.Lookup(Ragdoll3DComponentName); !doc.RefersToScenes() && ok {
-			if diags := CheckRagdoll3DNodes(&root, &doc, false); len(diags) > 0 {
+			if diags := CheckRagdoll3DNodes(nil, &doc, false); len(diags) > 0 {
+				if loadErr := loadRoot(); loadErr == nil {
+					if located := CheckRagdoll3DNodes(&root, &doc, false); len(located) > 0 {
+						diags = located
+					}
+				}
 				d := diags[0]
 				return nil, &loaderr.Error{Line: d.Line, Column: d.Column, Field: d.Field, Problem: d.Message}
 			}
@@ -2708,7 +2711,9 @@ func parse(data []byte, reg *ComponentRegistry, layers *PhysicsLayerTable, visLa
 		// The objects of instanced and inherited scenes are not in this file, so their connections are checked once Resolve has merged them (Connect, ValidateConnections).
 		if !doc.RefersToScenes() {
 			if _, err := bindConnectionsWith(&doc, reg, ConnectOptions{VarsDoc: vars, Funcs: funcs}); err != nil {
-				locateConnectionError(&root, err)
+				if loadErr := loadRoot(); loadErr == nil {
+					locateConnectionError(&root, err)
+				}
 				return nil, err
 			}
 		}
@@ -2721,24 +2726,22 @@ func parse(data []byte, reg *ComponentRegistry, layers *PhysicsLayerTable, visLa
 		}
 	}
 	if layers != nil {
-		if err := loadRoot(); err != nil {
-			return nil, err
-		}
-		if err := checkPhysicsLayerNodes(&root, &doc, layers); err != nil {
-			return nil, err
-		}
 		if err := ValidatePhysicsLayers(&doc, layers); err != nil {
+			if loadErr := loadRoot(); loadErr == nil {
+				if nodeErr := checkPhysicsLayerNodes(&root, &doc, layers); nodeErr != nil {
+					return nil, nodeErr
+				}
+			}
 			return nil, err
 		}
 	}
 	if visLayers != nil {
-		if err := loadRoot(); err != nil {
-			return nil, err
-		}
-		if err := checkVisibilityLayerNodes(&root, &doc, visLayers); err != nil {
-			return nil, err
-		}
 		if err := ValidateVisibilityLayers(&doc, visLayers); err != nil {
+			if loadErr := loadRoot(); loadErr == nil {
+				if nodeErr := checkVisibilityLayerNodes(&root, &doc, visLayers); nodeErr != nil {
+					return nil, nodeErr
+				}
+			}
 			return nil, err
 		}
 	}

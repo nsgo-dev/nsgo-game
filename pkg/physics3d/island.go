@@ -260,10 +260,13 @@ func (w *World) wakeIslandsOf(seeds []*Body) {
 // (DisableSleep, AllowSleep disabled, direct velocity or pose edits, moved or
 // removed static/kinematic contact or joint partners, voxel changes, or active
 // joint motors/drives) and propagates wakeups across contact and joint islands.
-func (w *World) wakeDisturbed(dtSec float32) {
-	w.stampBodies()
+func (w *World) wakeDisturbed(dtSec float32, skipStamp bool) {
+	if !skipStamp {
+		w.stampBodies()
+	}
 	anySleeping := false
-	for _, b := range w.bodies {
+	for _, pid := range w.bp.dynamicList {
+		b := w.bp.proxies[pid].body
 		if b == nil || b.Static || b.Kinematic || !b.Sleeping {
 			continue
 		}

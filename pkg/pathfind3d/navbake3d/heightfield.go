@@ -87,7 +87,10 @@ func (hf *heightfield) release(i int32) {
 
 // addSpan merges the solid run [smin, smax] into column (x, z). Overlapping spans join, and the joined span takes the larger area of the spans whose tops lie within mergeThr of its top, so a walkable floor is not hidden by the wall it touches.
 func (hf *heightfield) addSpan(x, z int, smin, smax int32, area uint8, mergeThr int32) {
-	col := x + z*hf.width
+	hf.addSpanCol(x+z*hf.width, smin, smax, area, mergeThr)
+}
+
+func (hf *heightfield) addSpanCol(col int, smin, smax int32, area uint8, mergeThr int32) {
 	ns := span{smin: smin, smax: smax, area: area, next: -1}
 	prev := int32(-1)
 	cur := hf.heads[col]
@@ -143,15 +146,15 @@ func clipPoly(in []math3d.Vec3, x float32, axis int, below, above []math3d.Vec3)
 	if n == 0 {
 		return below, above
 	}
-	coord := func(v math3d.Vec3) float32 {
-		if axis == 0 {
-			return v.X
-		}
-		return v.Z
-	}
 	var d [16]float32
-	for i := range in {
-		d[i] = x - coord(in[i])
+	if axis == 0 {
+		for i, v := range in {
+			d[i] = x - v.X
+		}
+	} else {
+		for i, v := range in {
+			d[i] = x - v.Z
+		}
 	}
 	for i, j := 0, n-1; i < n; j, i = i, i+1 {
 		ina := d[j] >= 0
@@ -298,7 +301,7 @@ func (hf *heightfield) rasterizeSolid(verts []math3d.Vec3, areas []uint8, mergeT
 	}
 	for _, c := range acc {
 		colIdx[c.col] = -1
-		hf.addSpan(c.col%hf.width, c.col/hf.width, c.smin, c.smax, c.area, mergeThr)
+		hf.addSpanCol(c.col, c.smin, c.smax, c.area, mergeThr)
 	}
 	buf.solidAcc = acc[:0]
 }

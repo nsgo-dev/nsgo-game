@@ -18,12 +18,14 @@ type manifoldSpan3D struct {
 // not change during velocity iterations).
 type manifoldBlockEntry struct {
 	invA, invB     float32
+	invIA, invIB   float32
 	locksA, locksB AllowedDOFs
 	invTA          SymMat3
 	invTB          SymMat3
 	a              [maxManifoldPoints][maxManifoldPoints]float64
 	fullL          [maxManifoldPoints][maxManifoldPoints]float64
 	m              int
+	hasTA, hasTB   bool
 	trivial        bool
 	hasFullL       bool
 	valid          bool
@@ -98,26 +100,43 @@ func buildManifoldBlockEntry(group []solverContact) manifoldBlockEntry {
 	m := len(group)
 	first := &group[0]
 	invA := activeInvMass(first.a)
+	invIA := activeInvInertia(first.a)
 	locksA := first.a.AllowedDOFs & LockLinearAll
-	invTA := activeWorldInvInertiaMatrix(first.a)
-	var invB float32
+	invTA, hasTA := activeWorldInvInertia(first.a)
+	invTAMat := invTA
+	if !hasTA && invIA > 0 {
+		invTAMat = SymMat3{XX: invIA, YY: invIA, ZZ: invIA}
+	}
+	var invB, invIB float32
 	var locksB AllowedDOFs
-	var invTB SymMat3
+	var invTB, invTBMat SymMat3
+	var hasTB bool
 	if first.b != nil {
 		invB = activeInvMass(first.b)
+		invIB = activeInvInertia(first.b)
 		locksB = first.b.AllowedDOFs & LockLinearAll
-		invTB = activeWorldInvInertiaMatrix(first.b)
+		invTB, hasTB = activeWorldInvInertia(first.b)
+		invTBMat = invTB
+		if !hasTB && invIB > 0 {
+			invTBMat = SymMat3{XX: invIB, YY: invIB, ZZ: invIB}
+		}
 	}
 	entry := manifoldBlockEntry{
 		invA:   invA,
 		invB:   invB,
+		invIA:  invIA,
+		invIB:  invIB,
 		locksA: locksA,
 		locksB: locksB,
-		invTA:  invTA,
-		invTB:  invTB,
+		invTA:  invTAMat,
+		invTB:  invTBMat,
+		hasTA:  hasTA,
+		hasTB:  hasTB,
 		m:      m,
 		valid:  true,
 	}
+	invTA = invTAMat
+	invTB = invTBMat
 	hasLinLock := locksA != 0 || locksB != 0
 	var invM float64
 	var invMX, invMY, invMZ float64
@@ -384,11 +403,11 @@ func solveManifoldGroupVelocityCached(contacts []solverContact, start, end int, 
 	if entry != nil && solveManifoldBlockNormalCached(contacts[start:end], entry) {
 		if iter%2 == 0 {
 			for i := start; i < end; i++ {
-				solveSingleFriction(&contacts[i])
+				solveSingleFrictionCached(&contacts[i], entry)
 			}
 		} else {
 			for i := end - 1; i >= start; i-- {
-				solveSingleFriction(&contacts[i])
+				solveSingleFrictionCached(&contacts[i], entry)
 			}
 		}
 		return
@@ -406,6 +425,87 @@ func solveManifoldGroupVelocityCached(contacts []solverContact, start, end int, 
 		}
 		for i := end - 1; i >= start; i-- {
 			solveSingleFriction(&contacts[i])
+		}
+	}
+}
+
+func solveSingleFrictionCached(c *solverContact, entry *manifoldBlockEntry) {
+	if (c.friction <= 0 && c.staticFriction <= 0) || c.normalImpulse <= 0 {
+		return
+	}
+	rv := contactRelativeFrictionVel(c)
+	vt := rv.Sub(c.normal.Scale(rv.Dot(c.normal)))
+	vtLen := vt.Len()
+	if !c.stickDecided {
+		c.stickDecided = true
+		c.sticking = c.staticFriction > c.friction && vtLen < staticFrictionSlipSpeed
+	}
+	if vtLen <= 1e-9 {
+		return
+	}
+	invA, invIA := entry.invA, entry.invIA
+	invB, invIB := entry.invB, entry.invIB
+	hasTA, hasTB := entry.hasTA, entry.hasTB
+	if invA+invB+invIA+invIB == 0 && !hasTA && !hasTB {
+		return
+	}
+	tdir := vt.Scale(1 / vtLen)
+	var invLin float32
+	if entry.locksA == 0 && entry.locksB == 0 {
+		invLin = invA + invB
+	} else {
+		invLin = activeLinearInvMassPairAlong(c.a, c.b, tdir)
+	}
+	var kt float32
+	if hasTA || hasTB {
+		var tA, tB float32
+		if hasTA {
+			tA = entry.invTA.QuadForm(c.rA.Cross(tdir))
+		} else if invIA > 0 {
+			tA = float32(invIA * c.rA.Cross(tdir).LenSq())
+		}
+		if hasTB {
+			tB = entry.invTB.QuadForm(c.rB.Cross(tdir))
+		} else if invIB > 0 {
+			tB = float32(invIB * c.rB.Cross(tdir).LenSq())
+		}
+		kt = float32(invLin+tA) + tB
+	} else {
+		tA := float32(invIA * c.rA.Cross(tdir).LenSq())
+		tB := float32(invIB * c.rB.Cross(tdir).LenSq())
+		kt = float32(invLin+tA) + tB
+	}
+	if kt <= 0 {
+		return
+	}
+	newT := c.tangentImpulse.Add(tdir.Scale(-vtLen / kt))
+	newT = newT.Sub(c.normal.Scale(newT.Dot(c.normal)))
+	maxF := c.friction * c.normalImpulse
+	if c.sticking {
+		maxF = c.staticFriction * c.normalImpulse
+	}
+	if tLen := newT.Len(); tLen > maxF && tLen > 0 {
+		newT = newT.Scale(maxF / tLen)
+	}
+	appliedT := newT.Sub(c.tangentImpulse)
+	c.tangentImpulse = newT
+	if invA > 0 {
+		c.a.Vel = c.a.Vel.Add(maskLinearVec(appliedT, entry.locksA).Scale(invA))
+	}
+	if hasTA {
+		c.a.AngVel = c.a.AngVel.Add(entry.invTA.MulVec(c.rA.Cross(appliedT)))
+	} else if invIA > 0 {
+		c.a.AngVel = c.a.AngVel.Add(c.rA.Cross(appliedT).Scale(invIA))
+	}
+	if c.b != nil {
+		negT := appliedT.Neg()
+		if invB > 0 {
+			c.b.Vel = c.b.Vel.Add(maskLinearVec(negT, entry.locksB).Scale(invB))
+		}
+		if hasTB {
+			c.b.AngVel = c.b.AngVel.Add(entry.invTB.MulVec(c.rB.Cross(negT)))
+		} else if invIB > 0 {
+			c.b.AngVel = c.b.AngVel.Add(c.rB.Cross(negT).Scale(invIB))
 		}
 	}
 }

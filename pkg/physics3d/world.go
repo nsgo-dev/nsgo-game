@@ -628,6 +628,8 @@ type World struct {
 	allSleepingStable    bool
 	lastReconcileAllStay bool
 	sleepSnapGravity     Vec3
+	residualDirty        []*Body
+	residualTracked      bool
 }
 
 // NewWorld returns a World with standard Y-up gravity (0, -9.81, 0), 8
@@ -1096,7 +1098,15 @@ func (w *World) stepSubstep(dt time.Duration) {
 	}
 
 	// Reconcile any external pose/shape/static/trigger mutations once per step.
-	w.bp.syncAllBodies(w)
+	// Within a substepped Step with no user hooks or joints, static bodies cannot
+	// be mutated between substeps and dynamic bodies were already synchronized at
+	// the end of the previous substep by syncDynamicBodies.
+	substepFast := w.substepBatch && !w.substepFirst && w.ShouldCollide == nil && w.PreSolve == nil && len(w.joints) == 0 && w.bp.initialized && len(w.bp.bodyProxies) == len(w.bodies)
+	if !substepFast {
+		w.bp.syncAllBodies(w)
+	} else {
+		w.bp.movedStatics = w.bp.movedStatics[:0]
+	}
 
 	// Wake sleeping bodies and islands disturbed since the last step (direct
 	// pose/velocity edits, DisableSleep, AllowSleep, kinematic/static motion,
@@ -1104,7 +1114,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 	// touched by an awake or moving body before velocity integration and
 	// narrowphase contact collection so an awake body is never solved against
 	// a sleeping one.
-	w.wakeDisturbed(dtSec)
+	w.wakeDisturbed(dtSec, substepFast)
 	jointIgnored := w.buildJointIgnoredPairs()
 	pairs := w.bp.findBodyPairs()
 	pairs = w.wakeTouched(pairs, jointIgnored)
@@ -2406,10 +2416,20 @@ func (w *World) stepSubstep(dt time.Duration) {
 	if wokeEnded {
 		w.wakeIslands()
 	}
-	for _, b := range w.bodies {
-		effDOFs := b.effectiveDOFLocks()
-		if !b.havePose || b.lastPos != b.Pos || b.lastRot != b.Rot || b.lastEffectiveDOFs != effDOFs {
-			b.lastPos, b.lastRot, b.lastEffectiveDOFs, b.havePose = b.Pos, b.Rot, effDOFs, true
+	if substepFast {
+		for _, pid := range w.bp.dynamicList {
+			b := w.bp.proxies[pid].body
+			effDOFs := b.effectiveDOFLocks()
+			if !b.havePose || b.lastPos != b.Pos || b.lastRot != b.Rot || b.lastEffectiveDOFs != effDOFs {
+				b.lastPos, b.lastRot, b.lastEffectiveDOFs, b.havePose = b.Pos, b.Rot, effDOFs, true
+			}
+		}
+	} else {
+		for _, b := range w.bodies {
+			effDOFs := b.effectiveDOFLocks()
+			if !b.havePose || b.lastPos != b.Pos || b.lastRot != b.Rot || b.lastEffectiveDOFs != effDOFs {
+				b.lastPos, b.lastRot, b.lastEffectiveDOFs, b.havePose = b.Pos, b.Rot, effDOFs, true
+			}
 		}
 	}
 
@@ -3067,9 +3087,27 @@ func propagateShockVelocity(contacts []solverContact, order []int, mask []bool, 
 
 // resolveResidualPenetration runs after the Gauss-Seidel position iterations. It visits contacts in order (bottom up along up) and, for contacts in shock-enabled columns (high mass ratios or tall stacks) that remain deeper than shockKeepDepth, moves only the upper body back to shockKeepDepth. Normal stacks resolved by multi-point manifolds and warm starting have mask == nil and bypass the shock push. It records on each body the deepest contact left afterwards, which gates sleeping, and wakes a sleeping body left deeper than sleepWakeDepth.
 func (w *World) resolveResidualPenetration(contacts []solverContact, order []int, mask []bool, up Vec3) {
-	for _, b := range w.bodies {
-		if b.residualDepth != 0 {
+	if !w.residualTracked {
+		for _, b := range w.bodies {
+			if b.residualDepth != 0 {
+				b.residualDepth = 0
+			}
+		}
+		w.residualDirty = w.residualDirty[:0]
+		w.residualTracked = true
+	} else if len(w.residualDirty) > 0 {
+		for _, b := range w.residualDirty {
 			b.residualDepth = 0
+		}
+		clear(w.residualDirty)
+		w.residualDirty = w.residualDirty[:0]
+	}
+	setResidual := func(b *Body, d float32) {
+		if d > b.residualDepth {
+			if b.residualDepth == 0 {
+				w.residualDirty = append(w.residualDirty, b)
+			}
+			b.residualDepth = d
 		}
 	}
 	visit := func(i int, c *solverContact) {
@@ -3100,9 +3138,9 @@ func (w *World) resolveResidualPenetration(contacts []solverContact, order []int
 				}
 			}
 		}
-		c.a.residualDepth = max(c.a.residualDepth, depth)
+		setResidual(c.a, depth)
 		if c.b != nil {
-			c.b.residualDepth = max(c.b.residualDepth, depth)
+			setResidual(c.b, depth)
 		}
 	}
 	if mask == nil {
@@ -3115,9 +3153,9 @@ func (w *World) resolveResidualPenetration(contacts []solverContact, order []int
 			if !cur.Hit || cur.Depth <= positionSlop {
 				continue
 			}
-			c.a.residualDepth = max(c.a.residualDepth, cur.Depth)
+			setResidual(c.a, cur.Depth)
 			if c.b != nil {
-				c.b.residualDepth = max(c.b.residualDepth, cur.Depth)
+				setResidual(c.b, cur.Depth)
 			}
 		}
 	} else if order != nil {

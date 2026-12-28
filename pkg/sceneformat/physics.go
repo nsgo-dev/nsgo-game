@@ -705,36 +705,133 @@ func ValidatePhysicsLayers(doc *SceneDoc, layers *PhysicsLayerTable) error {
 	if doc == nil || layers == nil {
 		return nil
 	}
-	for _, id := range slices.Sorted(maps.Keys(doc.Overrides)) {
-		if err := validateComponentsPhysicsLayers(doc.Overrides[id].Components, id, loaderr.Path("overrides", id, "components"), layers); err != nil {
-			return err
+	if len(doc.Overrides) > 0 {
+		for _, id := range slices.Sorted(maps.Keys(doc.Overrides)) {
+			if len(doc.Overrides[id].Components) == 0 {
+				continue
+			}
+			if err := validateComponentsPhysicsLayers(doc.Overrides[id].Components, id, loaderr.Path("overrides", id, "components"), layers); err != nil {
+				return err
+			}
 		}
 	}
 	for li := range doc.Layers {
-		if err := validateObjectsPhysicsLayers(doc.Layers[li].Objects, loaderr.Path("layers", li, "objects"), layers); err != nil {
+		if len(doc.Layers[li].Objects) == 0 {
+			continue
+		}
+		if err := validateObjectsPhysicsLayersFast(doc.Layers[li].Objects, li, nil, layers); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateObjectsPhysicsLayers(objs []ObjectDoc, base string, layers *PhysicsLayerTable) error {
+func validateObjectsPhysicsLayersFast(objs []ObjectDoc, layerIdx int, objPath []int, layers *PhysicsLayerTable) error {
 	for oi := range objs {
 		o := &objs[oi]
-		op := loaderr.Join(base, oi)
-		if err := validateComponentsPhysicsLayers(o.Components, o.ID, loaderr.Join(op, "components"), layers); err != nil {
-			return err
+		if len(o.Components) > 0 && !componentsPhysicsLayersValid(o.Components, layers) {
+			op := buildObjectLoaderrPath(layerIdx, objPath, oi)
+			return validateComponentsPhysicsLayers(o.Components, o.ID, loaderr.Join(op, "components"), layers)
 		}
-		for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
-			if err := validateComponentsPhysicsLayers(o.Overrides[id].Components, o.ID+"/"+id, loaderr.Join(op, "overrides", id, "components"), layers); err != nil {
+		if len(o.Overrides) > 0 {
+			for _, ov := range o.Overrides {
+				if len(ov.Components) > 0 && !componentsPhysicsLayersValid(ov.Components, layers) {
+					op := buildObjectLoaderrPath(layerIdx, objPath, oi)
+					for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
+						if err := validateComponentsPhysicsLayers(o.Overrides[id].Components, o.ID+"/"+id, loaderr.Join(op, "overrides", id, "components"), layers); err != nil {
+							return err
+						}
+					}
+					break
+				}
+			}
+		}
+		if len(o.Children) > 0 {
+			if err := validateObjectsPhysicsLayersFast(o.Children, layerIdx, append(objPath, oi), layers); err != nil {
 				return err
 			}
 		}
-		if err := validateObjectsPhysicsLayers(o.Children, loaderr.Join(op, "children"), layers); err != nil {
-			return err
+	}
+	return nil
+}
+
+func buildObjectLoaderrPath(layerIdx int, parentPath []int, objIdx int) string {
+	p := loaderr.Path("layers", layerIdx, "objects")
+	for _, idx := range parentPath {
+		p = loaderr.Join(p, idx, "children")
+	}
+	return loaderr.Join(p, objIdx)
+}
+
+func validateObjectsPhysicsLayers(objs []ObjectDoc, base string, layers *PhysicsLayerTable) error {
+	for oi := range objs {
+		o := &objs[oi]
+		if len(o.Components) > 0 && !componentsPhysicsLayersValid(o.Components, layers) {
+			op := loaderr.Join(base, oi)
+			return validateComponentsPhysicsLayers(o.Components, o.ID, loaderr.Join(op, "components"), layers)
+		}
+		if len(o.Overrides) > 0 {
+			for _, ov := range o.Overrides {
+				if len(ov.Components) > 0 && !componentsPhysicsLayersValid(ov.Components, layers) {
+					op := loaderr.Join(base, oi)
+					for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
+						if err := validateComponentsPhysicsLayers(o.Overrides[id].Components, o.ID+"/"+id, loaderr.Join(op, "overrides", id, "components"), layers); err != nil {
+							return err
+						}
+					}
+					break
+				}
+			}
+		}
+		if len(o.Children) > 0 {
+			op := loaderr.Join(base, oi)
+			if err := validateObjectsPhysicsLayers(o.Children, loaderr.Join(op, "children"), layers); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+func componentsPhysicsLayersValid(comps map[string]any, layers *PhysicsLayerTable) bool {
+	for name, raw := range comps {
+		if !isLayeredPhysicsComponent(name) {
+			continue
+		}
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if rawLayer, has := m["layer"]; has {
+			if s, ok := rawLayer.(string); ok && s != "" {
+				if _, ok := layers.Bit(s); !ok {
+					return false
+				}
+			}
+		}
+		if rawMask, has := m["mask"]; has {
+			switch xs := rawMask.(type) {
+			case []string:
+				for _, s := range xs {
+					if s == "" {
+						continue
+					}
+					if _, ok := layers.Bit(s); !ok {
+						return false
+					}
+				}
+			case []any:
+				for _, elem := range xs {
+					if s, ok := elem.(string); ok && s != "" {
+						if _, ok := layers.Bit(s); !ok {
+							return false
+						}
+					}
+				}
+			}
+		}
+	}
+	return true
 }
 
 func validateComponentsPhysicsLayers(comps map[string]any, objID, base string, layers *PhysicsLayerTable) error {

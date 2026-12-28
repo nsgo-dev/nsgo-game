@@ -172,10 +172,12 @@ func bakeMesh(g *Geometry, s Settings, a AgentType) (*Mesh, error) {
 }
 
 type bakeWorkspace struct {
-	hf        heightfield
-	chf       compactHeightfield
-	buf       *rasterBuffers
-	erodeDist []int32
+	hf           heightfield
+	chf          compactHeightfield
+	buf          *rasterBuffers
+	erodeDist    []int32
+	regionBuf    regionScratch
+	contourFlags []uint8
 }
 
 const maxPooledBakeCells = 262144
@@ -272,9 +274,9 @@ func bakeMeshInBounds(g *Geometry, s Settings, a AgentType, b math3d.AABB, candi
 	chf.erodeWithScratch(walkRadius, &ws.erodeDist)
 	// An island needs at most every cell of the grid and an edge spans at most its diagonal, so larger settings are clamped there: every island is dropped, or no edge is split.
 	minArea := int(min(math.Ceil(float64(s.MinRegionArea/float32(cs*cs))), MaxCells+1))
-	chf.buildRegions(minArea)
+	chf.buildRegionsWithScratch(minArea, &ws.regionBuf)
 	maxEdge := int32(min(float64(s.MaxEdgeLength/cs), 2*MaxCells))
-	contours := chf.buildContours(s.MaxSimplificationError/cs, maxEdge)
+	contours := chf.buildContoursWithScratch(s.MaxSimplificationError/cs, maxEdge, &ws.contourFlags)
 	pm := buildPolyMesh(contours, s.MaxVertsPerPoly)
 	m := chf.meshFromPolys(pm, s, a)
 	if len(g.links) > 0 {

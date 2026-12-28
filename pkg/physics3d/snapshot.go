@@ -2399,6 +2399,9 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	w.heightfields = restoredHFs
 	w.voxels = restoredVoxels
 	w.allSleepingStable = false
+	w.residualTracked = false
+	clear(w.residualDirty)
+	w.residualDirty = w.residualDirty[:0]
 	w.lastReconcileAllStay = false
 	w.bp.rebuild(w)
 	return nil

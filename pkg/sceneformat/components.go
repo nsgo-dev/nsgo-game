@@ -502,13 +502,17 @@ func ValidateComponents(doc *SceneDoc, reg *ComponentRegistry) error {
 	if doc == nil || reg == nil {
 		return nil
 	}
+	canCheckObjRefs := !doc.RefersToScenes()
 	var objIDs map[string]struct{}
-	if !doc.RefersToScenes() {
-		objIDs = collectObjectIDSet(doc)
-	}
 	var err error
 	for li := range doc.Layers {
 		WalkObjects(doc.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
+			if len(o.Components) == 0 {
+				return true
+			}
+			if canCheckObjRefs && objIDs == nil {
+				objIDs = collectObjectIDSet(doc)
+			}
 			err = validateObjectComponents(o, reg, objIDs)
 			return err == nil
 		})
@@ -520,11 +524,26 @@ func ValidateComponents(doc *SceneDoc, reg *ComponentRegistry) error {
 }
 
 func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[string]struct{}) error {
-	names := make([]string, 0, len(o.Components))
-	for n := range o.Components {
-		names = append(names, n)
+	if len(o.Components) == 0 {
+		return nil
 	}
-	slices.Sort(names)
+	var namesBuf [4]string
+	var names []string
+	if len(o.Components) == 1 {
+		for n := range o.Components {
+			names = append(namesBuf[:0], n)
+		}
+	} else {
+		if len(o.Components) <= len(namesBuf) {
+			names = namesBuf[:0]
+		} else {
+			names = make([]string, 0, len(o.Components))
+		}
+		for n := range o.Components {
+			names = append(names, n)
+		}
+		slices.Sort(names)
+	}
 	for _, n := range names {
 		if err := reg.CheckComponent(n, o.Components[n]); err != nil {
 			var ce *ComponentError

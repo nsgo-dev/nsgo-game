@@ -97,7 +97,6 @@ func DecodeVertexBuffer(dst []byte, count, size int, data []byte) error {
 
 func decodeVertexBlock(data []byte, pos int, out []byte, count, size int, last *[256]byte, channels []byte, version int) (int, error) {
 	var buf [blockMaxSize * 4]byte
-	var transposed [blockSizeBytes]byte
 	aligned := (count + byteGroupSize - 1) &^ (byteGroupSize - 1)
 	controlSize := 0
 	if version == 1 {
@@ -108,6 +107,7 @@ func decodeVertexBlock(data []byte, pos int, out []byte, count, size int, last *
 	}
 	control := data[pos : pos+controlSize]
 	pos += controlSize
+	_ = out[count*size-1]
 	for k := 0; k < size; k += 4 {
 		ctrlByte := byte(0)
 		if version == 1 {
@@ -144,38 +144,68 @@ func decodeVertexBlock(data []byte, pos int, out []byte, count, size int, last *
 		}
 		switch channel & 3 {
 		case 0:
-			for c := 0; c < 4; c++ {
-				p := last[k+c]
-				for i := 0; i < count; i++ {
-					v := buf[c*count+i]
-					p += (v >> 1) ^ -(v & 1)
-					transposed[i*size+k+c] = p
-				}
+			b0 := buf[:count]
+			b1 := buf[count : 2*count]
+			b2 := buf[2*count : 3*count]
+			b3 := buf[3*count : 4*count]
+			p0, p1, p2, p3 := last[k], last[k+1], last[k+2], last[k+3]
+			off := k
+			for i := 0; i < count; i++ {
+				v0 := b0[i]
+				p0 += (v0 >> 1) ^ -(v0 & 1)
+				v1 := b1[i]
+				p1 += (v1 >> 1) ^ -(v1 & 1)
+				v2 := b2[i]
+				p2 += (v2 >> 1) ^ -(v2 & 1)
+				v3 := b3[i]
+				p3 += (v3 >> 1) ^ -(v3 & 1)
+				dst4 := out[off : off+4]
+				dst4[0] = p0
+				dst4[1] = p1
+				dst4[2] = p2
+				dst4[3] = p3
+				off += size
 			}
 		case 1:
-			for c := 0; c < 4; c += 2 {
-				p := uint16(last[k+c]) | uint16(last[k+c+1])<<8
-				for i := 0; i < count; i++ {
-					v := uint16(buf[c*count+i]) | uint16(buf[(c+1)*count+i])<<8
-					p += (v >> 1) ^ -(v & 1)
-					transposed[i*size+k+c] = byte(p)
-					transposed[i*size+k+c+1] = byte(p >> 8)
-				}
+			b0 := buf[:count]
+			b1 := buf[count : 2*count]
+			b2 := buf[2*count : 3*count]
+			b3 := buf[3*count : 4*count]
+			p0 := uint16(last[k]) | uint16(last[k+1])<<8
+			p1 := uint16(last[k+2]) | uint16(last[k+3])<<8
+			off := k
+			for i := 0; i < count; i++ {
+				v0 := uint16(b0[i]) | uint16(b1[i])<<8
+				p0 += (v0 >> 1) ^ -(v0 & 1)
+				v1 := uint16(b2[i]) | uint16(b3[i])<<8
+				p1 += (v1 >> 1) ^ -(v1 & 1)
+				dst4 := out[off : off+4]
+				dst4[0] = byte(p0)
+				dst4[1] = byte(p0 >> 8)
+				dst4[2] = byte(p1)
+				dst4[3] = byte(p1 >> 8)
+				off += size
 			}
 		case 2:
 			rot := uint((32 - (channel >> 4)) & 31)
+			rrot := (32 - rot) & 31
+			b0 := buf[:count]
+			b1 := buf[count : 2*count]
+			b2 := buf[2*count : 3*count]
+			b3 := buf[3*count : 4*count]
 			p := binary.LittleEndian.Uint32(last[k:])
+			off := k
 			for i := 0; i < count; i++ {
-				v := uint32(buf[i]) | uint32(buf[count+i])<<8 | uint32(buf[2*count+i])<<16 | uint32(buf[3*count+i])<<24
-				p ^= v<<rot | v>>((32-rot)&31)
-				binary.LittleEndian.PutUint32(transposed[i*size+k:], p)
+				v := uint32(b0[i]) | uint32(b1[i])<<8 | uint32(b2[i])<<16 | uint32(b3[i])<<24
+				p ^= v<<rot | v>>rrot
+				binary.LittleEndian.PutUint32(out[off:], p)
+				off += size
 			}
 		default:
 			return 0, ErrData
 		}
 	}
-	copy(out, transposed[:count*size])
-	copy(last[:size], transposed[(count-1)*size:count*size])
+	copy(last[:size], out[(count-1)*size:count*size])
 	return pos, nil
 }
 
@@ -200,13 +230,91 @@ func decodeBytes(data []byte, pos int, dst []byte, bits []int) (int, error) {
 
 // decodeBytesGroup decodes one group of 16 bytes; the caller guarantees byteGroupDecodeLm readable bytes, which covers the largest group.
 func decodeBytesGroup(data []byte, pos int, dst []byte, bits int) int {
+	_ = dst[byteGroupSize-1]
 	switch bits {
 	case 0:
-		clear(dst)
+		clear(dst[:byteGroupSize])
 		return pos
 	case 8:
-		copy(dst, data[pos:pos+byteGroupSize])
+		copy(dst[:byteGroupSize], data[pos:pos+byteGroupSize])
 		return pos + byteGroupSize
+	case 1:
+		src := data[pos : pos+byteGroupDecodeLm]
+		_ = src[byteGroupDecodeLm-1]
+		extra := 2
+		b0 := src[0]
+		for i := range 8 {
+			if (b0>>i)&1 != 0 {
+				dst[i] = src[extra]
+				extra++
+			} else {
+				dst[i] = 0
+			}
+		}
+		b1 := src[1]
+		for i := range 8 {
+			if (b1>>i)&1 != 0 {
+				dst[8+i] = src[extra]
+				extra++
+			} else {
+				dst[8+i] = 0
+			}
+		}
+		return pos + extra
+	case 2:
+		src := data[pos : pos+byteGroupDecodeLm]
+		_ = src[byteGroupDecodeLm-1]
+		extra := 4
+		for k := range 4 {
+			b := src[k]
+			base := k * 4
+			if e := (b >> 6) & 3; e == 3 {
+				dst[base] = src[extra]
+				extra++
+			} else {
+				dst[base] = e
+			}
+			if e := (b >> 4) & 3; e == 3 {
+				dst[base+1] = src[extra]
+				extra++
+			} else {
+				dst[base+1] = e
+			}
+			if e := (b >> 2) & 3; e == 3 {
+				dst[base+2] = src[extra]
+				extra++
+			} else {
+				dst[base+2] = e
+			}
+			if e := b & 3; e == 3 {
+				dst[base+3] = src[extra]
+				extra++
+			} else {
+				dst[base+3] = e
+			}
+		}
+		return pos + extra
+	case 4:
+		src := data[pos : pos+byteGroupDecodeLm]
+		_ = src[byteGroupDecodeLm-1]
+		extra := 8
+		for k := range 8 {
+			b := src[k]
+			base := k * 2
+			if e := b >> 4; e == 15 {
+				dst[base] = src[extra]
+				extra++
+			} else {
+				dst[base] = e
+			}
+			if e := b & 15; e == 15 {
+				dst[base+1] = src[extra]
+				extra++
+			} else {
+				dst[base+1] = e
+			}
+		}
+		return pos + extra
 	}
 	sentinel := byte(1<<bits - 1)
 	perByte := 8 / bits
@@ -214,13 +322,7 @@ func decodeBytesGroup(data []byte, pos int, dst []byte, bits int) int {
 	extra := pos + headerBytes
 	for i := 0; i < byteGroupSize; i++ {
 		b := data[pos+i/perByte]
-		var enc byte
-		if bits == 1 {
-			// 1-bit groups store their values least significant bit first.
-			enc = (b >> (i % 8)) & 1
-		} else {
-			enc = (b >> (8 - bits*(i%perByte+1))) & sentinel
-		}
+		enc := (b >> (8 - bits*(i%perByte+1))) & sentinel
 		if enc == sentinel {
 			dst[i] = data[extra]
 			extra++

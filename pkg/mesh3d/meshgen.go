@@ -145,13 +145,10 @@ func (m *Mesh) generateFlatNormals() {
 
 func (m *Mesh) generateSmoothNormals(angle float32) {
 	triCount := len(m.Positions) / 3
-	if len(m.Indices) > 0 {
+	indexed := len(m.Indices) > 0
+	if indexed {
 		triCount = len(m.Indices) / 3
 	}
-	tris := make([][3]uint32, 0, triCount)
-	m.eachTriangle(func(a, b, c uint32) {
-		tris = append(tris, [3]uint32{a, b, c})
-	})
 
 	// Quantize positions at 1e-5 for welding unless a coordinate exceeds 1e12, in which case fall back to exact float32 bits.
 	const (
@@ -166,65 +163,88 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 		}
 	}
 	type posKey struct{ x, y, z int64 }
-	posKeyOf := func(p math3d.Vec3) posKey {
-		if quantizePos {
-			return posKey{
+	vertPosGroup := make([]uint32, len(m.Positions))
+	posGroupMap := make(map[posKey]uint32, len(m.Positions))
+	var numGroups uint32
+	if quantizePos {
+		for i, p := range m.Positions {
+			pk := posKey{
 				x: int64(math.Round(float64(p.X) * posWeldScale)),
 				y: int64(math.Round(float64(p.Y) * posWeldScale)),
 				z: int64(math.Round(float64(p.Z) * posWeldScale)),
 			}
+			gid, ok := posGroupMap[pk]
+			if !ok {
+				gid = numGroups
+				posGroupMap[pk] = gid
+				numGroups++
+			}
+			vertPosGroup[i] = gid
 		}
-		cp := cleanMeshVec3(p)
-		return posKey{
-			x: int64(math.Float32bits(cp.X)),
-			y: int64(math.Float32bits(cp.Y)),
-			z: int64(math.Float32bits(cp.Z)),
+	} else {
+		for i, p := range m.Positions {
+			cp := cleanMeshVec3(p)
+			pk := posKey{
+				x: int64(math.Float32bits(cp.X)),
+				y: int64(math.Float32bits(cp.Y)),
+				z: int64(math.Float32bits(cp.Z)),
+			}
+			gid, ok := posGroupMap[pk]
+			if !ok {
+				gid = numGroups
+				posGroupMap[pk] = gid
+				numGroups++
+			}
+			vertPosGroup[i] = gid
 		}
-	}
-
-	vertPosGroup := make([]uint32, len(m.Positions))
-	posGroupMap := make(map[posKey]uint32, len(m.Positions))
-	var numGroups uint32
-	for i, p := range m.Positions {
-		pk := posKeyOf(p)
-		gid, ok := posGroupMap[pk]
-		if !ok {
-			gid = numGroups
-			posGroupMap[pk] = gid
-			numGroups++
-		}
-		vertPosGroup[i] = gid
 	}
 
 	unlimited := angle == 0 || float64(angle) >= math.Pi
-	triCross := make([]vec3d, len(tris))
-	triUnit := make([]vec3d, len(tris))
-	triValid := make([]bool, len(tris))
-
 	var (
 		cosThresh    float64
 		unlimitedNrm []math3d.Vec3
+		triCross     []vec3d
+		triUnit      []vec3d
+		triValid     []bool
 		adjOffsets   []int32
 		adjTris      []int32
 	)
 
+	positions := m.Positions
+	indices := m.Indices
 	if unlimited {
 		groupSum := make([]vec3d, numGroups)
-		for ti, tri := range tris {
-			cross, unit, ok := faceNormal64(m.Positions[tri[0]], m.Positions[tri[1]], m.Positions[tri[2]])
-			if !ok {
-				continue
+		if indexed {
+			for ti := range triCount {
+				a, b, c := indices[ti*3], indices[ti*3+1], indices[ti*3+2]
+				cross, _, ok := faceNormal64(positions[a], positions[b], positions[c])
+				if !ok {
+					continue
+				}
+				g0, g1, g2 := vertPosGroup[a], vertPosGroup[b], vertPosGroup[c]
+				groupSum[g0] = groupSum[g0].add(cross)
+				if g1 != g0 {
+					groupSum[g1] = groupSum[g1].add(cross)
+				}
+				if g2 != g0 && g2 != g1 {
+					groupSum[g2] = groupSum[g2].add(cross)
+				}
 			}
-			triCross[ti] = cross
-			triUnit[ti] = unit
-			triValid[ti] = true
-			g0, g1, g2 := vertPosGroup[tri[0]], vertPosGroup[tri[1]], vertPosGroup[tri[2]]
-			groupSum[g0] = groupSum[g0].add(cross)
-			if g1 != g0 {
-				groupSum[g1] = groupSum[g1].add(cross)
-			}
-			if g2 != g0 && g2 != g1 {
-				groupSum[g2] = groupSum[g2].add(cross)
+		} else {
+			for ti := range triCount {
+				a, b, c := uint32(ti*3), uint32(ti*3+1), uint32(ti*3+2)
+				cross, _, ok := faceNormal64(positions[a], positions[b], positions[c])
+				if !ok {
+					continue
+				}
+				g0, g1, g2 := vertPosGroup[a], vertPosGroup[b], vertPosGroup[c]
+				groupSum[g0] = groupSum[g0].add(cross)
+				if g1 != g0 {
+					groupSum[g1] = groupSum[g1].add(cross)
+				}
+				if g2 != g0 && g2 != g1 {
+					groupSum[g2] = groupSum[g2].add(cross)
+				}
 			}
 		}
 		unlimitedNrm = make([]math3d.Vec3, numGroups)
@@ -238,16 +258,25 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	} else {
 		// Small angular slack (1e-5 rad ≈ 0.00057°) absorbs float32 DegToRad rounding at exact boundary angles.
 		cosThresh = math.Cos(min(float64(angle)+1e-5, math.Pi))
+		triCross = make([]vec3d, triCount)
+		triUnit = make([]vec3d, triCount)
+		triValid = make([]bool, triCount)
 		counts := make([]int32, numGroups)
-		for ti, tri := range tris {
-			cross, unit, ok := faceNormal64(m.Positions[tri[0]], m.Positions[tri[1]], m.Positions[tri[2]])
+		for ti := range triCount {
+			var a, b, c uint32
+			if indexed {
+				a, b, c = indices[ti*3], indices[ti*3+1], indices[ti*3+2]
+			} else {
+				a, b, c = uint32(ti*3), uint32(ti*3+1), uint32(ti*3+2)
+			}
+			cross, unit, ok := faceNormal64(positions[a], positions[b], positions[c])
 			if !ok {
 				continue
 			}
 			triCross[ti] = cross
 			triUnit[ti] = unit
 			triValid[ti] = true
-			g0, g1, g2 := vertPosGroup[tri[0]], vertPosGroup[tri[1]], vertPosGroup[tri[2]]
+			g0, g1, g2 := vertPosGroup[a], vertPosGroup[b], vertPosGroup[c]
 			counts[g0]++
 			if g1 != g0 {
 				counts[g1]++
@@ -266,11 +295,17 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 		adjTris = make([]int32, totalAdj)
 		cursor := make([]int32, numGroups)
 		copy(cursor, adjOffsets[:numGroups])
-		for ti, tri := range tris {
+		for ti := range triCount {
 			if !triValid[ti] {
 				continue
 			}
-			g0, g1, g2 := vertPosGroup[tri[0]], vertPosGroup[tri[1]], vertPosGroup[tri[2]]
+			var a, b, c uint32
+			if indexed {
+				a, b, c = indices[ti*3], indices[ti*3+1], indices[ti*3+2]
+			} else {
+				a, b, c = uint32(ti*3), uint32(ti*3+1), uint32(ti*3+2)
+			}
+			g0, g1, g2 := vertPosGroup[a], vertPosGroup[b], vertPosGroup[c]
 			adjTris[cursor[g0]] = int32(ti)
 			cursor[g0]++
 			if g1 != g0 {
@@ -339,7 +374,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	if customKeys != nil || extraUVKeys != nil || extraColorKeys != nil {
 		src = make([]uint32, 0, len(m.Positions))
 	}
-	outIndices := make([]uint32, 0, len(tris)*3)
+	outIndices := make([]uint32, 0, triCount*3)
 
 	var simpleMap map[simpleVertKey]uint32
 	var vertMap map[vertKey]uint32
@@ -357,7 +392,13 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 		}
 	}
 
-	for ti, tri := range tris {
+	for ti := range triCount {
+		var tri [3]uint32
+		if indexed {
+			tri = [3]uint32{indices[ti*3], indices[ti*3+1], indices[ti*3+2]}
+		} else {
+			tri = [3]uint32{uint32(ti * 3), uint32(ti*3 + 1), uint32(ti*3 + 2)}
+		}
 		for _, origV := range tri {
 			gid := vertPosGroup[origV]
 			var nrm math3d.Vec3
@@ -370,8 +411,8 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 					}
 					nrm = cached
 					cacheable = true
-				} else if triValid[ti] {
-					nrm = triUnit[ti].toCleanVec3()
+				} else if _, unit, ok := faceNormal64(positions[tri[0]], positions[tri[1]], positions[tri[2]]); ok {
+					nrm = unit.toCleanVec3()
 				} else {
 					nrm = math3d.Vec3{Y: 1}
 				}

@@ -340,11 +340,17 @@ func (pl plane) splitEdge(vi, vj vertex) vertex {
 	return vi.interpolate(vj, t)
 }
 
-// splitPoly splits p against pl, appending pieces to the appropriate slices.
-// Returns (frontPiece, backPiece) when spanning (either may be nil if degenerate).
+// splitPoly splits p against pl, returning its classification and any front/back
+// pieces when spanning (either may be nil if degenerate).
 func (pl plane) splitPoly(p *poly) (cls int, frontPoly, backPoly *poly) {
 	n := len(p.verts)
-	types := make([]int, n)
+	var typesBuf [16]int
+	var types []int
+	if n <= len(typesBuf) {
+		types = typesBuf[:n]
+	} else {
+		types = make([]int, n)
+	}
 	polyType := clsCoplanar
 	for i, v := range p.verts {
 		d := pl.normal.dot(v.pos) - pl.w
@@ -360,10 +366,20 @@ func (pl plane) splitPoly(p *poly) (cls int, frontPoly, backPoly *poly) {
 	if polyType != clsSpanning {
 		return polyType, nil, nil
 	}
-	fVerts := make([]vertex, 0, n+1)
-	bVerts := make([]vertex, 0, n+1)
+	var fBuf, bBuf [17]vertex
+	var fVerts, bVerts []vertex
+	if n+1 <= len(fBuf) {
+		fVerts = fBuf[:0]
+		bVerts = bBuf[:0]
+	} else {
+		fVerts = make([]vertex, 0, n+1)
+		bVerts = make([]vertex, 0, n+1)
+	}
 	for i := range n {
-		j := (i + 1) % n
+		j := i + 1
+		if j == n {
+			j = 0
+		}
 		ti, tj := types[i], types[j]
 		vi, vj := p.verts[i], p.verts[j]
 		if ti != clsBack {
@@ -564,63 +580,84 @@ func (n *bspNode) clipPolygons(polys []*poly, depth int, b *budget) []*poly {
 	}
 	out := make([]*poly, 0, len(polys))
 	for _, p := range polys {
-		cls, fp, bp := n.plane.splitPoly(p)
-		switch cls {
-		case clsCoplanar:
-			if n.plane.normal.dot(p.plane.normal) > 0 {
-				if n.front != nil {
-					out = append(out, n.front.clipPolygons([]*poly{p}, depth+1, b)...)
-				} else {
-					out = append(out, p)
-				}
-			} else {
-				if n.back != nil {
-					out = append(out, n.back.clipPolygons([]*poly{p}, depth+1, b)...)
-				}
-			}
-		case clsFront:
-			q := p
-			if fp != nil {
-				q = fp
-			}
-			if n.front != nil {
-				out = append(out, n.front.clipPolygons([]*poly{q}, depth+1, b)...)
-			} else {
-				out = append(out, q)
-			}
-		case clsBack:
-			q := p
-			if bp != nil {
-				q = bp
-			}
-			if n.back != nil {
-				out = append(out, n.back.clipPolygons([]*poly{q}, depth+1, b)...)
-			}
-		case clsSpanning:
-			var fOut, bOut []*poly
-			if fp != nil {
-				if n.front != nil {
-					fOut = n.front.clipPolygons([]*poly{fp}, depth+1, b)
-				} else {
-					fOut = []*poly{fp}
-				}
-			}
-			if bp != nil {
-				if n.back != nil {
-					bOut = n.back.clipPolygons([]*poly{bp}, depth+1, b)
-				}
-			}
-			// Recombine when both halves survived completely unmodified.
-			if fp != nil && bp != nil && len(fOut) == 1 && fOut[0] == fp && len(bOut) == 1 && bOut[0] == bp {
-				out = append(out, p)
-			} else {
-				out = append(out, fOut...)
-				out = append(out, bOut...)
-			}
-		}
+		out = n.clipSingleInNode(p, depth, b, out)
 		if b.err != nil {
 			return nil
 		}
+	}
+	return out
+}
+
+func (n *bspNode) clipPolygon(p *poly, depth int, b *budget, out []*poly) []*poly {
+	if b.err != nil {
+		return out
+	}
+	if !n.hasPlane {
+		return append(out, p)
+	}
+	if depth >= maxBSPDepth {
+		b.err = errDepthLimit
+		return out
+	}
+	if !b.charge(1) {
+		return out
+	}
+	return n.clipSingleInNode(p, depth, b, out)
+}
+
+func (n *bspNode) clipSingleInNode(p *poly, depth int, b *budget, out []*poly) []*poly {
+	cls, fp, bp := n.plane.splitPoly(p)
+	switch cls {
+	case clsCoplanar:
+		if n.plane.normal.dot(p.plane.normal) > 0 {
+			if n.front != nil {
+				return n.front.clipPolygon(p, depth+1, b, out)
+			}
+			return append(out, p)
+		}
+		if n.back != nil {
+			return n.back.clipPolygon(p, depth+1, b, out)
+		}
+		return out
+	case clsFront:
+		q := p
+		if fp != nil {
+			q = fp
+		}
+		if n.front != nil {
+			return n.front.clipPolygon(q, depth+1, b, out)
+		}
+		return append(out, q)
+	case clsBack:
+		q := p
+		if bp != nil {
+			q = bp
+		}
+		if n.back != nil {
+			return n.back.clipPolygon(q, depth+1, b, out)
+		}
+		return out
+	case clsSpanning:
+		mark := len(out)
+		if fp != nil {
+			if n.front != nil {
+				out = n.front.clipPolygon(fp, depth+1, b, out)
+			} else {
+				out = append(out, fp)
+			}
+		}
+		mid := len(out)
+		if bp != nil && n.back != nil && b.err == nil {
+			out = n.back.clipPolygon(bp, depth+1, b, out)
+		}
+		// Recombine when both halves survived completely unmodified.
+		if b.err == nil && fp != nil && bp != nil &&
+			mid == mark+1 && out[mark] == fp &&
+			len(out) == mid+1 && out[mid] == bp {
+			out[mark] = p
+			out = out[:mark+1]
+		}
+		return out
 	}
 	return out
 }
@@ -1130,6 +1167,11 @@ func (s *Solid) ToMesh() Result {
 	}
 
 	// Deduplicate identical (position, normal, uv, color) vertices deterministically.
+	type plainVertKey struct {
+		px, py, pz uint32
+		nx, ny, nz uint32
+		u, v       uint32
+	}
 	type vertKey struct {
 		px, py, pz uint32
 		nx, ny, nz uint32
@@ -1148,25 +1190,21 @@ func (s *Solid) ToMesh() Result {
 	cleanVec2 := func(v math3d.Vec2) math3d.Vec2 {
 		return math3d.Vec2{X: cleanZero(v.X), Y: cleanZero(v.Y)}
 	}
-	makeKey := func(p, n math3d.Vec3, uv math3d.Vec2, t tint) vertKey {
-		return vertKey{
-			px: math.Float32bits(p.X), py: math.Float32bits(p.Y), pz: math.Float32bits(p.Z),
-			nx: math.Float32bits(n.X), ny: math.Float32bits(n.Y), nz: math.Float32bits(n.Z),
-			u: math.Float32bits(uv.X), v: math.Float32bits(uv.Y),
-			tint: [4]uint32{math.Float32bits(t[0]), math.Float32bits(t[1]), math.Float32bits(t[2]), math.Float32bits(t[3])},
-		}
-	}
 
 	var res Result
 	res.Mesh.Positions = make([]math3d.Vec3, 0, len(tris)*2)
 	res.Mesh.Normals = make([]math3d.Vec3, 0, len(tris)*2)
 	res.Mesh.UVs = make([]math3d.Vec2, 0, len(tris)*2)
+	var plainMap map[plainVertKey]uint32
+	var vertMap map[vertKey]uint32
 	if colored {
 		res.Mesh.LinearColors = make([]math3d.Vec4, 0, len(tris)*2)
+		vertMap = make(map[vertKey]uint32, len(tris)*2)
+	} else {
+		plainMap = make(map[plainVertKey]uint32, len(tris)*2)
 	}
 	res.Mesh.Indices = make([]uint32, 0, len(tris)*3)
 	res.MaterialIDs = make([]int, 0, len(tris))
-	vertMap := make(map[vertKey]uint32, len(tris)*2)
 
 	for _, t := range tris {
 		pa, pb, pc := t.v[0].pos.to32(), t.v[1].pos.to32(), t.v[2].pos.to32()
@@ -1199,22 +1237,43 @@ func (s *Solid) ToMesh() Result {
 			pos = cleanVec3(pos)
 			nrm = cleanVec3(nrm)
 			uv = cleanVec2(uv)
-			vt := t.v[k].tint
-			for i := range vt {
-				if !isFinite32(vt[i]) {
-					vt[i] = 0
+			var id uint32
+			var ok bool
+			if !colored {
+				key := plainVertKey{
+					px: math.Float32bits(pos.X), py: math.Float32bits(pos.Y), pz: math.Float32bits(pos.Z),
+					nx: math.Float32bits(nrm.X), ny: math.Float32bits(nrm.Y), nz: math.Float32bits(nrm.Z),
+					u: math.Float32bits(uv.X), v: math.Float32bits(uv.Y),
 				}
-				vt[i] = cleanZero(vt[i])
-			}
-			key := makeKey(pos, nrm, uv, vt)
-			id, ok := vertMap[key]
-			if !ok {
-				id = uint32(len(res.Mesh.Positions))
-				vertMap[key] = id
-				res.Mesh.Positions = append(res.Mesh.Positions, pos)
-				res.Mesh.Normals = append(res.Mesh.Normals, nrm)
-				res.Mesh.UVs = append(res.Mesh.UVs, uv)
-				if colored {
+				id, ok = plainMap[key]
+				if !ok {
+					id = uint32(len(res.Mesh.Positions))
+					plainMap[key] = id
+					res.Mesh.Positions = append(res.Mesh.Positions, pos)
+					res.Mesh.Normals = append(res.Mesh.Normals, nrm)
+					res.Mesh.UVs = append(res.Mesh.UVs, uv)
+				}
+			} else {
+				vt := t.v[k].tint
+				for i := range vt {
+					if !isFinite32(vt[i]) {
+						vt[i] = 0
+					}
+					vt[i] = cleanZero(vt[i])
+				}
+				key := vertKey{
+					px: math.Float32bits(pos.X), py: math.Float32bits(pos.Y), pz: math.Float32bits(pos.Z),
+					nx: math.Float32bits(nrm.X), ny: math.Float32bits(nrm.Y), nz: math.Float32bits(nrm.Z),
+					u: math.Float32bits(uv.X), v: math.Float32bits(uv.Y),
+					tint: [4]uint32{math.Float32bits(vt[0]), math.Float32bits(vt[1]), math.Float32bits(vt[2]), math.Float32bits(vt[3])},
+				}
+				id, ok = vertMap[key]
+				if !ok {
+					id = uint32(len(res.Mesh.Positions))
+					vertMap[key] = id
+					res.Mesh.Positions = append(res.Mesh.Positions, pos)
+					res.Mesh.Normals = append(res.Mesh.Normals, nrm)
+					res.Mesh.UVs = append(res.Mesh.UVs, uv)
 					res.Mesh.LinearColors = append(res.Mesh.LinearColors, vt.color())
 				}
 			}
@@ -1257,29 +1316,38 @@ func healTJunctions(tris []tri64) []tri64 {
 			z: int64(math.Round(p.z * quant)),
 		}
 	}
-	type edgeKey struct{ a, b qKey }
+	edgeID := func(a, b int) uint64 {
+		return (uint64(uint32(a)) << 32) | uint64(uint32(b))
+	}
+	type queuedTri struct {
+		tri tri64
+		vid [3]int
+	}
 	seen := make(map[qKey]int, len(tris)*2)
 	uniquePts := make([]v3, 0, len(tris)*2)
-	uniqueKeys := make([]qKey, 0, len(tris)*2)
-	edgeCount := make(map[edgeKey]int, len(tris)*3)
-	for _, t := range tris {
-		var q [3]qKey
+	edgeCount := make(map[uint64]int32, len(tris)*3)
+	queue := make([]queuedTri, len(tris))
+	for ti, t := range tris {
+		var vid [3]int
 		for k := range 3 {
 			qk := qPos(t.v[k].pos)
-			q[k] = qk
-			if _, ok := seen[qk]; !ok {
-				seen[qk] = len(uniquePts)
+			id, ok := seen[qk]
+			if !ok {
+				id = len(uniquePts)
+				seen[qk] = id
 				uniquePts = append(uniquePts, t.v[k].pos)
-				uniqueKeys = append(uniqueKeys, qk)
 			}
+			vid[k] = id
 		}
-		edgeCount[edgeKey{q[0], q[1]}]++
-		edgeCount[edgeKey{q[1], q[2]}]++
-		edgeCount[edgeKey{q[2], q[0]}]++
+		edgeCount[edgeID(vid[0], vid[1])]++
+		edgeCount[edgeID(vid[1], vid[2])]++
+		edgeCount[edgeID(vid[2], vid[0])]++
+		queue[ti] = queuedTri{tri: t, vid: vid}
 	}
 
-	// Build a simple spatial hash over uniquePts so each edge only checks nearby points.
-	// Cell size chosen from average edge length or a fixed safe minimum.
+	// Build a flat linked-list spatial hash over uniquePts so each edge only checks
+	// nearby points without per-cell slice allocations. Inserting in reverse preserves
+	// ascending index traversal order.
 	var bMin, bMax v3
 	bMin, bMax = uniquePts[0], uniquePts[0]
 	for _, p := range uniquePts[1:] {
@@ -1290,33 +1358,35 @@ func healTJunctions(tris []tri64) []tri64 {
 	cellSize := max(extent/16.0, 0.25)
 	invCell := 1.0 / cellSize
 	type cellKey struct{ cx, cy, cz int64 }
-	grid := make(map[cellKey][]int, len(uniquePts))
-	for i, p := range uniquePts {
+	cellHead := make(map[cellKey]int32, len(uniquePts))
+	cellNext := make([]int32, len(uniquePts))
+	for i := len(uniquePts) - 1; i >= 0; i-- {
+		p := uniquePts[i]
 		ck := cellKey{
 			cx: int64(math.Floor(p.x * invCell)),
 			cy: int64(math.Floor(p.y * invCell)),
 			cz: int64(math.Floor(p.z * invCell)),
 		}
-		grid[ck] = append(grid[ck], i)
+		cellNext[i] = cellHead[ck]
+		cellHead[ck] = int32(i + 1)
 	}
 
 	out := make([]tri64, 0, len(tris))
-	queue := make([]tri64, len(tris))
-	copy(queue, tris)
 	splits := 0
 	const maxSplits = maxTJunctionFix
 
 	for head := 0; head < len(queue); head++ {
-		t := queue[head]
+		item := queue[head]
+		t := item.tri
 		split := false
 		if splits < maxSplits {
-			q := [3]qKey{qPos(t.v[0].pos), qPos(t.v[1].pos), qPos(t.v[2].pos)}
+			vid := item.vid
 			for e := range 3 {
 				e1 := (e + 1) % 3
 				e2 := (e + 2) % 3
-				qa, qb, qc := q[e], q[e1], q[e2]
+				qa, qb, qc := vid[e], vid[e1], vid[e2]
 				// Only unmatched half-edges can be T-junctions; already-sealed shared edges need no healing and skipping them also prevents split cycles on newly created diagonals.
-				if qa == qb || edgeCount[edgeKey{qb, qa}] >= edgeCount[edgeKey{qa, qb}] {
+				if qa == qb || edgeCount[edgeID(qb, qa)] >= edgeCount[edgeID(qa, qb)] {
 					continue
 				}
 				va := t.v[e]
@@ -1345,14 +1415,14 @@ func healTJunctions(tris []tri64) []tri64 {
 
 				bestT := 2.0
 				var bestPt v3
-				var bestKey qKey
+				bestVID := -1
 				found := false
 				for cx := cx0; cx <= cx1; cx++ {
 					for cy := cy0; cy <= cy1; cy++ {
 						for cz := cz0; cz <= cz1; cz++ {
-							for _, pi := range grid[cellKey{cx, cy, cz}] {
-								qp := uniqueKeys[pi]
-								if qp == qa || qp == qb || qp == qc {
+							for cur := cellHead[cellKey{cx, cy, cz}]; cur != 0; cur = cellNext[cur-1] {
+								pi := int(cur - 1)
+								if pi == qa || pi == qb || pi == qc {
 									continue
 								}
 								p := uniquePts[pi]
@@ -1369,7 +1439,7 @@ func healTJunctions(tris []tri64) []tri64 {
 									if u < bestT {
 										bestT = u
 										bestPt = p
-										bestKey = qp
+										bestVID = pi
 										found = true
 									}
 								}
@@ -1387,12 +1457,15 @@ func healTJunctions(tris []tri64) []tri64 {
 					n2 := t2.v[1].pos.sub(t2.v[0].pos).cross(t2.v[2].pos.sub(t2.v[0].pos))
 					if n1.lenSq() > minTriAreaSq && n2.lenSq() > minTriAreaSq &&
 						n1.dot(origN) > 0 && n2.dot(origN) > 0 {
-						edgeCount[edgeKey{qa, qb}]--
-						edgeCount[edgeKey{qa, bestKey}]++
-						edgeCount[edgeKey{bestKey, qb}]++
-						edgeCount[edgeKey{bestKey, qc}]++
-						edgeCount[edgeKey{qc, bestKey}]++
-						queue = append(queue, t1, t2)
+						edgeCount[edgeID(qa, qb)]--
+						edgeCount[edgeID(qa, bestVID)]++
+						edgeCount[edgeID(bestVID, qb)]++
+						edgeCount[edgeID(bestVID, qc)]++
+						edgeCount[edgeID(qc, bestVID)]++
+						queue = append(queue,
+							queuedTri{tri: t1, vid: [3]int{qa, bestVID, qc}},
+							queuedTri{tri: t2, vid: [3]int{bestVID, qb, qc}},
+						)
 						splits++
 						split = true
 						break

@@ -94,21 +94,25 @@ func vecComp(v Vec3, i int) float32 {
 
 // boxCorners returns the 8 world-space corners of a box with the given center, axes and half-extents.
 func boxCorners(c Vec3, axes [3]Vec3, e Vec3) [8]Vec3 {
-	var out [8]Vec3
-	for i := range out {
-		sx, sy, sz := float32(-1), float32(-1), float32(-1)
-		if i&1 != 0 {
-			sx = 1
-		}
-		if i&2 != 0 {
-			sy = 1
-		}
-		if i&4 != 0 {
-			sz = 1
-		}
-		out[i] = c.Add(axes[0].Scale(sx * e.X)).Add(axes[1].Scale(sy * e.Y)).Add(axes[2].Scale(sz * e.Z))
+	ex := axes[0].Scale(e.X)
+	ey := axes[1].Scale(e.Y)
+	ez := axes[2].Scale(e.Z)
+	cMx := c.Sub(ex)
+	cPx := c.Add(ex)
+	cMxMy := cMx.Sub(ey)
+	cPxMy := cPx.Sub(ey)
+	cMxPy := cMx.Add(ey)
+	cPxPy := cPx.Add(ey)
+	return [8]Vec3{
+		cMxMy.Sub(ez),
+		cPxMy.Sub(ez),
+		cMxPy.Sub(ez),
+		cPxPy.Sub(ez),
+		cMxMy.Add(ez),
+		cPxMy.Add(ez),
+		cMxPy.Add(ez),
+		cPxPy.Add(ez),
 	}
-	return out
 }
 
 // TestOrientedBoxBox tests two boxes, each rotated by its rotation about its own Center, with the separating axis theorem over the 15 face and edge axes. The returned Contact normal points from b toward a; Point is the average of the corners of either box that lie inside the other, so a box resting flat on another gets a point under its center and a tilted one gets its penetrating corner.

@@ -46,44 +46,80 @@ func (chf *compactHeightfield) world(v [3]int32) math3d.Vec3 {
 func (chf *compactHeightfield) sampleHeight(x, z, refY float32, reg int32, maxDy float32) (float32, bool) {
 	ix := int(math.Floor(float64((x - chf.bmin[0]) / chf.cs)))
 	iz := int(math.Floor(float64((z - chf.bmin[2]) / chf.cs)))
-	pass := func(rings int, accept func(i int32) bool) (float32, bool) {
-		for r := 0; r <= rings; r++ {
-			best, bestD := float32(0), maxDy
-			found := false
-			for dz := -r; dz <= r; dz++ {
-				for dx := -r; dx <= r; dx++ {
-					if max(absInt(dx), absInt(dz)) != r {
+	w, d := chf.width, chf.depth
+	bminY, ch := chf.bmin[1], chf.ch
+	cellIndex, cellCount, spans := chf.cellIndex, chf.cellCount, chf.spans
+
+	for r := 0; r <= 2; r++ {
+		best, bestD := float32(0), maxDy
+		found := false
+		for dz := -r; dz <= r; dz++ {
+			cz := iz + dz
+			if cz < 0 || cz >= d {
+				continue
+			}
+			az := absInt(dz)
+			row := cz * w
+			for dx := -r; dx <= r; dx++ {
+				if absInt(dx) != r && az != r {
+					continue
+				}
+				cx := ix + dx
+				if cx < 0 || cx >= w {
+					continue
+				}
+				col := cx + row
+				end := cellIndex[col] + cellCount[col]
+				for i := cellIndex[col]; i < end; i++ {
+					sr := spans[i].reg
+					if sr == 0 || (reg != 0 && sr != reg) {
 						continue
 					}
-					cx, cz := ix+dx, iz+dz
-					if cx < 0 || cz < 0 || cx >= chf.width || cz >= chf.depth {
-						continue
-					}
-					col := cx + cz*chf.width
-					for i := chf.cellIndex[col]; i < chf.cellIndex[col]+chf.cellCount[col]; i++ {
-						if !accept(i) {
-							continue
-						}
-						y := chf.bmin[1] + float32(float32(chf.spans[i].y)*chf.ch)
-						if d := float32(math.Abs(float64(y - refY))); d <= bestD && (!found || d < bestD) {
-							best, bestD, found = y, d, true
-						}
+					y := bminY + float32(float32(spans[i].y)*ch)
+					if diff := float32(math.Abs(float64(y - refY))); diff <= bestD && (!found || diff < bestD) {
+						best, bestD, found = y, diff, true
 					}
 				}
 			}
-			if found {
-				return best, true
+		}
+		if found {
+			return best, true
+		}
+	}
+
+	for r := 0; r <= 1; r++ {
+		best, bestD := float32(0), maxDy
+		found := false
+		for dz := -r; dz <= r; dz++ {
+			cz := iz + dz
+			if cz < 0 || cz >= d {
+				continue
+			}
+			az := absInt(dz)
+			row := cz * w
+			for dx := -r; dx <= r; dx++ {
+				if absInt(dx) != r && az != r {
+					continue
+				}
+				cx := ix + dx
+				if cx < 0 || cx >= w {
+					continue
+				}
+				col := cx + row
+				end := cellIndex[col] + cellCount[col]
+				for i := cellIndex[col]; i < end; i++ {
+					y := bminY + float32(float32(spans[i].y)*ch)
+					if diff := float32(math.Abs(float64(y - refY))); diff <= bestD && (!found || diff < bestD) {
+						best, bestD, found = y, diff, true
+					}
+				}
 			}
 		}
-		return 0, false
+		if found {
+			return best, true
+		}
 	}
-	if y, ok := pass(2, func(i int32) bool {
-		r := chf.spans[i].reg
-		return r != 0 && (reg == 0 || r == reg)
-	}); ok {
-		return y, true
-	}
-	return pass(1, func(int32) bool { return true })
+	return 0, false
 }
 
 func absInt(v int) int {

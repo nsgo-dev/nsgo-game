@@ -16,7 +16,21 @@ type contour struct {
 
 // buildContours traces the outline of every region and simplifies it: edges between two regions keep only the corners where the neighbouring region changes, so both sides agree, and wall edges are refined until no outline point strays more than maxError cells and no edge is longer than maxEdgeLen cells.
 func (chf *compactHeightfield) buildContours(maxError float32, maxEdgeLen int32) []contour {
-	flags := make([]uint8, len(chf.spans))
+	return chf.buildContoursWithScratch(maxError, maxEdgeLen, nil)
+}
+
+func (chf *compactHeightfield) buildContoursWithScratch(maxError float32, maxEdgeLen int32, flagsBuf *[]uint8) []contour {
+	n := len(chf.spans)
+	var flags []uint8
+	if flagsBuf != nil && cap(*flagsBuf) >= n {
+		flags = (*flagsBuf)[:n]
+		clear(flags)
+	} else {
+		flags = make([]uint8, n)
+		if flagsBuf != nil {
+			*flagsBuf = flags
+		}
+	}
 	for z := 0; z < chf.depth; z++ {
 		for x := 0; x < chf.width; x++ {
 			col := x + z*chf.width

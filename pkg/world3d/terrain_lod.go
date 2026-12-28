@@ -337,24 +337,58 @@ func (h *Heightmap) buildRegularLODMesh(c0, r0 int, xs, zs []int, invMaxC, invMa
 	cellSize := h.CellSize
 	heightScale := h.HeightScale
 	cols := h.Cols
+	rows := h.Rows
 	heights := h.Heights
+	scale := heightScale / cellSize
+	halfScale := 0.5 * scale
 
 	for lr, oz := range zs {
 		gr := r0 + oz
 		rowOff := lr * w
 		hRowOff := gr * cols
+		rU := gr - 1
+		if rU < 0 {
+			rU = 0
+		}
+		rD := gr + 1
+		if rD >= rows {
+			rD = rows - 1
+		}
+		zScale := scale
+		if rD-rU == 2 {
+			zScale = halfScale
+		}
+		rowU := rU * cols
+		rowD := rD * cols
 		posZ := origZ + float32(gr)*cellSize
 		uvY := float32(gr) * invMaxR
+		pRow := positions[rowOff : rowOff+w]
+		nRow := normals[rowOff : rowOff+w]
+		uRow := uvs[rowOff : rowOff+w]
 		for lc, ox := range xs {
 			gc := c0 + ox
-			idx := rowOff + lc
-			positions[idx] = math3d.Vec3{
+			pRow[lc] = math3d.Vec3{
 				X: origX + float32(gc)*cellSize,
 				Y: origY + heights[hRowOff+gc]*heightScale,
 				Z: posZ,
 			}
-			normals[idx] = h.vertexNormal(gc, gr)
-			uvs[idx] = math3d.Vec2{
+			cL := gc - 1
+			if cL < 0 {
+				cL = 0
+			}
+			cR := gc + 1
+			if cR >= cols {
+				cR = cols - 1
+			}
+			var dhdx float32
+			if cR-cL == 2 {
+				dhdx = (heights[hRowOff+cR] - heights[hRowOff+cL]) * halfScale
+			} else {
+				dhdx = (heights[hRowOff+cR] - heights[hRowOff+cL]) * scale
+			}
+			dhdz := (heights[rowD+gc] - heights[rowU+gc]) * zScale
+			nRow[lc] = math3d.Vec3{X: -dhdx, Y: 1, Z: -dhdz}.Norm()
+			uRow[lc] = math3d.Vec2{
 				X: float32(gc) * invMaxC,
 				Y: uvY,
 			}

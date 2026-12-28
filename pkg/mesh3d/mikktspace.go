@@ -302,7 +302,9 @@ func mikkDistSQ2(a, b math3d.Vec2) float32 {
 	return dx*dx + dy*dy
 }
 
-func mikkNotZero(x float32) bool { return float32(math.Abs(float64(x))) > mikkFltMin }
+func mikkNotZero(x float32) bool {
+	return math.Float32frombits(math.Float32bits(x)&0x7fffffff) > mikkFltMin
+}
 
 func mikkVNotZero(v math3d.Vec3) bool {
 	return mikkNotZero(v.X) || mikkNotZero(v.Y) || mikkNotZero(v.Z)
@@ -342,7 +344,7 @@ type mikkScratch struct {
 	groups                                               []mikkGroup
 	spaces, subSpaces                                    []mikkSpace
 	projOs, projOt                                       []math3d.Vec3
-	order, members, subBuf                               []int32
+	order, members, memberIdx, subBuf                    []int32
 	subEnds                                              []int
 }
 
@@ -700,9 +702,9 @@ func mikkAssign(infos []mikkTri, list []uint32, grp *mikkGroup, faces []int32, f
 
 // generateSpaces splits each group into subgroups whose projected derivatives agree within the threshold and gives every corner its subgroup's frame (GenerateTSpaces). Each face's derivatives are projected once per group, and subgroups share one buffer.
 func (sc *mikkScratch) generateSpaces(spaces []mikkSpace, infos []mikkTri, groups []mikkGroup, faces []int32, list []uint32, pos, nrm []math3d.Vec3, thresCos float32) {
-	projOs, projOt, order, members, subBuf, subEnds, subSpaces := sc.projOs, sc.projOt, sc.order, sc.members, sc.subBuf, sc.subEnds, sc.subSpaces
+	projOs, projOt, order, members, memberIdx, subBuf, subEnds, subSpaces := sc.projOs, sc.projOt, sc.order, sc.members, sc.memberIdx, sc.subBuf, sc.subEnds, sc.subSpaces
 	defer func() {
-		sc.projOs, sc.projOt, sc.order, sc.members, sc.subBuf, sc.subEnds, sc.subSpaces = projOs, projOt, order, members, subBuf, subEnds, subSpaces
+		sc.projOs, sc.projOt, sc.order, sc.members, sc.memberIdx, sc.subBuf, sc.subEnds, sc.subSpaces = projOs, projOt, order, members, memberIdx, subBuf, subEnds, subSpaces
 	}()
 	for g := range groups {
 		grp := &groups[g]
@@ -715,18 +717,40 @@ func (sc *mikkScratch) generateSpaces(spaces []mikkSpace, infos []mikkTri, group
 			order = append(order, int32(b))
 		}
 		// Visiting the faces in index order collects each subgroup already sorted, as mikktspace.c sorts it.
-		slices.SortFunc(order, func(x, y int32) int { return cmp.Compare(gf[x], gf[y]) })
+		if len(order) <= 16 {
+			for i := 1; i < len(order); i++ {
+				key := order[i]
+				keyF := gf[key]
+				j := i - 1
+				for j >= 0 && gf[order[j]] > keyF {
+					order[j+1] = order[j]
+					j--
+				}
+				order[j+1] = key
+			}
+		} else {
+			slices.SortFunc(order, func(x, y int32) int { return cmp.Compare(gf[x], gf[y]) })
+		}
 		subBuf, subEnds, subSpaces = subBuf[:0], subEnds[:0], subSpaces[:0]
 		for a, f := range gf {
-			idx := slices.Index(infos[f].group[:], int32(g))
+			fg := infos[f].group
+			idx := 0
+			if fg[1] == int32(g) {
+				idx = 1
+			} else if fg[2] == int32(g) {
+				idx = 2
+			}
 			of1 := infos[f].origFace
-			members = members[:0]
+			fFlag := infos[f].flag
+			paOs, paOt := projOs[a], projOt[a]
+			members, memberIdx = members[:0], memberIdx[:0]
 			for _, b := range order {
 				t := gf[b]
-				withAny := (infos[f].flag|infos[t].flag)&mikkGroupWithAny != 0
+				withAny := (fFlag|infos[t].flag)&mikkGroupWithAny != 0
 				sameOrgFace := of1 == infos[t].origFace
-				if withAny || sameOrgFace || projOs[a].Dot(projOs[b]) > thresCos && projOt[a].Dot(projOt[b]) > thresCos {
+				if withAny || sameOrgFace || paOs.Dot(projOs[b]) > thresCos && paOt.Dot(projOt[b]) > thresCos {
 					members = append(members, t)
+					memberIdx = append(memberIdx, b)
 				}
 			}
 			l, start := -1, 0
@@ -741,7 +765,7 @@ func (sc *mikkScratch) generateSpaces(spaces []mikkSpace, infos []mikkTri, group
 				l = len(subEnds)
 				subBuf = append(subBuf, members...)
 				subEnds = append(subEnds, len(subBuf))
-				subSpaces = append(subSpaces, mikkEvalSpace(members, infos, list, pos, nrm, grp.vertRep))
+				subSpaces = append(subSpaces, mikkEvalSpace(members, memberIdx, projOs, projOt, infos, list, pos, n, grp.vertRep))
 			}
 			dst := &spaces[int(infos[f].tspaceOffs)+int(infos[f].vertNum[idx])]
 			if dst.counter == 1 {
@@ -758,21 +782,27 @@ func (sc *mikkScratch) generateSpaces(spaces []mikkSpace, infos []mikkTri, group
 }
 
 // mikkEvalSpace averages the projected tangents, bitangents and magnitudes of the good triangles in faces at the vertex rep, weighted by each triangle's angle there (EvalTspace).
-func mikkEvalSpace(faces []int32, infos []mikkTri, list []uint32, pos, nrm []math3d.Vec3, rep uint32) mikkSpace {
+func mikkEvalSpace(faces, localIdx []int32, projOs, projOt []math3d.Vec3, infos []mikkTri, list []uint32, pos []math3d.Vec3, n math3d.Vec3, rep uint32) mikkSpace {
 	var res mikkSpace
 	var angleSum float32
-	n := nrm[rep]
-	for _, f := range faces {
+	for k, f := range faces {
 		ti := &infos[f]
 		if ti.flag&mikkGroupWithAny != 0 {
 			continue
 		}
-		i := slices.Index(list[3*f:3*f+3], rep)
-		vOs := mikkProject(ti.os, n)
-		vOt := mikkProject(ti.ot, n)
-		p0 := pos[list[3*int(f)+(i+2)%3]]
-		p1 := pos[list[3*int(f)+i]]
-		p2 := pos[list[3*int(f)+(i+1)%3]]
+		base := 3 * int(f)
+		i := 0
+		if list[base+1] == rep {
+			i = 1
+		} else if list[base+2] == rep {
+			i = 2
+		}
+		li := localIdx[k]
+		vOs := projOs[li]
+		vOt := projOt[li]
+		p0 := pos[list[base+(i+2)%3]]
+		p1 := pos[list[base+i]]
+		p2 := pos[list[base+(i+1)%3]]
 		v1, v2 := mikkProject(p0.Sub(p1), n), mikkProject(p2.Sub(p1), n)
 		c := min(max(v1.Dot(v2), -1), 1)
 		angle := float32(math.Acos(float64(c)))

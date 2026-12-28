@@ -247,8 +247,58 @@ func ValidateVisibilityLayers(doc *SceneDoc, layers *VisibilityLayerTable) error
 				return unknownVisibilityLayerErr(0, 0, loaderr.Path("layers", li, "visibilityLayers", i), fmt.Sprintf("layer %q", l.Name), vn, layers)
 			}
 		}
-		if err := validateObjectsVisibilityLayers(l.Name, l.Objects, loaderr.Path("layers", li, "objects"), layers); err != nil {
-			return err
+		if len(l.Objects) > 0 {
+			if err := validateObjectsVisibilityLayersFast(l.Name, l.Objects, li, nil, layers); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateObjectsVisibilityLayersFast(layer string, objs []ObjectDoc, layerIdx int, objPath []int, layers *VisibilityLayerTable) error {
+	for oi := range objs {
+		o := &objs[oi]
+		for i, vn := range o.VisibilityLayers {
+			if _, ok := layers.Bit(vn); !ok {
+				op := buildObjectLoaderrPath(layerIdx, objPath, oi)
+				return unknownVisibilityLayerErr(0, 0, loaderr.Join(op, "visibilityLayers", i), fmt.Sprintf("layer %q object %q", layer, o.ID), vn, layers)
+			}
+		}
+		if len(o.Overrides) > 0 {
+			bad := false
+			for _, ov := range o.Overrides {
+				if ov.VisibilityLayers != nil {
+					for _, vn := range *ov.VisibilityLayers {
+						if _, ok := layers.Bit(vn); !ok {
+							bad = true
+							break
+						}
+					}
+					if bad {
+						break
+					}
+				}
+			}
+			if bad {
+				op := buildObjectLoaderrPath(layerIdx, objPath, oi)
+				where := fmt.Sprintf("layer %q object %q", layer, o.ID)
+				for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
+					ov := o.Overrides[id]
+					if ov.VisibilityLayers != nil {
+						for i, vn := range *ov.VisibilityLayers {
+							if _, ok := layers.Bit(vn); !ok {
+								return unknownVisibilityLayerErr(0, 0, loaderr.Join(op, "overrides", id, "visibilityLayers", i), fmt.Sprintf("%s overrides %q", where, id), vn, layers)
+							}
+						}
+					}
+				}
+			}
+		}
+		if len(o.Children) > 0 {
+			if err := validateObjectsVisibilityLayersFast(layer, o.Children, layerIdx, append(objPath, oi), layers); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -257,25 +307,47 @@ func ValidateVisibilityLayers(doc *SceneDoc, layers *VisibilityLayerTable) error
 func validateObjectsVisibilityLayers(layer string, objs []ObjectDoc, base string, layers *VisibilityLayerTable) error {
 	for oi := range objs {
 		o := &objs[oi]
-		op := loaderr.Join(base, oi)
-		where := fmt.Sprintf("layer %q object %q", layer, o.ID)
 		for i, vn := range o.VisibilityLayers {
 			if _, ok := layers.Bit(vn); !ok {
-				return unknownVisibilityLayerErr(0, 0, loaderr.Join(op, "visibilityLayers", i), where, vn, layers)
+				op := loaderr.Join(base, oi)
+				return unknownVisibilityLayerErr(0, 0, loaderr.Join(op, "visibilityLayers", i), fmt.Sprintf("layer %q object %q", layer, o.ID), vn, layers)
 			}
 		}
-		for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
-			ov := o.Overrides[id]
-			if ov.VisibilityLayers != nil {
-				for i, vn := range *ov.VisibilityLayers {
-					if _, ok := layers.Bit(vn); !ok {
-						return unknownVisibilityLayerErr(0, 0, loaderr.Join(op, "overrides", id, "visibilityLayers", i), fmt.Sprintf("%s overrides %q", where, id), vn, layers)
+		if len(o.Overrides) > 0 {
+			bad := false
+			for _, ov := range o.Overrides {
+				if ov.VisibilityLayers != nil {
+					for _, vn := range *ov.VisibilityLayers {
+						if _, ok := layers.Bit(vn); !ok {
+							bad = true
+							break
+						}
+					}
+					if bad {
+						break
+					}
+				}
+			}
+			if bad {
+				op := loaderr.Join(base, oi)
+				where := fmt.Sprintf("layer %q object %q", layer, o.ID)
+				for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
+					ov := o.Overrides[id]
+					if ov.VisibilityLayers != nil {
+						for i, vn := range *ov.VisibilityLayers {
+							if _, ok := layers.Bit(vn); !ok {
+								return unknownVisibilityLayerErr(0, 0, loaderr.Join(op, "overrides", id, "visibilityLayers", i), fmt.Sprintf("%s overrides %q", where, id), vn, layers)
+							}
+						}
 					}
 				}
 			}
 		}
-		if err := validateObjectsVisibilityLayers(layer, o.Children, loaderr.Join(op, "children"), layers); err != nil {
-			return err
+		if len(o.Children) > 0 {
+			op := loaderr.Join(base, oi)
+			if err := validateObjectsVisibilityLayers(layer, o.Children, loaderr.Join(op, "children"), layers); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

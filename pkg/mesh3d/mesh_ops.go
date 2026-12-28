@@ -415,83 +415,129 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 		customKeys := customVertexKeys(m.Custom, n)
 		extraUVKeys := extraUVVertexKeys(m.ExtraUVs, n)
 		extraColorKeys := extraColorVertexKeys(m.ExtraColors, n)
-		type exactKey struct {
-			px, py, pz         uint32
-			nx, ny, nz         uint32
-			u, v               uint32
-			u2, v2             uint32
-			color              core.Color
-			lcr, lcg, lcb, lca uint32
-			tx, ty, tz, tw     uint32
-			custom             uint32
-			extraUV            uint32
-			extraColor         uint32
-		}
-		vertMap := make(map[exactKey]uint32, n)
-		for k := range elemCount {
-			orig := uint32(k)
-			if m.Indexed() {
-				orig = m.Indices[k]
+		simpleAttrs := !hasUV2s && !hasColors && !hasLinearColors && !hasTangents && customKeys == nil && extraUVKeys == nil && extraColorKeys == nil
+		if simpleAttrs {
+			type simpleExactKey struct {
+				px, py, pz uint32
+				nx, ny, nz uint32
+				u, v       uint32
 			}
-			if mapped := visited[orig]; mapped != unvisited {
-				outIndices[k] = mapped
-				continue
+			vertMap := make(map[simpleExactKey]uint32, n)
+			indexed := m.Indexed()
+			for k := range elemCount {
+				orig := uint32(k)
+				if indexed {
+					orig = m.Indices[k]
+				}
+				if mapped := visited[orig]; mapped != unvisited {
+					outIndices[k] = mapped
+					continue
+				}
+				pos := cleanMeshVec3(m.Positions[orig])
+				key := simpleExactKey{
+					px: math.Float32bits(pos.X),
+					py: math.Float32bits(pos.Y),
+					pz: math.Float32bits(pos.Z),
+				}
+				if hasNormals {
+					nrm := cleanMeshVec3(m.Normals[orig])
+					key.nx = math.Float32bits(nrm.X)
+					key.ny = math.Float32bits(nrm.Y)
+					key.nz = math.Float32bits(nrm.Z)
+				}
+				if hasUVs {
+					uv := cleanMeshVec2(m.UVs[orig])
+					key.u = math.Float32bits(uv.X)
+					key.v = math.Float32bits(uv.Y)
+				}
+				id, ok := vertMap[key]
+				if !ok {
+					id = appendVertex(orig)
+					vertMap[key] = id
+				}
+				visited[orig] = id
+				outIndices[k] = id
 			}
-			pos := cleanMeshVec3(m.Positions[orig])
-			key := exactKey{
-				px: math.Float32bits(pos.X),
-				py: math.Float32bits(pos.Y),
-				pz: math.Float32bits(pos.Z),
+		} else {
+			type exactKey struct {
+				px, py, pz         uint32
+				nx, ny, nz         uint32
+				u, v               uint32
+				u2, v2             uint32
+				color              core.Color
+				lcr, lcg, lcb, lca uint32
+				tx, ty, tz, tw     uint32
+				custom             uint32
+				extraUV            uint32
+				extraColor         uint32
 			}
-			if hasNormals {
-				nrm := cleanMeshVec3(m.Normals[orig])
-				key.nx = math.Float32bits(nrm.X)
-				key.ny = math.Float32bits(nrm.Y)
-				key.nz = math.Float32bits(nrm.Z)
+			vertMap := make(map[exactKey]uint32, n)
+			indexed := m.Indexed()
+			for k := range elemCount {
+				orig := uint32(k)
+				if indexed {
+					orig = m.Indices[k]
+				}
+				if mapped := visited[orig]; mapped != unvisited {
+					outIndices[k] = mapped
+					continue
+				}
+				pos := cleanMeshVec3(m.Positions[orig])
+				key := exactKey{
+					px: math.Float32bits(pos.X),
+					py: math.Float32bits(pos.Y),
+					pz: math.Float32bits(pos.Z),
+				}
+				if hasNormals {
+					nrm := cleanMeshVec3(m.Normals[orig])
+					key.nx = math.Float32bits(nrm.X)
+					key.ny = math.Float32bits(nrm.Y)
+					key.nz = math.Float32bits(nrm.Z)
+				}
+				if hasUVs {
+					uv := cleanMeshVec2(m.UVs[orig])
+					key.u = math.Float32bits(uv.X)
+					key.v = math.Float32bits(uv.Y)
+				}
+				if hasUV2s {
+					uv2 := cleanMeshVec2(m.UV2s[orig])
+					key.u2 = math.Float32bits(uv2.X)
+					key.v2 = math.Float32bits(uv2.Y)
+				}
+				if hasColors {
+					key.color = m.Colors[orig]
+				}
+				if hasLinearColors {
+					lc := cleanMeshVec4(m.LinearColors[orig])
+					key.lcr = math.Float32bits(lc.X)
+					key.lcg = math.Float32bits(lc.Y)
+					key.lcb = math.Float32bits(lc.Z)
+					key.lca = math.Float32bits(lc.W)
+				}
+				if hasTangents {
+					t := cleanMeshVec4(m.Tangents[orig])
+					key.tx = math.Float32bits(t.X)
+					key.ty = math.Float32bits(t.Y)
+					key.tz = math.Float32bits(t.Z)
+					key.tw = math.Float32bits(t.W)
+				}
+				if customKeys != nil {
+					key.custom = customKeys[orig]
+				}
+				if extraUVKeys != nil {
+					key.extraUV = extraUVKeys[orig]
+				}
+				if extraColorKeys != nil {
+					key.extraColor = extraColorKeys[orig]
+				}
+				id, ok := vertMap[key]
+				if !ok {
+					id = appendVertex(orig)
+					vertMap[key] = id
+				}
+				visited[orig] = id
+				outIndices[k] = id
 			}
-			if hasUVs {
-				uv := cleanMeshVec2(m.UVs[orig])
-				key.u = math.Float32bits(uv.X)
-				key.v = math.Float32bits(uv.Y)
-			}
-			if hasUV2s {
-				uv2 := cleanMeshVec2(m.UV2s[orig])
-				key.u2 = math.Float32bits(uv2.X)
-				key.v2 = math.Float32bits(uv2.Y)
-			}
-			if hasColors {
-				key.color = m.Colors[orig]
-			}
-			if hasLinearColors {
-				lc := cleanMeshVec4(m.LinearColors[orig])
-				key.lcr = math.Float32bits(lc.X)
-				key.lcg = math.Float32bits(lc.Y)
-				key.lcb = math.Float32bits(lc.Z)
-				key.lca = math.Float32bits(lc.W)
-			}
-			if hasTangents {
-				t := cleanMeshVec4(m.Tangents[orig])
-				key.tx = math.Float32bits(t.X)
-				key.ty = math.Float32bits(t.Y)
-				key.tz = math.Float32bits(t.Z)
-				key.tw = math.Float32bits(t.W)
-			}
-			if customKeys != nil {
-				key.custom = customKeys[orig]
-			}
-			if extraUVKeys != nil {
-				key.extraUV = extraUVKeys[orig]
-			}
-			if extraColorKeys != nil {
-				key.extraColor = extraColorKeys[orig]
-			}
-			id, ok := vertMap[key]
-			if !ok {
-				id = appendVertex(orig)
-				vertMap[key] = id
-			}
-			visited[orig] = id
-			outIndices[k] = id
 		}
 	} else {
 		const attrTol = 1e-5

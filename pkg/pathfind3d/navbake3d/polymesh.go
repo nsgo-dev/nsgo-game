@@ -53,12 +53,42 @@ func buildPolyMesh(contours []contour, nvp int) *polyMesh {
 			}
 			polys = append(polys, []int32{a, b, cc})
 		}
-		if nvp > 3 {
+		if nvp > 3 && len(polys) > 1 {
+			masks := make([]uint64, len(polys))
+			minV := make([]int32, len(polys))
+			maxV := make([]int32, len(polys))
+			for j, p := range polys {
+				var mask uint64
+				lo, hi := p[0], p[0]
+				for _, v := range p {
+					mask |= 1 << (uint32(v) & 63)
+					if v < lo {
+						lo = v
+					}
+					if v > hi {
+						hi = v
+					}
+				}
+				masks[j] = mask
+				minV[j] = lo
+				maxV[j] = hi
+			}
 			for {
 				bestVal, bestA, bestB, bestEA, bestEB := 0, 0, 0, 0, 0
 				for j := 0; j < len(polys)-1; j++ {
+					pj := polys[j]
+					if len(pj) >= nvp {
+						continue
+					}
+					mj := masks[j]
+					loj, hij := minV[j], maxV[j]
+					maxNB := nvp + 2 - len(pj)
 					for k := j + 1; k < len(polys); k++ {
-						v, ea, eb := pm.mergeValue(polys[j], polys[k], nvp)
+						pk := polys[k]
+						if len(pk) > maxNB || hij < minV[k] || maxV[k] < loj || mj&masks[k] == 0 {
+							continue
+						}
+						v, ea, eb := pm.mergeValue(pj, pk, nvp)
 						if v > bestVal {
 							bestVal, bestA, bestB, bestEA, bestEB = v, j, k, ea, eb
 						}
@@ -68,8 +98,22 @@ func buildPolyMesh(contours []contour, nvp int) *polyMesh {
 					break
 				}
 				polys[bestA] = mergePolys(polys[bestA], polys[bestB], bestEA, bestEB)
-				polys[bestB] = polys[len(polys)-1]
-				polys = polys[:len(polys)-1]
+				masks[bestA] |= masks[bestB]
+				if minV[bestB] < minV[bestA] {
+					minV[bestA] = minV[bestB]
+				}
+				if maxV[bestB] > maxV[bestA] {
+					maxV[bestA] = maxV[bestB]
+				}
+				last := len(polys) - 1
+				polys[bestB] = polys[last]
+				masks[bestB] = masks[last]
+				minV[bestB] = minV[last]
+				maxV[bestB] = maxV[last]
+				polys = polys[:last]
+				masks = masks[:last]
+				minV = minV[:last]
+				maxV = maxV[:last]
 			}
 		}
 		for _, p := range polys {

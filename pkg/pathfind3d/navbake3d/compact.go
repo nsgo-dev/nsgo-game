@@ -147,31 +147,68 @@ func (chf *compactHeightfield) erodeWithScratch(radius int32, distBuf *[]int32) 
 			dist[i] = 0
 		}
 	}
-	relax := func(i int32, dir, diag int) {
-		a := chf.spans[i].con[dir]
-		if a == notConnected {
-			return
-		}
-		dist[i] = min(dist[i], dist[a]+2)
-		if aa := chf.spans[a].con[diag]; aa != notConnected {
-			dist[i] = min(dist[i], dist[aa]+3)
-		}
-	}
+	spans := chf.spans
 	for z := 0; z < chf.depth; z++ {
+		row := z * chf.width
 		for x := 0; x < chf.width; x++ {
-			col := x + z*chf.width
-			for i := chf.cellIndex[col]; i < chf.cellIndex[col]+chf.cellCount[col]; i++ {
-				relax(i, 0, 3)
-				relax(i, 3, 2)
+			col := x + row
+			end := chf.cellIndex[col] + chf.cellCount[col]
+			for i := chf.cellIndex[col]; i < end; i++ {
+				di := dist[i]
+				con := spans[i].con
+				if a := con[0]; a != notConnected {
+					if v := dist[a] + 2; v < di {
+						di = v
+					}
+					if aa := spans[a].con[3]; aa != notConnected {
+						if v := dist[aa] + 3; v < di {
+							di = v
+						}
+					}
+				}
+				if a := con[3]; a != notConnected {
+					if v := dist[a] + 2; v < di {
+						di = v
+					}
+					if aa := spans[a].con[2]; aa != notConnected {
+						if v := dist[aa] + 3; v < di {
+							di = v
+						}
+					}
+				}
+				dist[i] = di
 			}
 		}
 	}
 	for z := chf.depth - 1; z >= 0; z-- {
+		row := z * chf.width
 		for x := chf.width - 1; x >= 0; x-- {
-			col := x + z*chf.width
-			for i := chf.cellIndex[col]; i < chf.cellIndex[col]+chf.cellCount[col]; i++ {
-				relax(i, 2, 1)
-				relax(i, 1, 0)
+			col := x + row
+			end := chf.cellIndex[col] + chf.cellCount[col]
+			for i := chf.cellIndex[col]; i < end; i++ {
+				di := dist[i]
+				con := spans[i].con
+				if a := con[2]; a != notConnected {
+					if v := dist[a] + 2; v < di {
+						di = v
+					}
+					if aa := spans[a].con[1]; aa != notConnected {
+						if v := dist[aa] + 3; v < di {
+							di = v
+						}
+					}
+				}
+				if a := con[1]; a != notConnected {
+					if v := dist[a] + 2; v < di {
+						di = v
+					}
+					if aa := spans[a].con[0]; aa != notConnected {
+						if v := dist[aa] + 3; v < di {
+							di = v
+						}
+					}
+				}
+				dist[i] = di
 			}
 		}
 	}
@@ -183,29 +220,58 @@ func (chf *compactHeightfield) erodeWithScratch(radius int32, distBuf *[]int32) 
 	}
 }
 
+type regionSweep struct {
+	rid, id, ns, nei int32
+}
+
+type regionScratch struct {
+	prev   []int32
+	sweeps []regionSweep
+	area   []int
+	parent []int32
+	island []int
+	remap  []int32
+}
+
 // buildRegions partitions the walkable spans into monotone regions: each grid row is swept into runs, and a run continues the region of the run above it only when the two are each other's only link, so every region is a stack of runs without holes. Islands of connected regions smaller than minArea cells are removed.
 func (chf *compactHeightfield) buildRegions(minArea int) {
-	type sweep struct {
-		rid, id, ns, nei int32
-	}
+	chf.buildRegionsWithScratch(minArea, nil)
+}
+
+func (chf *compactHeightfield) buildRegionsWithScratch(minArea int, rs *regionScratch) {
 	const nullNei int32 = -1
 	for i := range chf.spans {
 		chf.spans[i].reg = 0
 	}
 	id := int32(1)
 	var prev []int32
-	sweeps := make([]sweep, chf.width+1)
+	var sweeps []regionSweep
+	if rs != nil {
+		prev = rs.prev
+		sweeps = rs.sweeps
+	}
+	if len(sweeps) < chf.width+1 {
+		if cap(sweeps) >= chf.width+1 {
+			sweeps = sweeps[:chf.width+1]
+		} else {
+			sweeps = make([]regionSweep, chf.width+1)
+		}
+	}
 	for z := 0; z < chf.depth; z++ {
 		if need := int(id) + chf.width + 1; len(prev) < need {
-			prev = append(prev, make([]int32, need-len(prev))...)
+			if cap(prev) >= need {
+				prev = prev[:need]
+			} else {
+				prev = append(prev, make([]int32, need-len(prev))...)
+			}
 		}
-		for i := range prev[:id] {
-			prev[i] = 0
-		}
+		clear(prev[:id])
 		rid := int32(1)
+		row := z * chf.width
 		for x := 0; x < chf.width; x++ {
-			col := x + z*chf.width
-			for i := chf.cellIndex[col]; i < chf.cellIndex[col]+chf.cellCount[col]; i++ {
+			col := x + row
+			end := chf.cellIndex[col] + chf.cellCount[col]
+			for i := chf.cellIndex[col]; i < end; i++ {
 				if chf.areas[i] == areaNull {
 					continue
 				}
@@ -218,9 +284,9 @@ func (chf *compactHeightfield) buildRegions(minArea int) {
 					previd = rid
 					rid++
 					if int(rid) >= len(sweeps) {
-						sweeps = append(sweeps, make([]sweep, len(sweeps))...)
+						sweeps = append(sweeps, make([]regionSweep, len(sweeps))...)
 					}
-					sweeps[previd] = sweep{rid: previd}
+					sweeps[previd] = regionSweep{rid: previd}
 				}
 				if a := s.con[3]; a != notConnected && chf.spans[a].reg != 0 && chf.areas[a] == chf.areas[i] {
 					nr := chf.spans[a].reg
@@ -246,23 +312,43 @@ func (chf *compactHeightfield) buildRegions(minArea int) {
 			}
 		}
 		for x := 0; x < chf.width; x++ {
-			col := x + z*chf.width
-			for i := chf.cellIndex[col]; i < chf.cellIndex[col]+chf.cellCount[col]; i++ {
+			col := x + row
+			end := chf.cellIndex[col] + chf.cellCount[col]
+			for i := chf.cellIndex[col]; i < end; i++ {
 				if r := chf.spans[i].reg; r > 0 && r < rid {
 					chf.spans[i].reg = sweeps[r].id
 				}
 			}
 		}
 	}
+	if rs != nil {
+		rs.prev = prev
+		rs.sweeps = sweeps
+	}
 	chf.maxRegions = id
-	chf.removeSmallIslands(minArea)
+	chf.removeSmallIslandsWithScratch(minArea, rs)
 }
 
 // removeSmallIslands clears the regions of every island of linked regions with fewer than minArea spans in all, then renumbers the regions left from 1 in order of first appearance.
 func (chf *compactHeightfield) removeSmallIslands(minArea int) {
+	chf.removeSmallIslandsWithScratch(minArea, nil)
+}
+
+func (chf *compactHeightfield) removeSmallIslandsWithScratch(minArea int, rs *regionScratch) {
 	n := int(chf.maxRegions)
-	area := make([]int, n)
-	parent := make([]int32, n)
+	var area, island []int
+	var parent, remap []int32
+	if rs != nil && cap(rs.area) >= n {
+		area = rs.area[:n]
+		clear(area)
+	} else {
+		area = make([]int, n)
+	}
+	if rs != nil && cap(rs.parent) >= n {
+		parent = rs.parent[:n]
+	} else {
+		parent = make([]int32, n)
+	}
 	for i := range parent {
 		parent[i] = int32(i)
 	}
@@ -296,11 +382,21 @@ func (chf *compactHeightfield) removeSmallIslands(minArea int) {
 			}
 		}
 	}
-	island := make([]int, n)
+	if rs != nil && cap(rs.island) >= n {
+		island = rs.island[:n]
+		clear(island)
+	} else {
+		island = make([]int, n)
+	}
 	for r := 1; r < n; r++ {
 		island[find(int32(r))] += area[r]
 	}
-	remap := make([]int32, n)
+	if rs != nil && cap(rs.remap) >= n {
+		remap = rs.remap[:n]
+		clear(remap)
+	} else {
+		remap = make([]int32, n)
+	}
 	next := int32(1)
 	for i := range chf.spans {
 		r := chf.spans[i].reg
@@ -316,6 +412,12 @@ func (chf *compactHeightfield) removeSmallIslands(minArea int) {
 			next++
 		}
 		chf.spans[i].reg = remap[r]
+	}
+	if rs != nil {
+		rs.area = area
+		rs.parent = parent
+		rs.island = island
+		rs.remap = remap
 	}
 	chf.maxRegions = next
 }

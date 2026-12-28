@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -327,6 +328,11 @@ func (m Mesh) AppendVertexData(dst []byte) []byte {
 	return dst
 }
 
+var meshLittleEndianU32 = func() bool {
+	var v uint16 = 1
+	return *(*byte)(unsafe.Pointer(&v)) == 1 && unsafe.Sizeof(uint32(0)) == 4
+}()
+
 // AppendIndexData appends m's indices to dst at the width [Mesh.Uses32BitIndices] selects, little-endian and zero-padded to [Mesh.IndexDataSize], and returns the extended slice. It appends nothing for a non-indexed mesh and allocates only when dst lacks capacity. It does not validate m: call [Mesh.Validate] first, because for a mesh that fails it the bytes written are unspecified (an out-of-range index is truncated to the index width, for example).
 func (m Mesh) AppendIndexData(dst []byte) []byte {
 	n := len(m.Indices)
@@ -337,6 +343,10 @@ func (m Mesh) AppendIndexData(dst []byte) []byte {
 	dst = grow(dst, m.IndexDataSize())
 	out := dst[start:]
 	if m.Uses32BitIndices() {
+		if meshLittleEndianU32 {
+			copy(out[:n*4], unsafe.Slice((*byte)(unsafe.Pointer(&m.Indices[0])), n*4))
+			return dst
+		}
 		s := out[:n*4]
 		_ = s[n*4-1]
 		for _, idx := range m.Indices {
@@ -347,8 +357,19 @@ func (m Mesh) AppendIndexData(dst []byte) []byte {
 	}
 	s := out[:n*2]
 	_ = s[n*2-1]
-	for _, idx := range m.Indices {
-		binary.LittleEndian.PutUint16(s[:2], uint16(idx))
+	idx := m.Indices
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		b := s[:8]
+		_ = b[7]
+		binary.LittleEndian.PutUint16(b[0:2], uint16(idx[i]))
+		binary.LittleEndian.PutUint16(b[2:4], uint16(idx[i+1]))
+		binary.LittleEndian.PutUint16(b[4:6], uint16(idx[i+2]))
+		binary.LittleEndian.PutUint16(b[6:8], uint16(idx[i+3]))
+		s = s[8:]
+	}
+	for ; i < n; i++ {
+		binary.LittleEndian.PutUint16(s[:2], uint16(idx[i]))
 		s = s[2:]
 	}
 	clear(out[n*2:])

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/lfs"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -560,7 +561,7 @@ func decodeDataURI(uri string, maxBytes uint64) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("gltf: malformed data URI (missing comma)")
 	}
-	isBase64 := strings.HasSuffix(strings.ToLower(meta), ";base64") || strings.EqualFold(meta, "base64")
+	isBase64 := (len(meta) >= 7 && strings.EqualFold(meta[len(meta)-7:], ";base64")) || strings.EqualFold(meta, "base64")
 	if isBase64 {
 		if uint64(base64.StdEncoding.DecodedLen(len(payload))) > maxBytes {
 			return nil, fmt.Errorf("gltf: data URI exceeds %d byte limit", maxBytes)
@@ -1666,10 +1667,19 @@ func (d *Document) validatePrimitive(rp rawPrimitive, prim *Primitive) error {
 		}
 	}
 	if vertexCount >= 0 {
-		vc := uint64(vertexCount)
-		for i, idx := range prim.Indices {
-			if uint64(idx) >= vc {
-				return fmt.Errorf("index %d at %d is past the %d vertices", idx, i, vertexCount)
+		if vertexCount <= math.MaxUint32 {
+			vc := uint32(vertexCount)
+			for i, idx := range prim.Indices {
+				if idx >= vc {
+					return fmt.Errorf("index %d at %d is past the %d vertices", idx, i, vertexCount)
+				}
+			}
+		} else {
+			vc := uint64(vertexCount)
+			for i, idx := range prim.Indices {
+				if uint64(idx) >= vc {
+					return fmt.Errorf("index %d at %d is past the %d vertices", idx, i, vertexCount)
+				}
 			}
 		}
 	}
@@ -2462,6 +2472,21 @@ var (
 	i8NormLUT [256]float32
 )
 
+// bulkLittleEndianPacked reports whether tightly-packed little-endian accessor
+// slices (float32, Vec2, Vec3, Vec4, Mat4, uint32, [4]uint16) share identical
+// memory representation with raw GLB buffer bytes on this host.
+var bulkLittleEndianPacked = func() bool {
+	var v uint16 = 1
+	return *(*byte)(unsafe.Pointer(&v)) == 1 &&
+		unsafe.Sizeof(float32(0)) == 4 &&
+		unsafe.Sizeof(uint32(0)) == 4 &&
+		unsafe.Sizeof(math3d.Vec2{}) == 8 &&
+		unsafe.Sizeof(math3d.Vec3{}) == 12 &&
+		unsafe.Sizeof(math3d.Vec4{}) == 16 &&
+		unsafe.Sizeof(math3d.Mat4{}) == 64 &&
+		unsafe.Sizeof([4]uint16{}) == 8
+}()
+
 func init() {
 	for i := range 256 {
 		u8NormLUT[i] = float32(i) / 255.0
@@ -2527,11 +2552,15 @@ func (d *Document) readFloats(accessorIndex int) ([]float32, error) {
 		if acc.ComponentType == ComponentFloat && acc.Type != AccessorMat2 && acc.Type != AccessorMat3 {
 			if stride == elemSize {
 				total := n * nComp
-				s := data[:total*4]
-				_ = s[total*4-1]
-				for i := range out {
-					out[i] = math.Float32frombits(binary.LittleEndian.Uint32(s[:4]))
-					s = s[4:]
+				if bulkLittleEndianPacked {
+					copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), total*4), data[:total*4])
+				} else {
+					s := data[:total*4]
+					_ = s[total*4-1]
+					for i := range out {
+						out[i] = math.Float32frombits(binary.LittleEndian.Uint32(s[:4]))
+						s = s[4:]
+					}
 				}
 			} else {
 				off := 0
@@ -2603,11 +2632,15 @@ func (d *Document) ReadScalar(accessorIndex int) ([]float32, error) {
 		switch acc.ComponentType {
 		case ComponentFloat:
 			if stride == 4 {
-				s := data[:n*4]
-				_ = s[n*4-1]
-				for i := range out {
-					out[i] = math.Float32frombits(binary.LittleEndian.Uint32(s[:4]))
-					s = s[4:]
+				if bulkLittleEndianPacked {
+					copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), n*4), data[:n*4])
+				} else {
+					s := data[:n*4]
+					_ = s[n*4-1]
+					for i := range out {
+						out[i] = math.Float32frombits(binary.LittleEndian.Uint32(s[:4]))
+						s = s[4:]
+					}
 				}
 			} else {
 				off := 0
@@ -2678,15 +2711,19 @@ func (d *Document) ReadVec2(accessorIndex int) ([]math3d.Vec2, error) {
 		switch acc.ComponentType {
 		case ComponentFloat:
 			if stride == 8 {
-				s := data[:n*8]
-				_ = s[n*8-1]
-				for i := range out {
-					_ = s[7]
-					out[i] = math3d.Vec2{
-						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
-						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+				if bulkLittleEndianPacked {
+					copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), n*8), data[:n*8])
+				} else {
+					s := data[:n*8]
+					_ = s[n*8-1]
+					for i := range out {
+						_ = s[7]
+						out[i] = math3d.Vec2{
+							X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+							Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+						}
+						s = s[8:]
 					}
-					s = s[8:]
 				}
 			} else {
 				off := 0
@@ -2789,16 +2826,20 @@ func (d *Document) ReadVec3(accessorIndex int) ([]math3d.Vec3, error) {
 		switch acc.ComponentType {
 		case ComponentFloat:
 			if stride == 12 {
-				s := data[:n*12]
-				_ = s[n*12-1]
-				for i := range out {
-					_ = s[11]
-					out[i] = math3d.Vec3{
-						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
-						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
-						Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+				if bulkLittleEndianPacked {
+					copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), n*12), data[:n*12])
+				} else {
+					s := data[:n*12]
+					_ = s[n*12-1]
+					for i := range out {
+						_ = s[11]
+						out[i] = math3d.Vec3{
+							X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+							Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+							Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+						}
+						s = s[12:]
 					}
-					s = s[12:]
 				}
 			} else {
 				off := 0
@@ -2908,17 +2949,21 @@ func (d *Document) ReadVec4(accessorIndex int) ([]math3d.Vec4, error) {
 		switch acc.ComponentType {
 		case ComponentFloat:
 			if stride == 16 {
-				s := data[:n*16]
-				_ = s[n*16-1]
-				for i := range out {
-					_ = s[15]
-					out[i] = math3d.Vec4{
-						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
-						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
-						Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
-						W: math.Float32frombits(binary.LittleEndian.Uint32(s[12:16])),
+				if bulkLittleEndianPacked {
+					copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), n*16), data[:n*16])
+				} else {
+					s := data[:n*16]
+					_ = s[n*16-1]
+					for i := range out {
+						_ = s[15]
+						out[i] = math3d.Vec4{
+							X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+							Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+							Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+							W: math.Float32frombits(binary.LittleEndian.Uint32(s[12:16])),
+						}
+						s = s[16:]
 					}
-					s = s[16:]
 				}
 			} else {
 				off := 0
@@ -3052,29 +3097,33 @@ func (d *Document) ReadMat4(accessorIndex int) ([]math3d.Mat4, error) {
 	out := make([]math3d.Mat4, n)
 	if data != nil && n > 0 {
 		if acc.ComponentType == ComponentFloat {
-			off := 0
-			for i := range out {
-				b := data[off : off+64 : off+64]
-				_ = b[63]
-				out[i] = math3d.Mat4{
-					math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[16:20])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[20:24])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[24:28])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[28:32])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[32:36])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[36:40])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[40:44])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[44:48])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[48:52])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[52:56])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[56:60])),
-					math.Float32frombits(binary.LittleEndian.Uint32(b[60:64])),
+			if stride == 64 && bulkLittleEndianPacked {
+				copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), n*64), data[:n*64])
+			} else {
+				off := 0
+				for i := range out {
+					b := data[off : off+64 : off+64]
+					_ = b[63]
+					out[i] = math3d.Mat4{
+						math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[16:20])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[20:24])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[24:28])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[28:32])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[32:36])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[36:40])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[40:44])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[44:48])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[48:52])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[52:56])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[56:60])),
+						math.Float32frombits(binary.LittleEndian.Uint32(b[60:64])),
+					}
+					off += stride
 				}
-				off += stride
 			}
 		} else {
 			cs := acc.ComponentType.ByteSize()
@@ -3132,7 +3181,18 @@ func (d *Document) ReadIndices(accessorIndex int) ([]uint32, error) {
 			if stride == 2 {
 				s := data[:n*2]
 				_ = s[n*2-1]
-				for i := range out {
+				_ = out[n-1]
+				i := 0
+				for ; i+4 <= n; i += 4 {
+					b := s[:8]
+					_ = b[7]
+					out[i] = uint32(binary.LittleEndian.Uint16(b[0:2]))
+					out[i+1] = uint32(binary.LittleEndian.Uint16(b[2:4]))
+					out[i+2] = uint32(binary.LittleEndian.Uint16(b[4:6]))
+					out[i+3] = uint32(binary.LittleEndian.Uint16(b[6:8]))
+					s = s[8:]
+				}
+				for ; i < n; i++ {
 					out[i] = uint32(binary.LittleEndian.Uint16(s[:2]))
 					s = s[2:]
 				}
@@ -3145,11 +3205,15 @@ func (d *Document) ReadIndices(accessorIndex int) ([]uint32, error) {
 			}
 		case ComponentUnsignedInt:
 			if stride == 4 {
-				s := data[:n*4]
-				_ = s[n*4-1]
-				for i := range out {
-					out[i] = binary.LittleEndian.Uint32(s[:4])
-					s = s[4:]
+				if bulkLittleEndianPacked {
+					copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), n*4), data[:n*4])
+				} else {
+					s := data[:n*4]
+					_ = s[n*4-1]
+					for i := range out {
+						out[i] = binary.LittleEndian.Uint32(s[:4])
+						s = s[4:]
+					}
 				}
 			} else {
 				off := 0
@@ -3231,17 +3295,21 @@ func (d *Document) ReadJoints(accessorIndex int) ([][4]uint16, error) {
 			}
 		} else {
 			if stride == 8 {
-				s := data[:n*8]
-				_ = s[n*8-1]
-				for i := range out {
-					_ = s[7]
-					out[i] = [4]uint16{
-						binary.LittleEndian.Uint16(s[0:2]),
-						binary.LittleEndian.Uint16(s[2:4]),
-						binary.LittleEndian.Uint16(s[4:6]),
-						binary.LittleEndian.Uint16(s[6:8]),
+				if bulkLittleEndianPacked {
+					copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), n*8), data[:n*8])
+				} else {
+					s := data[:n*8]
+					_ = s[n*8-1]
+					for i := range out {
+						_ = s[7]
+						out[i] = [4]uint16{
+							binary.LittleEndian.Uint16(s[0:2]),
+							binary.LittleEndian.Uint16(s[2:4]),
+							binary.LittleEndian.Uint16(s[4:6]),
+							binary.LittleEndian.Uint16(s[6:8]),
+						}
+						s = s[8:]
 					}
-					s = s[8:]
 				}
 			} else {
 				off := 0
@@ -3302,17 +3370,21 @@ func (d *Document) ReadWeights(accessorIndex int) ([]math3d.Vec4, error) {
 		switch acc.ComponentType {
 		case ComponentFloat:
 			if stride == 16 {
-				s := data[:n*16]
-				_ = s[n*16-1]
-				for i := range out {
-					_ = s[15]
-					out[i] = math3d.Vec4{
-						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
-						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
-						Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
-						W: math.Float32frombits(binary.LittleEndian.Uint32(s[12:16])),
+				if bulkLittleEndianPacked {
+					copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), n*16), data[:n*16])
+				} else {
+					s := data[:n*16]
+					_ = s[n*16-1]
+					for i := range out {
+						_ = s[15]
+						out[i] = math3d.Vec4{
+							X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+							Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+							Z: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+							W: math.Float32frombits(binary.LittleEndian.Uint32(s[12:16])),
+						}
+						s = s[16:]
 					}
-					s = s[16:]
 				}
 			} else {
 				off := 0
