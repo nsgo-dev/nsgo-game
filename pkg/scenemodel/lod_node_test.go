@@ -14,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // The nodes of levelNodeDoc, and the end of its camera range that draws each level.
@@ -468,6 +469,10 @@ func TestLODLevelProblems(t *testing.T) {
 			doc.Meshes[1].Primitives = append(doc.Meshes[1].Primitives, p)
 		}, "has line or point primitives, which are not drawn"},
 		{"sheared matrix", func(doc *gltf.Document) { doc.Nodes[levelFar].MatrixNotTRS = true }, `has a sheared matrix, which a scene3d node cannot hold, so it is drawn in the place of "Body"`},
+		{"instanced level", func(doc *gltf.Document) { doc.Nodes[levelFar].Instances = levelInstances() }, `is instanced with EXT_mesh_gpu_instancing, which is not used, because "Body" is not`},
+		{"instanced finest level", func(doc *gltf.Document) {
+			doc.Nodes[levelBody].Instances, doc.Nodes[levelFar].Translation.X = levelInstances(), 4
+		}, `has a transform or an animation of its own, which it is not drawn with, because "Body" is instanced with EXT_mesh_gpu_instancing`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			levelForms(t, func(t *testing.T, msft bool) {
@@ -521,4 +526,55 @@ func TestSetLODMorphWeightsErrors(t *testing.T) {
 	if err := d.SetLODMorphWeights(1, nil); err != nil || d.LODMorphWeights(1) != nil {
 		t.Errorf("nil weights give %v and level 1 %v of its own, want none", err, d.LODMorphWeights(1))
 	}
+}
+
+// levelInstances places a node's mesh twice.
+func levelInstances() *gltf.NodeInstances {
+	return &gltf.NodeInstances{Count: 2, Translations: []math3d.Vec3{{}, {Y: 3}}}
+}
+
+// TestLODLevelOfSkinnedDrawableAtItsNode moves the nodes of a skinned character's skinned level and rigid far level, and checks that the skinned one stays with its joints, as glTF places skinned meshes, the rigid one is drawn at its node, and the export keeps both transforms (#5230).
+func TestLODLevelOfSkinnedDrawableAtItsNode(t *testing.T) {
+	levelForms(t, func(t *testing.T, msft bool) {
+		for _, cpu := range []bool{false, true} {
+			// With the far level 3 to the right the character is wider, so it switches level from farther away.
+			const x, midZ, farZ = 3, 70, 195
+			doc := heroDoc(msft, math3d.Vec3{}, 2)
+			doc.Meshes[1].Primitives[0].Material = doc.Meshes[2].Primitives[0].Material
+			doc.Nodes[3].Translation.X, doc.Nodes[4].Translation.X = x, x
+			built := buildTreeModel(t, doc)
+			sr := gpu.NewSoftwareRenderer(lodColorWidth, lodColorHeight, gpu.FormatDepth24Plus)
+			t.Cleanup(sr.Close)
+			r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "level-node", DisableGPUSkinning: cpu})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			if red, _, blue, draws := lodFrameColorCounts(t, sr, r, heroNearZ); red == 0 || blue != 0 || draws != 1 {
+				t.Fatalf("near: %d red and %d blue pixels in %d draws, want the finest level alone", red, blue, draws)
+			}
+			level, column := heroFrame(t, sr, r, midZ)
+			if center := float64(lodColorWidth-1) / 2; level != 1 || !(column >= center-1.5 && column <= center+1.5) {
+				t.Errorf("CPU skinning %v: level %d is drawn at column %v, want the skinned level 1 at its joints, column %v", cpu, level, column, center)
+			}
+			level, column = heroFrame(t, sr, r, farZ)
+			if at := r.Plan().Opaque[0].Transform.TransformPoint(math3d.Vec3{}); level != 2 || at.X != x || !(column > float64(lodColorWidth)/2) {
+				t.Errorf("CPU skinning %v: level %d is drawn at %v, column %v, want level 2 at its node, X = %v", cpu, level, at, column, x)
+			}
+
+			opts := scenemodel.ExportOptions{LODs: true}
+			if msft {
+				opts.LODFormat = scenemodel.LODFormatMSFT
+			}
+			out, err := gltf.Load(exportBytes(t, built, opts), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"Hero_LOD1", "Hero_LOD2"} {
+				if ni := scenemodel.FindNode(out, name); ni < 0 || out.Nodes[ni].Translation.X != x {
+					t.Errorf("%s is node %d of the export, want it at X = %v", name, ni, x)
+				}
+			}
+		}
+	})
 }

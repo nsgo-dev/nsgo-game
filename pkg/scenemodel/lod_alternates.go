@@ -139,6 +139,9 @@ func planLODAlternates(doc *gltf.Document, ni int, coarse []int, consumed map[in
 			if doc.Nodes[alt].Instances != nil && doc.Nodes[ni].Instances == nil {
 				level(fmt.Sprintf("is instanced with %s, which is not used, because %q is not", gltf.ExtMeshGPUInstancing, finest))
 			}
+			if doc.Nodes[ni].Instances != nil && !doc.Nodes[alt].MatrixNotTRS && lodOwnNode(doc, ni, alt, animated) {
+				level(fmt.Sprintf("has a transform or an animation of its own, which it is not drawn with, because %q is instanced with %s", finest, gltf.ExtMeshGPUInstancing))
+			}
 			unused(alt, level)
 		}
 		// A level's node stands beside the finest one's when it has a place of its own, and the nodes below it go under it.
