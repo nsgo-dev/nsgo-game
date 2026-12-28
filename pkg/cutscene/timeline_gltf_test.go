@@ -1,6 +1,7 @@
 package cutscene_test
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"os"
@@ -788,4 +789,87 @@ tracks:
 	check(1)
 	mixed.Reset()
 	check(.25)
+}
+
+// TestGLTFClipLODLevel plays glTF clips that move the coarser LOD level of a node and its morph weights, beside one for the node itself, and checks that the level is moved, restored by Reset and sampled to channels of its own that ExportGLB writes (#5230).
+func TestGLTFClipLODLevel(t *testing.T) {
+	doc := loadCutsceneMorphCube(t)
+	cube := doc.Animations[0].Channels[0].TargetNode
+	level := doc.Nodes[cube]
+	level.Name, level.Parent, level.Weights = doc.Nodes[cube].Name+"_LOD1", -1, []float32{0.25, 0}
+	doc.Nodes = append(doc.Nodes, level)
+	far := len(doc.Nodes) - 1
+	doc.Nodes[cube].LODs = []int{far}
+	clip := func(name string, ni int, x, weight float32) gltf.Animation {
+		times := []float32{0, 1}
+		return gltf.Animation{Name: name, Duration: 1, Channels: []gltf.AnimationChannel{
+			{TargetNode: ni, Path: gltf.PathTranslation, Times: times, Values: []float32{0, 0, 0, x, 0, 0}, Stride: 3, Interpolation: gltf.InterpolationLinear},
+			{TargetNode: ni, Path: gltf.PathWeights, Times: times, Values: []float32{0, 0, weight, 0}, Stride: 2, Interpolation: gltf.InterpolationLinear},
+		}}
+	}
+	doc.Animations = []gltf.Animation{clip("far", far, 2, 1), clip("near", cube, 1, 0.5)}
+	_, built := buildRigidModelScene(t, doc)
+	d, at := built.Drawables[0], built.Models["hero"].Nodes[far]
+	if at == nil {
+		t.Fatal("no node was built for the animated level")
+	}
+	timeline := mustParseCutscene(t, `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: animation
+    target: hero
+    clips:
+      - {start: 0s, duration: 1s, gltfClip: far}
+  - kind: animation
+    target: hero
+    clips:
+      - {start: 0s, duration: 1s, gltfClip: near}
+`)
+	tl, err := cutscene.NewTimelinePlayer(timeline, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := at.Local
+	check := func(when string, x, weight, nearWeight float32) {
+		t.Helper()
+		w, near := d.LODMorphWeights(1), d.MorphWeights()
+		if len(w) != 2 || !near32(w[0], weight, 1e-5) || !near32(near[0], nearWeight, 1e-5) || !near32(at.Local.Pos.X, x, 1e-5) {
+			t.Fatalf("%s the level is at %v with weights %v and the node has %v, want X = %v, %v and %v", when, at.Local.Pos, w, near, x, weight, nearWeight)
+		}
+	}
+	nearRest := d.MorphWeights()[0]
+	check("at rest", rest.Pos.X, 0.25, nearRest)
+	tl.Seek(500 * time.Millisecond)
+	check("half way", 1, 0.5, 0.25)
+	tl.Reset()
+	check("after Reset", rest.Pos.X, 0.25, nearRest)
+
+	anim, err := cutscene.SampleGLTFAnimation(tl, built, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("after sampling", rest.Pos.X, 0.25, nearRest)
+	var buf bytes.Buffer
+	var report scenemodel.ExportReport
+	if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{LODs: true, LODFormat: scenemodel.LODFormatMSFT, Animations: []scenemodel.GLBAnimation{anim}, Report: &report}); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Skipped) != 0 {
+		t.Errorf("Skipped = %+v, want none", report.Skipped)
+	}
+	out, err := gltf.Load(buf.Bytes(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends := make(map[string][]float32)
+	for _, ch := range out.Animations[0].Channels {
+		ends[out.Nodes[ch.TargetNode].Name+" "+string(ch.Path)] = ch.Values[len(ch.Values)-ch.Stride:]
+	}
+	name := doc.Nodes[cube].Name
+	for target, want := range map[string]float32{name + " translation": 1, name + " weights": 0.5, name + "_LOD1 translation": 2, name + "_LOD1 weights": 1} {
+		if got := ends[target]; len(got) == 0 || !near32(got[0], want, 1e-5) {
+			t.Errorf("the exported %s ends at %v, want %v", target, got, want)
+		}
+	}
 }

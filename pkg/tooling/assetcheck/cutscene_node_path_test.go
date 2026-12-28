@@ -303,3 +303,39 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant one, about hero/Far", rep.Problems)
 	}
 }
+
+// TestCheckCutsceneNodePathLODLevel checks that a cutscene can target a coarser LOD level of a node when scenemodel builds a node for it, which it does for one with a transform of its own, and the node below it, and not a level that follows the finest node (#5230).
+func TestCheckCutsceneNodePathLODLevel(t *testing.T) {
+	const cs = `version: 2
+kind: timeline
+scene: scenes/rig.scene.yaml
+length: 2s
+tracks:
+  - {kind: aim, target: hero/Hull_LOD1, clips: [{start: 0s, duration: 2s, target: pedal}]}
+  - {kind: aim, target: hero/Decals, clips: [{start: 0s, duration: 2s, target: pedal}]}
+  - {kind: aim, target: hero/Hull_LOD2, clips: [{start: 0s, duration: 2s, target: pedal}]}
+`
+	for _, tc := range []struct{ name, hull, levels string }{
+		{"siblings", `{"name": "Hull", "mesh": 0}`, "[11, 12, 13, "},
+		{"MSFT_lod", `{"name": "Hull", "mesh": 0, "extensions": {"MSFT_lod": {"ids": [12, 13]}}}`, "[11, "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := strings.Replace(testNodePathRigGLTF, `"scenes": [{"nodes": [`, `"scenes": [{"nodes": `+tc.levels, 1)
+			model = strings.Replace(model, "{\"name\": \"SkewEnd\"}\n  ]", `{"name": "SkewEnd"}, `+tc.hull+`, {"name": "Hull_LOD1", "mesh": 0, "translation": [1, 0, 0], "children": [14]}, {"name": "Hull_LOD2", "mesh": 0}, {"name": "Decals", "mesh": 0}],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+  "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [0, 0, 0]}]`, 1)
+			rep, err := assetcheck.Check(fstest.MapFS{
+				"nsgo.yaml":                    {Data: []byte("name: test\n")},
+				"models/rig.gltf":              {Data: []byte(model)},
+				"scenes/rig.scene.yaml":        {Data: []byte(testNodePathScene)},
+				"cutscenes/lods.cutscene.yaml": {Data: []byte(cs)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rep.Problems) != 1 || !strings.Contains(rep.Problems[0].String(), `has no node "Hull_LOD2"`) {
+				t.Fatalf("problems:\n%v\nwant one, about hero/Hull_LOD2", rep.Problems)
+			}
+		})
+	}
+}
