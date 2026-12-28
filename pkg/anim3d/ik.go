@@ -106,7 +106,8 @@ func splineIKNextJoint(point func(float32) math3d.Vec3, prev math3d.Vec3, from, 
 //
 // Bone lengths |mid - root| and |end - mid| are preserved exactly. Unreachable
 // targets (farther than l1+l2 or closer than |l1-l2|) are clamped cleanly along
-// the root-to-target axis without NaN or stretching. When one bone has zero length the other bone alone is aimed at the target; when both do, the chain is returned unchanged.
+// the root-to-target axis without NaN or stretching, and one within float32 rounding of
+// full stretch counts as there, so a straight limb stays straight. When one bone has zero length the other bone alone is aimed at the target; when both do, the chain is returned unchanged.
 //
 // Returned delta rotations satisfy:
 //   - root.Add(rootRot.RotateVec3(mid.Sub(root))) == newMid
@@ -165,9 +166,21 @@ func SolveTwoBoneIK(root, mid, end, target, pole math3d.Vec3) (newMid, newEnd ma
 	}
 	hingeAxis := dir.Cross(bendDir).Norm()
 
-	// The angle is worked out in float64: at full stretch or fold its cosine is 1 or -1, and a float32 one off by its last bit has a sine of 5e-4, which bends the limb.
+	// A bend grows with the square root of what the target lacks to full stretch or fold, so there the last bit of a coordinate or of a float32 cosine bends the limb by a tenth of a millimetre. The angle is worked out in float64, and a target within the rounding of the coordinates of full stretch or fold counts as there.
 	a, b := float64(l1), float64(l2)
-	d := min(max(float64(dist), math.Abs(a-b)), a+b)
+	reach, fold := a+b, math.Abs(a-b)
+	tol := reach
+	for _, x := range [...]float32{root.X, root.Y, root.Z, target.X, target.Y, target.Z} {
+		tol = max(tol, math.Abs(float64(x)))
+	}
+	tol *= 0x1p-22 // a few units in the last place
+	d := float64(dist)
+	switch {
+	case d > reach-tol:
+		d = reach
+	case d < fold+tol:
+		d = fold
+	}
 
 	if d < eps {
 		// l1 ≈ l2 and target ≈ root: fold completely toward pole.

@@ -344,26 +344,43 @@ func TestSolveTwoBoneIK(t *testing.T) {
 	})
 }
 
-// TestSolveTwoBoneIKStraight holds limbs whose target is out of reach, or too close to reach, to the line of the target: a bend there comes from rounding alone.
+// TestSolveTwoBoneIKStraight holds limbs whose target is out of reach, too close to reach or just where a straight or folded limb ends to the line of the target, whichever way they point and wherever they stand: a bend there comes from rounding alone.
 func TestSolveTwoBoneIKStraight(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5237, 0))
-	pole := math3d.Vec3{Y: 1}
+	vec := func(size float32) math3d.Vec3 {
+		return math3d.Vec3{X: size * (2*rng.Float32() - 1), Y: size * (2*rng.Float32() - 1), Z: size * (2*rng.Float32() - 1)}
+	}
 	for i := range 20000 {
 		l1, l2 := 0.1+0.5*rng.Float32(), 0.1+0.5*rng.Float32()
-		if i == 0 {
-			l1, l2 = 0.32093206, 0.38810182
+		size := []float32{0, 1, 100}[i%3]
+		root, dir := vec(size), vec(1).Norm()
+		switch i {
+		case 0:
+			l1, l2, dir = 0.32093206, 0.38810182, math3d.Vec3{X: 1}
+		case 1:
+			// The leg of a standing character.
+			l1, l2, root, dir = 0.42, 0.42, math3d.Vec3{Y: 0.85}, math3d.Vec3{Y: -1}
 		}
-		mid, end := math3d.Vec3{X: l1}, math3d.Vec3{X: l1 + l2}
-		for name, x := range map[string]float32{"far": 1.1 * (l1 + l2), "near": 0.5 * (l1 - l2)} {
-			if x < 0 {
-				x = -x
-			}
-			if x < 1e-3 {
+		pole := root.Add(vec(1))
+		mid := root.Add(dir.Scale(l1))
+		stretched, folded := mid.Add(dir.Scale(l2)), mid.Sub(dir.Scale(l2))
+		for _, tc := range []struct {
+			name        string
+			end, target math3d.Vec3
+		}{
+			{"out of reach", stretched, root.Add(dir.Scale(1.1 * (l1 + l2)))},
+			{"at full stretch", stretched, stretched},
+			{"too close", stretched, root.Add(dir.Scale(0.5 * (l1 - l2)))},
+			{"at full fold", folded, folded},
+		} {
+			// Where the target lies at the root, the limb folds towards the pole.
+			line := tc.target.Sub(root)
+			if line.Len() < 0.01 {
 				continue
 			}
-			got, _, _, _ := anim3d.SolveTwoBoneIK(math3d.Vec3{}, mid, end, math3d.Vec3{X: x}, pole)
-			if !(got.Y < 1e-6 && got.Y > -1e-6) {
-				t.Fatalf("%s target %v of bones %v and %v: mid %v is off the line by %v", name, x, l1, l2, got, got.Y)
+			got, _, _, _ := anim3d.SolveTwoBoneIK(root, mid, tc.end, tc.target, pole)
+			if off := got.Sub(root).Cross(line.Norm()).Len(); !(off < 1e-6*max(1, size/4)) {
+				t.Fatalf("target %s, bones %v and %v from %v towards %v: mid %v is off the line by %v", tc.name, l1, l2, root, dir, got, off)
 			}
 		}
 	}
