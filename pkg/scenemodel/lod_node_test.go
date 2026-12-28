@@ -578,3 +578,36 @@ func TestLODLevelOfSkinnedDrawableAtItsNode(t *testing.T) {
 		}
 	})
 }
+
+// TestLODLevelOfNodeWithoutMesh gives an MSFT_lod alternate of a node without a mesh a place, extras and a child, and checks that both are drawn there at its level and that the export keeps them (#5230).
+func TestLODLevelOfNodeWithoutMesh(t *testing.T) {
+	doc := levelNodeDoc(true)
+	doc.Nodes[levelBody].Mesh = -1
+	addLODChild(doc, "Hat", 0, levelBody)
+	n := &doc.Nodes[levelFar]
+	n.Translation, n.Extras = math3d.Vec3{X: 4, Y: 0.5}, json.RawMessage(`{"tag":"far"}`)
+	doc.Nodes[addLODChild(doc, "Decals", 2, levelFar)].Translation = math3d.Vec3{X: 5}
+	for _, file := range []string{"the model", "its export"} {
+		built := buildTreeModel(t, doc)
+		if p := built.Models["tree"].LODProblems; len(p) != 0 {
+			t.Fatalf("%s: problems %q, want none", file, p)
+		}
+		for name, x := range map[string]float32{"Body_LOD1": 4, "Decals": 9} {
+			d := drawableByName(t, built, name)
+			if at := d.Node.WorldMatrix().TransformPoint(math3d.Vec3{}); d.LODLevel() != 1 || !(at.Sub(math3d.Vec3{X: x, Y: 0.5}).Len() <= 1e-5) {
+				t.Errorf("%s: %s is drawn at %v at level %d, want X = %v at level 1", file, name, at, d.LODLevel(), x)
+			}
+		}
+		var err error
+		if doc, err = gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{LODs: true, LODFormat: scenemodel.LODFormatMSFT, NodeExtras: true}), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := false
+	for i := range doc.Nodes {
+		found = found || string(doc.Nodes[i].Extras) == `{"tag":"far"}`
+	}
+	if !found {
+		t.Error("the export has no node with the alternate's extras")
+	}
+}
