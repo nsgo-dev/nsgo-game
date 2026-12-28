@@ -436,8 +436,9 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 		}
 	}
 	seen := make(map[int]bool)
-	var walk func(ni, parent int, emitSelf bool)
-	walk = func(ni, parent int, emitSelf bool) {
+	// levels reports that ni may have _LOD<n> siblings.
+	var walk func(ni, parent int, emitSelf, levels bool)
+	walk = func(ni, parent int, emitSelf, levels bool) {
 		if ni < 0 || ni >= len(model.Nodes) || seen[ni] {
 			return
 		}
@@ -453,14 +454,26 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 			if msftConsumed[ch] || childConsumed[ch] {
 				continue
 			}
-			walk(ch, nextParent, true)
+			walk(ch, nextParent, true, len(childConsumed) > 0)
 		}
-		// The nodes below the MSFT_lod alternates of ni go under it, without their cameras.
-		if len(gn.LODs) > 0 {
+		// The coarser LOD levels of ni with a node of their own stand beside it, and the nodes below its levels go under those or under ni, without their cameras.
+		if len(gn.LODs) > 0 || levels {
 			below := scenemodel.LODAlternateNodes(model, ni)
+			// ownLevel reports whether n is a level of ni itself: only those stand beside ni.
+			ownLevel := func(n int) bool {
+				p, ok := below[n]
+				return ok && p == gn.Parent
+			}
 			for _, ch := range slices.Sorted(maps.Keys(below)) {
 				p := below[ch]
-				if p == ni {
+				switch {
+				case ownLevel(ch):
+					// The levels of a node the object itself stands for have no node a path reaches.
+					if !emitSelf {
+						continue
+					}
+					p = parent
+				case p == ni, !emitSelf && ownLevel(p):
 					p = nextParent
 				}
 				emit(ch, p, false)
@@ -470,7 +483,7 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 	if modelNode != "" {
 		for ni := range model.Nodes {
 			if model.Nodes[ni].Name == modelNode {
-				walk(ni, -1, gltfNodeIsJoint(model, ni))
+				walk(ni, -1, gltfNodeIsJoint(model, ni), true)
 				break
 			}
 		}
@@ -494,7 +507,7 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 			if msftConsumed[r] || consumed[r] {
 				continue
 			}
-			walk(r, -1, true)
+			walk(r, -1, true, len(consumed) > 0)
 		}
 	}
 	idx.allIndices = slices.Sorted(maps.Keys(idx.nodes))

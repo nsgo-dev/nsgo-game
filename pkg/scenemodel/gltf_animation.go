@@ -39,7 +39,9 @@ type gltfAnimNodeTarget struct {
 }
 
 type gltfAnimMorphTarget struct {
-	nodeIdx   int
+	nodeIdx int
+	// level is the coarser LOD level of drawables that nodeIdx is, 0 for the drawables themselves.
+	level     int
 	drawables []*Drawable
 }
 
@@ -153,15 +155,7 @@ func (a *GLTFAnimation) apply() {
 			}
 			node.SetLocal(tr)
 		}
-		for _, mt := range cl.morphTargets {
-			weights := cl.player.MorphWeights(mt.nodeIdx)
-			if len(weights) == 0 {
-				continue
-			}
-			for _, d := range mt.drawables {
-				_ = d.SetMorphWeights(weights)
-			}
-		}
+		cl.applyMorphs(false)
 		if len(cl.pointerNames) > 0 {
 			samples := cl.pointerSamples[:0]
 			for _, ptr := range cl.pointerNames {
@@ -173,6 +167,26 @@ func (a *GLTFAnimation) apply() {
 			if len(samples) > 0 {
 				a.Model.ApplyPointers(samples)
 			}
+		}
+	}
+	// A drawable's weights drive its levels too, so the levels take theirs after every clip has set the drawables'.
+	for i := range a.clips {
+		a.clips[i].applyMorphs(true)
+	}
+}
+
+// applyMorphs sets the sampled morph weights of the clip's drawables, or with levels those of their coarser LOD levels.
+func (cl *gltfAnimClipState) applyMorphs(levels bool) {
+	for _, mt := range cl.morphTargets {
+		if levels != (mt.level > 0) {
+			continue
+		}
+		weights := cl.player.MorphWeights(mt.nodeIdx)
+		if len(weights) == 0 {
+			continue
+		}
+		for _, d := range mt.drawables {
+			_ = d.setMorphWeightsAt(mt.level, weights)
 		}
 	}
 }
@@ -319,6 +333,7 @@ func buildGLTFAnimClipState(
 	anim := &model.Doc.Animations[animIdx]
 	nodeTargets := make(map[int]*gltfAnimNodeTarget)
 	morphByNode := make(map[int][]*Drawable)
+	morphLevels := make(map[int]int)
 	seenMorphDrawable := make(map[int]map[*Drawable]bool)
 
 	markNode := func(ni int, path gltf.TargetPath) {
@@ -356,7 +371,11 @@ func buildGLTFAnimClipState(
 		}
 		for _, d := range model.drawables {
 			if d.Node != targetNode {
-				continue
+				level := d.lodLevelAt(targetNode)
+				if level == 0 {
+					continue
+				}
+				morphLevels[ni] = level
 			}
 			seen := seenMorphDrawable[ni]
 			if seen == nil {
@@ -420,6 +439,7 @@ func buildGLTFAnimClipState(
 	for ni, drawables := range morphByNode {
 		morphTargets = append(morphTargets, gltfAnimMorphTarget{
 			nodeIdx:   ni,
+			level:     morphLevels[ni],
 			drawables: drawables,
 		})
 	}

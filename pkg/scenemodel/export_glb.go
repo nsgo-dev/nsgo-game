@@ -509,6 +509,8 @@ type exportGeomKey struct {
 type lodSkinKey struct {
 	skin   *Skin
 	joints string
+	// name is the name of a copy of skin named by LODNode.SkinName, or "".
+	name string
 }
 
 type pendingNodeSkin struct {
@@ -612,9 +614,11 @@ type glbExporter struct {
 	skinnedMeshRoots []int
 	// lodSiblings maps the index of a node carrying a drawable's mesh in the hierarchy to the nodes of its coarser LOD levels (ExportOptions.LODs), which go right after it among its siblings, or with LODFormatMSFT in no scene.
 	lodSiblings map[int][]int
-	// lodGroups maps, with LODFormatMSFT, each node whose MSFT_lod alternates have drawables below them to its group, and lodBelow each child of such a node that belongs below an alternate to that alternate's level (registerLODGroups).
+	// lodGroups maps each node whose coarser levels have drawables below them to its group, and lodBelow each child of such a node that belongs below a level to that level (registerLODGroups).
 	lodGroups map[*scene3d.Node]*lodGroup
 	lodBelow  map[*scene3d.Node]int
+	// lodLevels maps each node a coarser level is drawn at (LODNode.Node) to the level. exportLODNodes writes it beside level 0, so the traversal passes it by.
+	lodLevels map[*scene3d.Node]lodLevelRef
 	// skinnedMeshLODs maps the index of an identity root node carrying a skinned mesh split off or moved out of the hierarchy to the root nodes of its coarser LOD levels, so a visibility pointer track reaches them.
 	skinnedMeshLODs map[int][]int
 	// splitTransformNodes maps the source name of each glTF-sourced skinned node split into a mesh root and a transform node to the transform node's index, so a channel naming it targets the transform node.
@@ -632,9 +636,16 @@ type glbExporter struct {
 
 func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 	drawableByNode := make(map[*scene3d.Node]*Drawable, len(b.Drawables))
+	lodLevels := make(map[*scene3d.Node]lodLevelRef)
 	for _, d := range b.Drawables {
 		if d != nil && d.Node != nil && d.LODLevel() == 0 {
 			drawableByNode[d.Node] = d
+			d.syncLODNodes()
+			for k := range d.LODNodes {
+				if n := d.LODNodes[k].Node; n != nil {
+					lodLevels[n] = lodLevelRef{drawable: d, level: k}
+				}
+			}
 		}
 	}
 	pointCloudsByNode := make(map[*scene3d.Node][]*PointCloudDrawable, len(b.PointClouds))
@@ -653,6 +664,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		built:               b,
 		opts:                opts,
 		drawableByNode:      drawableByNode,
+		lodLevels:           lodLevels,
 		pointCloudsByNode:   pointCloudsByNode,
 		linesByNode:         linesByNode,
 		extUsed:             make(map[string]bool),
@@ -1618,7 +1630,11 @@ func (e *glbExporter) exportAnimations() error {
 			case ch.Node != nil:
 				idx, ok := e.nodeIndex[ch.Node]
 				if !ok {
-					e.addSkip("animation_channel", ch.Node.Name, fmt.Sprintf("animation %q %s channel targets a hidden or disabled node", anim.Name, ch.Path))
+					why := "a hidden or disabled node"
+					if ref, level := e.lodLevels[ch.Node]; level {
+						why = fmt.Sprintf("LOD level %d of %q, which is not exported", ref.level, ref.drawable.Node.Name)
+					}
+					e.addSkip("animation_channel", ch.Node.Name, fmt.Sprintf("animation %q %s channel targets %s", anim.Name, ch.Path, why))
 					continue
 				}
 				target = idx
@@ -2131,7 +2147,7 @@ func (e *glbExporter) addBoolAccessor(vals []float32) int {
 }
 
 func (e *glbExporter) subtreeHasDrawable(n *scene3d.Node) bool {
-	if !e.nodeIncluded(n) {
+	if _, level := e.lodLevels[n]; level || !e.nodeIncluded(n) {
 		return false
 	}
 	if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 && !e.gltfSkinOnRoot(n) {
@@ -2190,9 +2206,12 @@ func (e *glbExporter) drawsGLTFSkin(n *scene3d.Node) bool {
 	return d != nil && len(d.Parts) > 0 && drawableHasSkin(d) && !d.Skin.WorldSpace
 }
 
-// keepsSkinInPlace reports that the skinned drawable d is written at its place in the hierarchy with its transform: with opts.KeepSkinnedInPlace, when d switches level with drawables written below MSFT_lod alternates, which the hierarchy ties to their level, and when opts.LODs writes a rigid level of a glTF-sourced skin, which unlike the skinned mesh moves with the node. A rigid level of a WorldSpace skin is in world space, so the identity node its mesh goes on places it.
+// keepsSkinInPlace reports that the skinned drawable d is written at its place in the hierarchy with its transform: with opts.KeepSkinnedInPlace, when d switches level with drawables written below its coarser levels, which the hierarchy ties to their level, and when opts.LODs writes a level of a glTF-sourced skin that has a node of its own (LODNode.Node) or is rigid, which unlike the skinned mesh moves with the node. A rigid level of a WorldSpace skin is in world space, so the identity node its mesh goes on places it.
 func (e *glbExporter) keepsSkinInPlace(d *Drawable) bool {
 	if d.lodGroup != nil && e.lodGroups[d.lodGroup.node] == d.lodGroup {
+		return true
+	}
+	if e.opts.LODs && !d.Skin.WorldSpace && slices.ContainsFunc(d.LODNodes, func(ln LODNode) bool { return ln.Node != nil }) {
 		return true
 	}
 	return e.opts.KeepSkinnedInPlace || e.opts.LODs && !d.Skin.WorldSpace && slices.ContainsFunc(d.Parts, func(p Part) bool {
@@ -2263,6 +2282,9 @@ func (e *glbExporter) exportGLTFSkinRoots(r *scene3d.Node) error {
 
 func (e *glbExporter) subtreeNeeded(n *scene3d.Node) bool {
 	if n == nil {
+		return false
+	}
+	if _, level := e.lodLevels[n]; level {
 		return false
 	}
 	if _, kept := e.layerTree[n]; kept {
@@ -2415,7 +2437,11 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		if err != nil {
 			return -1, false, err
 		}
-		if level := e.lodBelow[c]; ok && level > 0 {
+		level := e.lodBelow[c]
+		if level == 0 && !splitMesh {
+			level = e.lodLevelBelow(n, drawable, c)
+		}
+		if ok && level > 0 {
 			if below == nil {
 				below = make(map[int][]int)
 			}
@@ -2469,6 +2495,9 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 
 func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 	if n == nil {
+		return nil
+	}
+	if _, level := e.lodLevels[n]; level {
 		return nil
 	}
 	included := e.nodeIncluded(n)
@@ -2801,7 +2830,7 @@ func drawableLODCount(d *Drawable) int {
 	return n
 }
 
-// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of n, whose level 0 node finest carries: named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, the mesh of n's drawable d at the level and, when skin is not nil and the level is not rigid, skin. It returns their indices. root reports that the nodes stand in for a scene root, for the visibility marker they share with the node carrying level 0. With LODFormatMSFT it lists them on finest as MSFT_lod alternates, a level d draws nothing at included, with below[k] as the children of level k's; d may then be nil.
+// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of n, whose level 0 node finest carries: named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, or the place the level has of its own (Drawable.LODNodes), the mesh of n's drawable d at the level and, when skin is not nil and the level is not rigid, skin. It returns their indices. root reports that the nodes stand in for a scene root, for the visibility marker they share with the node carrying level 0. With LODFormatMSFT it lists them on finest as MSFT_lod alternates, a level d draws nothing at included, with below[k] as the children of level k's; d may then be nil.
 func (e *glbExporter) exportLODNodes(finest int, n *scene3d.Node, d *Drawable, name string, t math3d.Transform, skin *Skin, root bool, below map[int][]int) ([]int, error) {
 	if !e.opts.LODs {
 		return nil, nil
@@ -2819,6 +2848,10 @@ func (e *glbExporter) exportLODNodes(finest int, n *scene3d.Node, d *Drawable, n
 	msft := e.opts.LODFormat == LODFormatMSFT
 	var out []int
 	for k := 1; k < count; k++ {
+		var ln LODNode
+		if d != nil {
+			ln = d.lodNode(k)
+		}
 		meshIdx := -1
 		if d != nil {
 			var err error
@@ -2829,7 +2862,16 @@ func (e *glbExporter) exportLODNodes(finest int, n *scene3d.Node, d *Drawable, n
 		if meshIdx < 0 && !msft {
 			continue
 		}
-		gn, err := makeGLTFNode(lodLevelName(name, k), t)
+		levelAt, levelNode := t, n
+		if ln.Node != nil {
+			levelNode = ln.Node
+			var ok bool
+			if levelAt, ok = e.lodLevelTransform(n, t, ln.Node); !ok {
+				e.addSkip("lod", cmp.Or(d.Object, n.Name), fmt.Sprintf("LOD %d: the transform of node %q is sheared as seen from %q, so the level is written in the place of %q", k, ln.Node.Name, n.Name, n.Name))
+				levelAt = t
+			}
+		}
+		gn, err := makeGLTFNode(lodLevelName(name, k), levelAt)
 		if err != nil {
 			return nil, err
 		}
@@ -2837,11 +2879,31 @@ func (e *glbExporter) exportLODNodes(finest int, n *scene3d.Node, d *Drawable, n
 			gn.Mesh = &meshIdx
 		}
 		gn.Children = below[k]
-		if err := e.decorateNode(&gn, n, root, false); err != nil {
+		if err := e.decorateNode(&gn, levelNode, root, false); err != nil {
 			return nil, err
+		}
+		if e.opts.NodeExtras && writesExtras(ln.Extras) {
+			if !json.Valid(ln.Extras) {
+				return nil, fmt.Errorf("scenemodel: object %q LOD %d: LODNodes extras are not valid JSON", d.Object, k)
+			}
+			gn.Extras = ln.Extras
 		}
 		idx := len(e.nodes)
 		e.nodes = append(e.nodes, gn)
+		if ln.Node != nil {
+			e.nodeIndex[ln.Node] = idx
+			if !e.opts.Flatten {
+				for _, c := range ln.Node.Children() {
+					ci, ok, err := e.visitHierarchical(c, false)
+					if err != nil {
+						return nil, err
+					}
+					if ok {
+						e.nodes[idx].Children = append(e.nodes[idx].Children, ci)
+					}
+				}
+			}
+		}
 		if skin != nil {
 			levelSkin, err := e.lodLevelSkin(d, skin, k, lodLevelParts(d, k))
 			if err != nil {
@@ -2881,7 +2943,10 @@ func lodLevelParts(d *Drawable, level int) []Part {
 		lp := *p
 		lp.Mesh, lp.MeshID, lp.VertexColors, lp.meshKey = lv.Mesh, lv.MeshID, lv.VertexColors, lv.meshKey
 		lp.Skin, lp.morph, lp.Lightmap, lp.LODs, lp.lodLevels = lv.Skin, lv.morph, nil, nil, nil
-		lp.skinJoints = lv.SkinJoints
+		lp.skinJoints, lp.droppedVariants = lv.SkinJoints, lv.droppedVariants
+		if lv.Variants != nil {
+			lp.Variants = lv.Variants
+		}
 		if lv.Material != nil {
 			lp.Material, lp.MaterialID, lp.materialKey, lp.materialName = *lv.Material, lv.MaterialID, lv.materialKey, lv.materialName
 		}
@@ -2904,16 +2969,17 @@ func lodLevelParts(d *Drawable, level int) []Part {
 	return out
 }
 
-// lodLevelSkin returns the skin LOD level level of d, whose parts lodLevelParts gives, is written with: skin itself, or a skin of only the joints the level's parts list (PartLOD.SkinJoints) when each of them lists some, or nil when none of them is skinned.
+// lodLevelSkin returns the skin LOD level level of d, whose parts lodLevelParts gives, is written with: skin itself, or a skin of only the joints the level's parts list (PartLOD.SkinJoints) when each of them lists some, named as LODNode.SkinName says, or nil when none of them is skinned.
 func (e *glbExporter) lodLevelSkin(d *Drawable, skin *Skin, level int, parts []Part) (*Skin, error) {
 	if !slices.ContainsFunc(parts, func(p Part) bool { return p.Skin != nil }) {
 		return nil, nil
 	}
+	name := d.lodNode(level).SkinName
 	var joints []int
 	for i := range parts {
 		p := &parts[i]
 		if p.Skin == nil || len(p.skinJoints) == 0 {
-			return skin, nil
+			return e.namedLODSkin(skin, name), nil
 		}
 		lv := PartLOD{Skin: p.Skin, SkinJoints: p.skinJoints}
 		if err := lv.checkSkinJoints(len(skin.Joints)); err != nil {
@@ -2926,14 +2992,14 @@ func (e *glbExporter) lodLevelSkin(d *Drawable, skin *Skin, level int, parts []P
 		}
 	}
 	if len(joints) == 0 || len(joints) == len(skin.Joints) {
-		return skin, nil
+		return e.namedLODSkin(skin, name), nil
 	}
 	key := lodSkinKey{skin: skin, joints: fmt.Sprint(joints)}
 	if s := e.lodSkins[key]; s != nil {
-		return s, nil
+		return e.namedLODSkin(s, name), nil
 	}
-	s := &Skin{}
-	if skin.Name != "" {
+	s := &Skin{Name: name}
+	if name == "" && skin.Name != "" {
 		s.Name = lodLevelName(skin.Name, level)
 	}
 	for _, j := range joints {
@@ -2947,6 +3013,21 @@ func (e *glbExporter) lodLevelSkin(d *Drawable, skin *Skin, level int, parts []P
 	e.lodSkins[key] = s
 	e.exportedSkins = append(e.exportedSkins, s)
 	return s, nil
+}
+
+// namedLODSkin returns skin, or when name is neither empty nor its name a copy of it named name, one for every level that asks for it.
+func (e *glbExporter) namedLODSkin(skin *Skin, name string) *Skin {
+	if name == "" || name == skin.Name {
+		return skin
+	}
+	key := lodSkinKey{skin: skin, name: name}
+	s := e.lodSkins[key]
+	if s == nil {
+		s = &Skin{Name: name, Joints: skin.Joints, InverseBind: skin.InverseBind, Node: skin.Node}
+		e.lodSkins[key] = s
+		e.exportedSkins = append(e.exportedSkins, s)
+	}
+	return s
 }
 
 // remapPartSkins rewrites the joint indices of parts from from's joints to those of to, a subset of them. A joint to lacks has no weight (PartLOD.checkSkinJoints) and becomes 0.
@@ -3054,10 +3135,11 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
-		if level == 0 {
-			for _, dv := range p.droppedVariants {
-				e.addSkip("material_variant", d.Object, fmt.Sprintf("part %d %s: its base color texture reads another UV set or texture transform than the part's material, whose UVs the mesh carries", pi, dv))
+		for _, dv := range p.droppedVariants {
+			if level > 0 {
+				dv = fmt.Sprintf("LOD level %d %s", level, dv)
 			}
+			e.addSkip("material_variant", d.Object, fmt.Sprintf("part %d %s: its base color texture reads another UV set or texture transform than the part's material, whose UVs the mesh carries", pi, dv))
 		}
 		geomKey, acc, err := e.exportPartGeometry(p, skin, morph)
 		if err != nil {
@@ -3166,8 +3248,12 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 	var weights []float32
 	var extras *exportGLTFMeshExtras
 	if morph {
-		weights = make([]float32, len(d.morphWeights))
-		for i, w := range d.morphWeights {
+		own := d.morphWeights
+		if level > 0 {
+			own = d.lodWeights(level)
+		}
+		weights = make([]float32, len(own))
+		for i, w := range own {
 			weights[i] = cleanFloat32(w)
 		}
 		// Meshes with targets are shared only by drawables with the same weights, since glTF keeps the default weights on the mesh.
@@ -3184,14 +3270,19 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 	if extras != nil {
 		meshExtras = extras
 	}
-	if e.opts.ResourceExtras && level == 0 && writesExtras(d.MeshExtras) {
+	own := d.lodNode(level)
+	userExtras := own.MeshExtras
+	if level == 0 {
+		userExtras = d.MeshExtras
+	}
+	if e.opts.ResourceExtras && writesExtras(userExtras) {
 		var err error
-		if meshExtras, err = exportExtras(fmt.Sprintf("mesh of %q", d.Object), d.MeshExtras, meshExtras); err != nil {
+		if meshExtras, err = exportExtras(fmt.Sprintf("mesh of %q", d.Object), userExtras, meshExtras); err != nil {
 			return -1, err
 		}
 		// Drawables share a mesh only when their extras match.
 		sig.WriteString(":x")
-		sig.Write(d.MeshExtras)
+		sig.Write(userExtras)
 	}
 
 	if level == 0 && d.MeshName != "" {
@@ -3200,9 +3291,16 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		sig.WriteString(strconv.Quote(d.MeshName))
 	}
 
-	key := sig.String()
-	if idx, ok := e.meshCache[key]; ok {
+	key, named := sig.String(), ""
+	if idx, ok := e.meshCache[key]; ok && (own.MeshName == "" || own.MeshName == e.meshes[idx].Name) {
 		return idx, nil
+	}
+	if own.MeshName != "" {
+		// A level with a mesh name of its own shares only a mesh of that name.
+		named = key + ":n" + strconv.Quote(own.MeshName)
+		if idx, ok := e.meshCache[named]; ok {
+			return idx, nil
+		}
 	}
 	meshIdx := len(e.meshes)
 	name := d.MeshName
@@ -3216,7 +3314,7 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		name = fmt.Sprintf("mesh_%d", meshIdx)
 	}
 	if level > 0 {
-		name = lodLevelName(name, level)
+		name = cmp.Or(own.MeshName, lodLevelName(name, level))
 	}
 	e.meshes = append(e.meshes, exportGLTFMesh{
 		Name:       name,
@@ -3224,7 +3322,12 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		Weights:    weights,
 		Extras:     meshExtras,
 	})
-	e.meshCache[key] = meshIdx
+	if named != "" {
+		e.meshCache[named] = meshIdx
+	}
+	if _, ok := e.meshCache[key]; !ok {
+		e.meshCache[key] = meshIdx
+	}
 	return meshIdx, nil
 }
 

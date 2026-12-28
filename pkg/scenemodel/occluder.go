@@ -82,14 +82,15 @@ func (b *builder) buildObjectOccluders(o *sceneformat.ObjectDoc, n *scene3d.Node
 				if len(p.LODs) > 0 {
 					mesh = &p.LODs[level].Mesh
 				}
-				b.addModelOccluder(o, d.Node, mesh, mat)
+				at := d.lodDrawable(level).Node
+				b.addModelOccluder(o, at, mesh, mat)
 				// So do the parts the coarsest level draws beyond the drawable's own (PartLOD.Extra).
 				for x := 1; ; x++ {
 					lv := p.lodItem(level, x)
 					if lv == nil {
 						break
 					}
-					b.addModelOccluder(o, d.Node, &lv.Mesh, lv.Material)
+					b.addModelOccluder(o, at, &lv.Mesh, lv.Material)
 				}
 			}
 		}

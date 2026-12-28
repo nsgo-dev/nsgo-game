@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
@@ -68,9 +69,56 @@ func (e *glbExporter) lodNodesInScene(lods []int) []int {
 	return lods
 }
 
-// registerLODGroups finds, with LODFormatMSFT, the drawables under roots that are drawn at a coarser LOD level only and can be written below that level's alternate, and adds them to drawableByNode, which otherwise leaves them out. One stays left out, and so in the report, when its node was moved away from its group's node, when the group's node is not exported with it, or when the levels of the drawable there no longer match the group's.
+// lodLevelRef is a coarser LOD level of a drawable.
+type lodLevelRef struct {
+	drawable *Drawable
+	level    int
+}
+
+// lodLevelTransform returns the transform that puts the node of a coarser level at the place of its scene node level when it is written beside n, which is written with transform t, and false when a node cannot hold it.
+func (e *glbExporter) lodLevelTransform(n *scene3d.Node, t math3d.Transform, level *scene3d.Node) (math3d.Transform, bool) {
+	var m math3d.Mat4
+	switch {
+	case e.opts.Flatten:
+		world, err := flattenedWorldTransform(level)
+		return world, err == nil
+	case level.Parent() == n.Parent():
+		return level.Local, true
+	case level.Parent() == n:
+		m = t.ToMat4().Mul(level.Local.ToMat4())
+	default:
+		inv, ok := n.WorldMatrix().Inverse()
+		if !ok {
+			return t, false
+		}
+		m = t.ToMat4().Mul(inv).Mul(level.WorldMatrix())
+	}
+	pos, rot, scale, ok := m.Decompose()
+	out := math3d.Transform{Pos: pos, Rot: rot, Scale: scale}
+	return out, ok && mat4Near(out.ToMat4(), m)
+}
+
+// lodLevelBelow returns the coarser level of n, which draws d or nothing, that Build made its child c for (lodBelowKey), or 0 when it is not written below one.
+func (e *glbExporter) lodLevelBelow(n *scene3d.Node, d *Drawable, c *scene3d.Node) int {
+	k, _ := scene3d.AttachmentAs[int](c, lodBelowKey)
+	if k < 1 || !e.opts.LODs {
+		return 0
+	}
+	if d == nil {
+		if group := e.lodGroups[n]; group != nil && k < len(group.ratios) {
+			return k
+		}
+		return 0
+	}
+	if k >= drawableLODCount(d) || e.opts.LODFormat != LODFormatMSFT && len(lodLevelParts(d, k)) == 0 {
+		return 0
+	}
+	return k
+}
+
+// registerLODGroups finds the drawables under roots that are drawn at a coarser LOD level only and can be written below that level's node, and adds them to drawableByNode, which otherwise leaves them out. One stays left out, and so in the report, when its node was moved away from its group's node, when the group's node is not exported with it, when the levels of the drawable there no longer match the group's, or with LODFormatSiblings when the level or level 0 has no mesh, since such siblings are not paired.
 func (e *glbExporter) registerLODGroups(roots []*scene3d.Node) {
-	if !e.opts.LODs || e.opts.LODFormat != LODFormatMSFT || e.opts.Flatten {
+	if !e.opts.LODs || e.opts.Flatten {
 		return
 	}
 	e.lodGroups = make(map[*scene3d.Node]*lodGroup)
@@ -85,17 +133,28 @@ func (e *glbExporter) registerLODGroups(roots []*scene3d.Node) {
 		}
 		group := d.lodGroup
 		child := d.Node
-		for child != nil && child.Parent() != group.node {
+		// own reports that n is the node of d's level itself, whose children exportLODNodes writes below it.
+		own := func(n *scene3d.Node) bool {
+			ref, ok := e.lodLevels[n]
+			return ok && ref.drawable.Node == group.node && ref.level == d.LODLevel()
+		}
+		for child != nil && child.Parent() != group.node && !own(child.Parent()) {
 			child = child.Parent()
 		}
 		if child == nil || !rootSet[group.node] && !hasAncestorIn(group.node, rootSet) {
 			continue
 		}
-		if finest := e.drawableByNode[group.node]; finest != nil && drawableLODCount(finest) != len(group.ratios) {
+		finest := e.drawableByNode[group.node]
+		if finest != nil && drawableLODCount(finest) != len(group.ratios) {
+			continue
+		}
+		if e.opts.LODFormat != LODFormatMSFT && (finest == nil || len(lodLevelParts(finest, d.LODLevel())) == 0) {
 			continue
 		}
 		e.lodGroups[group.node] = group
-		e.lodBelow[child] = d.LODLevel()
+		if child.Parent() == group.node {
+			e.lodBelow[child] = d.LODLevel()
+		}
 		e.drawableByNode[d.Node] = d
 	}
 }

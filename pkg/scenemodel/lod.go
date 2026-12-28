@@ -50,7 +50,13 @@ type PartLOD struct {
 	gltfMatIndexPlus1 int
 	// Extra holds the parts of a coarser level beyond the drawable's own part count, such as the further quads of an impostor or the pieces of a level split under a vertex limit. Build puts them on the drawable's first part, and they are drawn only at this level. Each has Mesh, MeshID, VertexColors, Triangles, Vertices, Material, MaterialID and, at a skinned level, Skin set; its thresholds are the level's, and its own MinScreenRatio, MaxDistance and Extra are ignored. Drawable.SetLODExtraMorphTargets gives one morph targets.
 	Extra []PartLOD
-	// drawLevels is the prebuilt render3d.LODLevel chain AppendDrawItems hands out with the item of a rigid part's level that has its own Material, or of one of its Extra parts: every other level is hidden.
+	// Variants, when not nil, are the KHR_materials_variants materials the level draws with, as Part.Variants are the part's; an empty slice is a level that maps none. Build sets it only when the level's glTF primitive maps others than the part's, and nil stands for the part's Variants, or for none on an Extra part.
+	Variants []PartVariant
+	// droppedVariants is Part.droppedVariants for the level.
+	droppedVariants []string
+	// apart reports that the level is drawn at a node, or with morph weights, of its own (Drawable.lodApart), so it is an item separate from its part's.
+	apart bool
+	// drawLevels is the prebuilt render3d.LODLevel chain AppendDrawItems hands out with the item of a rigid part's level that has its own Material or is drawn apart, or of one of its Extra parts: every other level is hidden.
 	drawLevels []render3d.LODLevel
 }
 
@@ -71,7 +77,7 @@ func (p *Part) rigidLOD(k int) bool {
 
 // drawsLOD reports whether p's own item draws level k: not when the level is hidden or drawn as an item of its own (ownLODItems).
 func (p *Part) drawsLOD(k int) bool {
-	return k == 0 || !p.LODs[k].hidden() && p.LODs[k].Material == nil && !p.rigidLOD(k)
+	return k == 0 || !p.LODs[k].hidden() && p.LODs[k].Material == nil && !p.LODs[k].apart && !p.rigidLOD(k)
 }
 
 // lodItem returns what p draws at coarser level k as item x: the level itself for x 0 and its part Extra[x-1] otherwise, or nil when p has no such item.
@@ -85,11 +91,11 @@ func (p *Part) lodItem(k, x int) *PartLOD {
 	return &p.LODs[k].Extra[x-1]
 }
 
-// ownLODItems calls yield with the level, item index and value (lodItem) of everything the coarser levels of p draw as an item separate from p's: each level with its own material, each rigid level of a skinned p and each Extra part that has geometry.
+// ownLODItems calls yield with the level, item index and value (lodItem) of everything the coarser levels of p draw as an item separate from p's: each level with its own material, each rigid level of a skinned p, each level drawn at a node of its own and each Extra part that has geometry.
 func (p *Part) ownLODItems(yield func(k, x int, lv *PartLOD)) {
 	for k := 1; k < len(p.LODs); k++ {
 		for x := range 1 + len(p.LODs[k].Extra) {
-			if lv := p.lodItem(k, x); lv.ownMaterial() || x == 0 && p.rigidLOD(k) {
+			if lv := p.lodItem(k, x); lv.ownMaterial() || x == 0 && (p.rigidLOD(k) || lv.apart && !lv.hidden()) {
 				yield(k, x, lv)
 			}
 		}
@@ -130,6 +136,7 @@ func lodItemPart(p *Part, k, x int) *Part {
 		MeshID:          lv.MeshID,
 		Material:        p.Material,
 		MaterialID:      p.MaterialID,
+		Variants:        lv.Variants,
 		LODs:            p.lodItemChain(k, x),
 		Skin:            lv.Skin,
 		NoReceiveShadow: p.NoReceiveShadow,
@@ -203,6 +210,11 @@ func (lv *PartLOD) setMaterial(p *Part) {
 	lv.Material, lv.MaterialID, lv.materialKey, lv.materialName, lv.gltfMatIndexPlus1 = &m, p.MaterialID, p.materialKey, p.materialName, p.gltfMatIndexPlus1
 }
 
+// sameVariants reports whether a and b map the same materials to the same variants.
+func sameVariants(a, b []PartVariant) bool {
+	return slices.EqualFunc(a, b, func(x, y PartVariant) bool { return x.Variant == y.Variant && x.MaterialID == y.MaterialID })
+}
+
 // GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt, including which levels draw nothing (an empty Mesh) or with their own Material; a rigid drawable's node bounds are set to its parts' bounds at the current morph weights (at every instance for an instanced drawable, Drawable.Instances), and a skinned one's are left to UpdateSkinBounds. Morph targets hold one delta per vertex, so a part whose Mesh no longer has as many vertices as its targets' base loses them, as SetMorphTargets(i, nil) removes them (read them first with MorphTargets and set new ones afterwards to keep a face rig), and a coarser level whose Mesh changed vertex count loses its own; a part or level that kept its vertex count keeps its targets over the edited Mesh. Call it before passing b to NewRenderer or Renderer.Add: a Built added with Renderer.Add must be removed and added again, and the Built passed to NewRenderer needs a new Renderer.
 func (b *Built) GeometryChanged(d *Drawable) {
 	if b == nil || d == nil {
@@ -245,6 +257,7 @@ func (b *Built) GeometryChanged(d *Drawable) {
 			return id
 		})
 	}
+	d.syncLODNodes()
 	if d.Node != nil && d.Skin == nil {
 		bounds := math3d.AABBEmpty()
 		var scratch skinScratch
@@ -369,6 +382,9 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 			if cp.MaterialID != base.MaterialID || skinned && cp.Skin == nil {
 				lv.setMaterial(cp)
 			}
+			if lv.droppedVariants = cp.droppedVariants; !sameVariants(cp.Variants, base.Variants) {
+				lv.Variants = append([]PartVariant{}, cp.Variants...)
+			}
 			if pi == 0 {
 				for i := len(baseParts); i < len(cparts); i++ {
 					if !usable(&cparts[i]) {
@@ -379,6 +395,7 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 						ex.Skin = nil
 					}
 					ex.setMaterial(&cparts[i])
+					ex.Variants, ex.droppedVariants = cparts[i].Variants, cparts[i].droppedVariants
 					lv.Extra = append(lv.Extra, ex)
 				}
 			}
@@ -696,6 +713,7 @@ func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]
 			MaterialID:   p.MaterialID,
 			Lightmap:     p.Lightmap,
 			meshKey:      key,
+			Variants:     p.Variants,
 			materialKey:  p.materialKey,
 			materialName: p.materialName,
 		}

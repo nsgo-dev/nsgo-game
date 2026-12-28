@@ -91,10 +91,10 @@ func TestExportGLBSharesMeshesByName(t *testing.T) {
 	}
 }
 
-// TestExportGLBNamesLODMeshesAfterMeshName checks that a coarser level's mesh takes the drawable's mesh name with the level's suffix.
+// TestExportGLBNamesLODMeshesAfterMeshName checks that a coarser level's mesh without a name of its own, which it would keep (#5230), takes the drawable's mesh name with the level's suffix.
 func TestExportGLBNamesLODMeshesAfterMeshName(t *testing.T) {
 	doc := splitLODModelDoc()
-	doc.Meshes[0].Name = "CardData"
+	doc.Meshes[0].Name, doc.Meshes[1].Name = "CardData", ""
 	want := []string{"Card/CardData", "Card_LOD1/CardData_LOD1"}
 	got := nodeMeshNames(t, buildTreeModel(t, doc), scenemodel.ExportOptions{LODs: true})
 	slices.Sort(got)

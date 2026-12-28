@@ -216,7 +216,7 @@ type TimelinePlayer struct {
 	initMaterials3D    map[string][]scenemodel.Material
 	materialTouchOrder []string
 	drawables3D        map[string][]*scenemodel.Drawable
-	morphStates        map[*scenemodel.Drawable]*morphDrawableState
+	morphStates        map[morphStateKey]*morphDrawableState
 	morphOrder         []*morphDrawableState
 	morphBindings      map[morphKey][]morphTargetRef
 	docParents         map[string]*sceneformat.ObjectDoc

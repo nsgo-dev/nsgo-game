@@ -777,12 +777,17 @@ type Drawable struct {
 	MeshExtras json.RawMessage
 	// MeshName, when not empty, is the name ExportGLB gives the glTF mesh of the drawable. A coarser LOD level's mesh gets it with an _LOD<n> suffix, but drawables whose levels are identical share one mesh, named after the first of them, even when their MeshNames differ. Build sets it to the name of the glTF mesh the parts come from. Empty names the mesh after Node, or after Object when Node has no name.
 	MeshName string
+	// LODNodes, indexed by level like Part.LODs, holds what the coarser LOD levels have of their own besides geometry: a place, names, extras and morph weights. Entry 0 is unused, and a level past its end has nothing of its own. Call Built.GeometryChanged after changing which levels have a Node.
+	LODNodes []LODNode
 
 	// visObject is the drawable's object when it takes part in an HLOD hand-off, and visParent the HLOD parent the object names; both nil otherwise (#4086).
 	visObject, visParent *visibilityObject
 
-	// lodGroup is the MSFT_lod chain d switches level with together with other drawables, nil when it switches on its own or not at all.
+	// lodGroup is the chain d switches level with together with other drawables and with its levels drawn at nodes of their own, nil when it switches on its own or not at all.
 	lodGroup *lodGroup
+
+	// lodDrawables holds, by level, the copies of d standing for the levels drawn at nodes of their own (syncLODNodes).
+	lodDrawables []*Drawable
 
 	// morphRawNames holds the raw glTF morph target names ("" for unnamed targets), nil when the drawable has no morph targets.
 	morphRawNames []string
@@ -846,7 +851,7 @@ func (d *Drawable) MorphTargetIndex(key string) int {
 	return resolveMorphTargetIndex(d.morphRawNames, key)
 }
 
-// SetMorphWeights updates d's active morph target weights; the next Renderer.Prepare uploads the blended geometry to the GPU. Passing fewer weights than targets (including nil) zeroes the remaining trailing targets. Passing more weights than targets, a non-finite weight, or calling on a nil drawable returns an error without modifying the current weights.
+// SetMorphWeights updates d's active morph target weights, which every coarser LOD level follows until SetLODMorphWeights gives it its own again; the next Renderer.Prepare uploads the blended geometry to the GPU. Passing fewer weights than targets (including nil) zeroes the remaining trailing targets. Passing more weights than targets, a non-finite weight, or calling on a nil drawable returns an error without modifying the current weights.
 func (d *Drawable) SetMorphWeights(weights []float32) error {
 	if d == nil {
 		return errors.New("scenemodel: nil drawable")
@@ -860,6 +865,7 @@ func (d *Drawable) SetMorphWeights(weights []float32) error {
 			return fmt.Errorf("%w: object %q: morph weight %d is not finite", render3d.ErrInvalidMesh, d.Object, i)
 		}
 	}
+	d.followLODWeights()
 	if n == 0 {
 		return nil
 	}
@@ -942,6 +948,7 @@ func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
 	} else {
 		d.morphRawNames, d.morphWeights = slices.Clone(names), make([]float32, len(names))
 	}
+	d.followLODWeights()
 	d.morphGen++
 	d.syncMorphColliderAndBounds()
 	return nil
@@ -2976,7 +2983,9 @@ type gltfObject struct {
 	// occluderNode is the glTF node whose subtree the object's "mesh" occluder takes from its own model, which is not built or drawn, when hasOccluderNode is set.
 	occluderNode    int
 	hasOccluderNode bool
-	// lodScope is the MSFT_lod chain the nodes being built switch level with, lodAlternatesOff why the object draws nothing below MSFT_lod alternates, or "", and lodProblems what is left out there, for Model.LODProblems.
+	// animated is what the model's animations move of each node (lodChannelsOf), nil until a node has coarser levels.
+	animated map[int]lodChannels
+	// lodScope is the chain of LOD levels the nodes being built switch level with, lodAlternatesOff why the object draws nothing below coarser levels, or "", and lodProblems what is left out there, for Model.LODProblems.
 	lodScope         lodScope
 	lodAlternatesOff string
 	lodProblems      []string
@@ -3237,6 +3246,9 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		ratios, dists []float32
 		group         *lodGroup
 		alternates    map[int]int
+		// levels is the level each of coarseNodes became, and levelNodes the nodes made for those with a place of their own.
+		levels     map[int]int
+		levelNodes map[int]*scene3d.Node
 	)
 	if belowAlternate {
 		coarseNodes = nil
@@ -3246,7 +3258,7 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		g.lodScope = lodScope{}
 		ratios, dists = resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 		if !isSocket {
-			group, alternates = g.lodAlternateGroup(ni, at, consumed, ratios, dists)
+			group, alternates = g.lodAlternateGroup(ni, at, coarseNodes, consumed, ratios, dists)
 		}
 	}
 	// joinLODs makes d, which the node draws, switch level with the chain it belongs to.
@@ -3285,12 +3297,16 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 				hideEmptyLevels(coarseParts)
 			}
 			attachPartLODs(parts, coarseParts, ratios, dists)
+			levels = keptLODLevels(parts, coarseParts, coarseNodes)
 		}
 		if d := g.attachDrawable(g.object, at, parts); d != nil {
 			d.LightMask = lightMask
 			d.ShadowMask = shadowMask
 			joinLODs(d)
 			drawn = true
+			if levelNodes, err = g.attachLODNodes(d, ni, at, n, child, coarseNodes, levels); err != nil {
+				return err
+			}
 			g.skinned = append(g.skinned, pendingSkin{drawable: d, node: ni, skin: gn.Skin, mesh: gn.Mesh})
 		}
 	} else if drawable && gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
@@ -3315,12 +3331,16 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 				hideEmptyLevels(coarseParts)
 			}
 			attachPartLODs(parts, coarseParts, ratios, dists)
+			levels = keptLODLevels(parts, coarseParts, coarseNodes)
 		}
 		if d := g.attachDrawable(g.object, at, parts); d != nil {
 			d.LightMask = lightMask
 			d.ShadowMask = shadowMask
 			joinLODs(d)
 			drawn = true
+			if levelNodes, err = g.attachLODNodes(d, ni, at, n, child, coarseNodes, levels); err != nil {
+				return err
+			}
 			if gn.Instances != nil {
 				d.setInstances(instancesFromGLTF(gn.Instances))
 			}
@@ -3356,8 +3376,8 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 			return err
 		}
 	}
-	if group != nil {
-		return g.buildLODAlternates(ni, at, coarseNodes, group, alternates, consumed, drawn, isSocket, lightMask, shadowMask)
+	if len(alternates) > 0 {
+		return g.buildLODAlternates(ni, at, coarseNodes, levels, levelNodes, group, alternates, consumed, drawn, isSocket, lightMask, shadowMask)
 	}
 	return nil
 }
@@ -5777,6 +5797,9 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 		return dst
 	}
 	var skinMatBuf [render3d.MaxSkinJoints]math3d.Mat4
+	for _, d := range b.Drawables {
+		d.syncLODNodes()
+	}
 	var group *lodGroup
 	var groupBounds math3d.AABB
 	for di, d := range b.Drawables {
@@ -5837,18 +5860,29 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				Vertices:          uint32(len(p.Mesh.Positions)),
 				LODs:              lods,
 			})
-			p.ownLODItems(func(_, _ int, lv *PartLOD) {
+			p.ownLODItems(func(k, _ int, lv *PartLOD) {
 				if lv.drawLevels == nil {
 					return
+				}
+				world := world
+				if ld := d.lodDrawable(k); ld != d {
+					if !ld.Node.EffectiveVisible() || !ld.Node.EffectiveEnabled() {
+						return
+					}
+					world = ld.Node.WorldMatrix()
+				}
+				mat, matID := lv.Material, lv.MaterialID
+				if mat == nil {
+					mat, matID = &p.Material, p.MaterialID
 				}
 				dst = append(dst, render3d.DrawItem{
 					ID:                DrawItemID(di, pi),
 					MeshID:            lv.MeshID,
-					MaterialID:        lv.MaterialID,
-					PipelineID:        DrawPipeline(*lv.Material),
-					Blend:             drawBlendMode(*lv.Material),
+					MaterialID:        matID,
+					PipelineID:        DrawPipeline(*mat),
+					Blend:             drawBlendMode(*mat),
 					Shadow:            d.Shadow,
-					NoReceiveShadow:   d.NoReceiveShadow || p.NoReceiveShadow || lv.Material.NoReceiveShadow,
+					NoReceiveShadow:   d.NoReceiveShadow || p.NoReceiveShadow || mat.NoReceiveShadow,
 					Layer:             d.Node.Layer,
 					LightMask:         d.LightMask,
 					ShadowMask:        d.ShadowMask,
@@ -5897,10 +5931,18 @@ func (d *Drawable) syncedDrawBounds(world math3d.Mat4, joints []math3d.Mat4) mat
 	bounds := math3d.AABBEmpty()
 	for pi := range d.Parts {
 		bounds = bounds.Union(d.partDrawBounds(pi, world, joints))
-		d.Parts[pi].ownLODItems(func(_, _ int, lv *PartLOD) {
-			if lv.drawLevels != nil {
-				bounds = bounds.Union(d.drawnBounds(&lv.Mesh, lv.morph, &lv.morphBounds).Transform(world))
+		d.Parts[pi].ownLODItems(func(k, _ int, lv *PartLOD) {
+			if lv.drawLevels == nil {
+				return
 			}
+			ld, at := d.lodDrawable(k), world
+			if ld != d {
+				if !ld.Node.EffectiveVisible() || !ld.Node.EffectiveEnabled() {
+					return
+				}
+				at = ld.Node.WorldMatrix()
+			}
+			bounds = bounds.Union(ld.drawnBounds(&lv.Mesh, lv.morph, &lv.morphBounds).Transform(at))
 		})
 	}
 	return bounds

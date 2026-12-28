@@ -65,12 +65,20 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 		origRotNorm[i] = normalizeQuat(n.Local.Rot)
 	}
 
-	var morphs []*scenemodel.Drawable
+	// A drawable's own weights come before those of its LOD levels, the order they are restored in.
+	var morphs []*sampledMorph
 	var origWeights [][]float32
 	for _, d := range b.Drawables {
 		if w := d.MorphWeights(); len(w) > 0 {
-			morphs = append(morphs, d)
+			morphs = append(morphs, &sampledMorph{d: d, node: d.Node})
 			origWeights = append(origWeights, w)
+		}
+		for k, ln := range d.LODNodes {
+			if ln.Node != nil {
+				m := &sampledMorph{d: d, node: ln.Node, level: k, own: d.LODMorphWeights(k) != nil}
+				morphs = append(morphs, m)
+				origWeights = append(origWeights, m.weights())
+			}
 		}
 	}
 
@@ -79,8 +87,12 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 		for i, n := range nodes {
 			n.Local = origLocal[i]
 		}
-		for i, d := range morphs {
-			_ = d.SetMorphWeights(origWeights[i])
+		for i, m := range morphs {
+			if m.level == 0 {
+				_ = m.d.SetMorphWeights(origWeights[i])
+			} else if m.own {
+				_ = m.d.SetLODMorphWeights(m.level, origWeights[i])
+			}
 		}
 	}()
 
@@ -154,8 +166,9 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 			}
 		}
 
-		for i, d := range morphs {
-			w := d.MorphWeights()
+		for i, m := range morphs {
+			w := m.weights()
+			m.sampleOwn = m.sampleOwn || m.level > 0 && m.d.LODMorphWeights(m.level) != nil
 			ref := origWeights[i]
 			if s > 0 {
 				ref = weightSamples[i][0]
@@ -223,10 +236,10 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 		}
 	}
 
-	for i, d := range morphs {
-		if weightsChanged[i] && d.Node != nil {
+	for i, m := range morphs {
+		if weightsChanged[i] && m.node != nil && (m.level == 0 || m.sampleOwn) {
 			anim.Channels = append(anim.Channels, scenemodel.GLBChannel{
-				Node:    d.Node,
+				Node:    m.node,
 				Path:    scenemodel.GLBPathWeights,
 				Weights: weightSamples[i],
 			})
@@ -511,7 +524,29 @@ func normalizeQuat(q math3d.Quat) math3d.Quat {
 	return math3d.Quat{X: q.X * inv, Y: q.Y * inv, Z: q.Z * inv, W: q.W * inv}
 }
 
+// sampledMorph is a drawable whose morph weights SampleGLTFAnimation samples, or with a level above 0 a coarser LOD level of it at the node it is drawn at.
+type sampledMorph struct {
+	d     *scenemodel.Drawable
+	node  *scene3d.Node
+	level int
+	// own and sampleOwn report that the level had weights of its own before sampling and at a sample; a level that only follows the drawable gets no channel.
+	own, sampleOwn bool
+}
+
+// weights returns a copy of the weights m is drawn with.
+func (m *sampledMorph) weights() []float32 {
+	if m.level > 0 {
+		if w := m.d.LODMorphWeights(m.level); w != nil {
+			return w
+		}
+	}
+	return m.d.MorphWeights()
+}
+
 func weightsDiffer(a, b []float32) bool {
+	if len(a) != len(b) {
+		return true
+	}
 	for i := range a {
 		if math.Abs(float64(a[i]-b[i])) > 1e-6 {
 			return true

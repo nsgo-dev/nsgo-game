@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -507,6 +508,8 @@ type handleEntry struct {
 	parts         []partRecord
 	// lodGroups reports that some of parts switch LOD level together with other drawables (Drawable.lodGroup), so Prepare measures their boxes (measureLODGroups).
 	lodGroups bool
+	// lodNodes are the drawables with levels drawn at nodes of their own, which every frame brings up to date (Drawable.syncLODNodes).
+	lodNodes  []*Drawable
 	occluders []Occluder
 	// lmMeshes, lmMaterials, lmTextures and lmSamplers are the GPU resources setupHandleLightmaps made for the handle's baked lightmap parts.
 	lmMeshes    map[lmMeshKey]*render3d.GPULightmapMesh
@@ -697,6 +700,8 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	he.occluders = he.occluders[:0]
 	he.drawableCount = 0
 	he.lodGroups = false
+	clear(he.lodNodes)
+	he.lodNodes = he.lodNodes[:0]
 	he.pending = 0
 	he.preparedSeq = 0
 	he.err = nil
@@ -758,11 +763,16 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			continue
 		}
 		objIdx := r.internObjectName(d.Object)
+		if d.syncLODNodes(); d.lodDrawables != nil {
+			r.handles[slot].lodNodes = append(r.handles[slot].lodNodes, d)
+		}
 		firstRecord := len(r.handles[slot].parts)
 		// A part registers one record for its own material and one for each coarser level with a material of its own or, on a skinned part, without a skin (lodItemPart), each drawing its levels and hidden at the others.
 		for _, pl := range partRecordLevels(d) {
 			pi, level, item := pl[0], pl[1], pl[2]
 			p := &d.Parts[pi]
+			// A level drawn at a node of its own is a record of the drawable standing for it there.
+			d := d.lodDrawable(level)
 			if err := p.checkNotDropped(); err != nil {
 				return rollback(fmt.Errorf("object %q part %d: %w", d.Object, pi, err))
 			}
@@ -3008,16 +3018,22 @@ func (r *Renderer) failHandleWaiter(w handleRef, err error) {
 	}
 }
 
-// partRecordLevels returns, as [part index, LOD level, level item] triples in order, the records Renderer registers for the parts of d: level 0 for each part, drawing it with its own material, and each coarser level drawn as an item of its own (Part.ownLODItems) right after its part.
+// partRecordLevels returns, as [part index, LOD level, level item] triples in order, the records Renderer registers for the parts of d: level 0 for each part, drawing it with its own material, and each coarser level drawn as an item of its own (Part.ownLODItems) right after its part. The levels drawn at nodes of their own come last, level by level, so the records of each drawable standing for one (Drawable.lodDrawable) follow each other.
 func partRecordLevels(d *Drawable) [][3]int {
 	out := make([][3]int, 0, len(d.Parts))
+	var apart [][3]int
 	for pi := range d.Parts {
 		out = append(out, [3]int{pi, 0, 0})
 		d.Parts[pi].ownLODItems(func(k, x int, _ *PartLOD) {
+			if d.lodDrawable(k) != d {
+				apart = append(apart, [3]int{pi, k, x})
+				return
+			}
 			out = append(out, [3]int{pi, k, x})
 		})
 	}
-	return out
+	slices.SortStableFunc(apart, func(a, b [3]int) int { return cmp.Compare(a[1], b[1]) })
+	return append(out, apart...)
 }
 
 // lodSyncBounds returns the union of the bounds of parts[i] and the records after it that belong to the same drawable, the box every lodSync record of the drawable is culled and LOD-selected with, starting from its first record.

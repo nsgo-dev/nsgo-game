@@ -125,10 +125,14 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 			return
 		}
 		for _, d := range p.target.Scene3D.Built.Drawables {
+			level := 0
 			if d.Node != model.Nodes[ni] {
-				continue
+				level = slices.IndexFunc(d.LODNodes, func(ln scenemodel.LODNode) bool { return ln.Node == model.Nodes[ni] })
+				if level < 1 {
+					continue
+				}
 			}
-			state := p.bindMorphDrawable(d)
+			state := p.bindMorphLevel(d, level)
 			if state.gltfSum == nil {
 				state.gltfSum = make([]float64, len(state.init))
 			}

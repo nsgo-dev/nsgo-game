@@ -68,9 +68,18 @@ type morphKey struct {
 	target string
 }
 
+// morphStateKey names what a morphDrawableState weighs: a drawable, or with a level above 0 that coarser LOD level of it.
+type morphStateKey struct {
+	drawable *scenemodel.Drawable
+	level    int
+}
+
 type morphDrawableState struct {
-	drawable   *scenemodel.Drawable
-	init       []float32
+	morphStateKey
+	init []float32
+	// levels are the weights the drawable's coarser LOD levels have of their own at rest, by level, and follows reports that the level this state is for has none.
+	levels     [][]float32
+	follows    bool
 	cur        []float32
 	gltfSum    []float64
 	gltfWeight float64
@@ -1027,8 +1036,8 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 				ms.cur[i] = float32((sum + max(0, 1-ms.gltfWeight)*float64(ms.cur[i])) / max(1, ms.gltfWeight))
 			}
 		}
-		_ = ms.drawable.SetMorphWeights(ms.cur)
 	}
+	p.applyMorphStates()
 	return alphaWritten
 }
 
@@ -1707,21 +1716,53 @@ func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight
 }
 
 func (p *TimelinePlayer) bindMorphDrawable(d *scenemodel.Drawable) *morphDrawableState {
+	return p.bindMorphLevel(d, 0)
+}
+
+// bindMorphLevel returns the state of d's morph weights, or with a level above 0 of that coarser LOD level's own.
+func (p *TimelinePlayer) bindMorphLevel(d *scenemodel.Drawable, level int) *morphDrawableState {
 	if p.morphStates == nil {
-		p.morphStates = make(map[*scenemodel.Drawable]*morphDrawableState)
+		p.morphStates = make(map[morphStateKey]*morphDrawableState)
 	}
-	ms := p.morphStates[d]
+	key := morphStateKey{drawable: d, level: level}
+	ms := p.morphStates[key]
 	if ms == nil {
-		initW := d.MorphWeights()
-		ms = &morphDrawableState{
-			drawable: d,
-			init:     initW,
-			cur:      slices.Clone(initW),
+		ms = &morphDrawableState{morphStateKey: key, init: d.MorphWeights()}
+		if level > 0 {
+			if own := d.LODMorphWeights(level); own != nil {
+				ms.init = own
+			} else {
+				ms.follows = true
+			}
+		} else {
+			for k := range d.LODNodes {
+				ms.levels = append(ms.levels, d.LODMorphWeights(k))
+			}
 		}
-		p.morphStates[d] = ms
+		ms.cur = slices.Clone(ms.init)
+		p.morphStates[key] = ms
 		p.morphOrder = append(p.morphOrder, ms)
 	}
 	return ms
+}
+
+// applyMorphStates sets the current weights of every state, the drawables' before those of their LOD levels, which SetMorphWeights makes follow the drawable.
+func (p *TimelinePlayer) applyMorphStates() {
+	for _, ms := range p.morphOrder {
+		if ms.level == 0 {
+			_ = ms.drawable.SetMorphWeights(ms.cur)
+		}
+	}
+	for _, ms := range p.morphOrder {
+		if ms.level == 0 {
+			continue
+		}
+		if ms.follows && ms.gltfWeight == 0 {
+			_ = ms.drawable.SetLODMorphWeights(ms.level, nil)
+		} else {
+			_ = ms.drawable.SetLODMorphWeights(ms.level, ms.cur)
+		}
+	}
 }
 
 func (p *TimelinePlayer) resetMorphWorkingWeights() {
@@ -1733,9 +1774,27 @@ func (p *TimelinePlayer) resetMorphWorkingWeights() {
 }
 
 func (p *TimelinePlayer) restoreMorphDrawables() {
+	p.resetMorphWorkingWeights()
 	for _, ms := range p.morphOrder {
-		copy(ms.cur, ms.init)
+		if ms.level > 0 {
+			continue
+		}
 		_ = ms.drawable.SetMorphWeights(ms.cur)
+		for k, w := range ms.levels {
+			if w != nil {
+				_ = ms.drawable.SetLODMorphWeights(k, w)
+			}
+		}
+	}
+	for _, ms := range p.morphOrder {
+		if ms.level == 0 {
+			continue
+		}
+		w := ms.cur
+		if ms.follows {
+			w = nil
+		}
+		_ = ms.drawable.SetLODMorphWeights(ms.level, w)
 	}
 }
 

@@ -375,8 +375,9 @@ func TestMSFTLODAlternateChildIsNotScenery(t *testing.T) {
 	if n := len(scenemodel.GPUPickEntriesFromBuilt(built)); n != 1 {
 		t.Errorf("%d GPU pick entries, want Body's", n)
 	}
+	// The coarser levels are left out here; with them the decals go below Body_LOD1 (#5230).
 	var report scenemodel.ExportReport
-	out, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{LODs: true, Report: &report}), nil)
+	out, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{Report: &report}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4955,6 +4955,9 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			return err
 		}
 	}
+	for _, hSlot := range r.activeHandles {
+		r.handles[hSlot].syncLODNodes()
+	}
 	r.syncMorphMeshes(writeGPU)
 
 	refPos := stereoReferencePos(eyes)

@@ -248,6 +248,7 @@ func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
 	var touchedCameraPlanes map[int]bool
 	var batchYMag map[int]bool
 	var batchXMag map[int]bool
+	var levelWeights []lodWeightSample
 
 	for _, s := range samples {
 		if len(s.Values) == 0 || !allFinite32(s.Values) {
@@ -327,9 +328,21 @@ func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
 			default:
 				continue
 			}
+			if prop == "weights" {
+				if d, k := m.lodLevelOf(idx); k > 0 {
+					levelWeights = append(levelWeights, lodWeightSample{d, k, s.Values})
+					continue
+				}
+			}
 			if m.applyNodePointer(idx, prop, s.Values) {
 				applied++
 			}
+		}
+	}
+	// A drawable's weights drive its coarser LOD levels too, so the levels take theirs after all of the drawables'.
+	for _, w := range levelWeights {
+		if w.d.SetLODMorphWeights(w.level, w.weights) == nil {
+			applied++
 		}
 	}
 
@@ -746,6 +759,26 @@ func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection
 
 // nodeVisibilityProp is the property applyNodePointer takes for a node's KHR_node_visibility visible pointer.
 const nodeVisibilityProp = "extensions/KHR_node_visibility/visible"
+
+// lodWeightSample is a morph weight sample for coarser LOD level level of d.
+type lodWeightSample struct {
+	d       *Drawable
+	level   int
+	weights []float32
+}
+
+// lodLevelOf returns the drawable and coarser LOD level drawn at the node built for glTF node nodeIdx (LODNode.Node), or level 0 when none is.
+func (m *Model) lodLevelOf(nodeIdx int) (*Drawable, int) {
+	if nodeIdx < 0 || nodeIdx >= len(m.Nodes) || m.Nodes[nodeIdx] == nil {
+		return nil, 0
+	}
+	for _, d := range m.drawables {
+		if k := d.lodLevelAt(m.Nodes[nodeIdx]); k > 0 {
+			return d, k
+		}
+	}
+	return nil, 0
+}
 
 func (m *Model) applyNodePointer(nodeIdx int, prop string, v []float32) bool {
 	if nodeIdx < 0 || nodeIdx >= len(m.Nodes) || m.Nodes[nodeIdx] == nil {

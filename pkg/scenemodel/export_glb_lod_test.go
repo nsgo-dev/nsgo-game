@@ -204,7 +204,13 @@ func TestExportGLBMSFTLODRoundTrip(t *testing.T) {
 
 // TestExportGLBLODGoldens pins the bytes of both forms of coarser LOD levels in files the Khronos glTF-Validator accepts (checkAnimGolden): MSFT_lod alternates with morph targets, their thresholds and children at two levels, and the _LOD<n> siblings of a skinned character with morph targets and an extra part, which ExportGLB wrote before it could write alternates and must keep writing by default (#5166).
 func TestExportGLBLODGoldens(t *testing.T) {
-	alternates := buildTreeModel(t, msftLODChildDoc(false, true, addLODChildAtLevel2))
+	alternates := buildTreeModel(t, msftLODChildDoc(false, true, func(doc *gltf.Document) {
+		addLODChildAtLevel2(doc)
+		// The alternates stand where Body does: one with a transform of its own keeps it (#5230).
+		for _, ni := range doc.Nodes[2].LODs {
+			doc.Nodes[ni].Translation = doc.Nodes[2].Translation
+		}
+	}))
 	checkAnimGolden(t, "lod_msft.glb", exportBytes(t, alternates, scenemodel.ExportOptions{LODs: true, LODFormat: scenemodel.LODFormatMSFT}))
 	checkAnimGolden(t, "lod_siblings.glb", exportBytes(t, buildTreeModel(t, msftLODHeroDoc()), scenemodel.ExportOptions{LODs: true}))
 }
