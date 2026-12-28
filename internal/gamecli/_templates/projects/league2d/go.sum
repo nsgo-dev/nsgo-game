@@ -83,10 +83,10 @@ github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
 github.com/nsgo-dev/nsgo v0.8.0 h1:dUFJDvkKytMmQjH/sy3ef6+VFCi/T0F8J/ID4qN+3ww=
 github.com/nsgo-dev/nsgo v0.8.0/go.mod h1:fO9Hctbnex4V7bXeKrV0r/VJHnMIovZFUjVlINpok6c=
-github.com/nsgo-dev/nsgo-game v0.7.1-0.20261226075611-3c410ceb0bf3 h1:D2mbbFxlnHvUlMKBw1AvUQWeBbWsllInC9isoZNuslo=
-github.com/nsgo-dev/nsgo-game v0.7.1-0.20261226075611-3c410ceb0bf3/go.mod h1:cfhiXKNF/x4XBO/GmbVUswI0r0pwWSzxtzoyH4PwQBA=
-github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261221152502-5e834a85263d h1:JnY/QBCPSI5KlMhHIo2/f8ycwkPOeJ7QVfurL6hW3Y0=
-github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261221152502-5e834a85263d/go.mod h1:WCUjzYnfaLIPJdyV6yps88o9WXIJzZaQvfaj8xQHrVk=
+github.com/nsgo-dev/nsgo-game v0.7.1-0.20261228194301-c6593e31ceba h1:L1f+74pZkAO89tp383FG9j+HNQGbClqwibEsuQncrMI=
+github.com/nsgo-dev/nsgo-game v0.7.1-0.20261228194301-c6593e31ceba/go.mod h1:/l1BOI1o5oD0J4Lp1r8jK1zJNHMuBqfuETsJu4IEZWs=
+github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261227171718-d793a3d7d39f h1:vUM/zmeNIswUEl8cYZ9sqEhRuFhq03w1+Hg+GqWcwAA=
+github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261227171718-d793a3d7d39f/go.mod h1:yvA0kwQ8YECO6gIG7EaRpfYBk/l3UlDXGqkpe1pSt0U=
 github.com/pb33f/go-yaml v0.2.0 h1:t9fYMVk2BGlBIu6L07gryB+gOWt8rjEJO7e/jdBSqCo=
 github.com/pb33f/go-yaml v0.2.0/go.mod h1:QvWdkHP5VjFYAeHMQUkaPQqREaQnBNOXmWzAjNrnSdo=
 github.com/pb33f/jsonpath v0.8.5 h1:wsbwJbz6MPUTy5fAtiIlOyQb3oblaa5M7qjtdz6orPw=
