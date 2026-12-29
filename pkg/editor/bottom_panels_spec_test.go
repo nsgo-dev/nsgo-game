@@ -1,6 +1,7 @@
 package editor_test
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -81,7 +82,7 @@ func TestAnimationPanelSpecStatesAndKeyboardActivation(t *testing.T) {
 	}
 
 	// Verify real button roles and >= 28x28 hit targets on animation keys, events, and header controls.
-	for _, id := range []string{"anim-play", "anim-loop", "anim-save", "anim-close", "anim-key-0-0", "anim-key-0-1", "anim-event-0", "anim-track-0-remove-of-1"} {
+	for _, id := range []string{"anim-play", "anim-loop", "anim-save", "anim-close", "anim-key-0-0", "anim-key-0-1", "anim-event-0", fmt.Sprintf("anim-track-0-remove-of-%d", len(ed2.Clip().Tracks))} {
 		assertSpecButtonControl(t, app2, id)
 	}
 
