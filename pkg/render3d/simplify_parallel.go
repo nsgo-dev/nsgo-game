@@ -14,6 +14,9 @@ const (
 	// Smaller meshes run the single-pass path with zero clustering overhead.
 	simplifyParallelMinTris = 16384
 
+	// simplifyClusterTrisPerBorder is how many triangles Pass 1 leaves a cluster for each vertex locked on its border. The n vertices of a rim need about n triangles of their own, and rings that halve their vertices on the way inwards add up to 3n. With fewer the interior is spent while the rim stays: what is left are slivers from the middle of the cluster to its rim, and the surface between is gone.
+	simplifyClusterTrisPerBorder = 4
+
 	simplifyParallelFilterMinTris = 16384
 	simplifyParallelQuadricMinPos = 8192
 	simplifyParallelHeapMinPos    = 8192
@@ -335,6 +338,8 @@ type clusterResult struct {
 //     quadrics across cluster boundaries), unlock cluster-boundary vertices, and finish
 //     globally to targetTris.
 //
+// Clusters whose share of targetTris is less than their locked borders need keep more (simplifyClusterTrisPerBorder). A mesh that is still dense after that goes through both passes again, with fewer clusters and borders, before it is finished.
+//
 // Output is bit-for-bit identical regardless of workers.
 func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplifyMeshState {
 	numPos := len(s.positions)
@@ -363,6 +368,20 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		}
 	}
 
+	// Count the vertices locked on each cluster's border.
+	borderVerts := make([]int, k)
+	countedIn := make([]int32, numPos)
+	for c, triIDs := range clusters {
+		for _, ti := range triIDs {
+			for _, p := range s.tris[ti].p {
+				if isClusterBorder[p] && countedIn[p] != int32(c)+1 {
+					countedIn[p] = int32(c) + 1
+					borderVerts[c]++
+				}
+			}
+		}
+	}
+
 	// Compute Pass 1 triangle budget with margin so Pass 1 never overshoots targetTris
 	// (each cluster can overshoot its own target by at most 1 triangle on a 2-tri collapse)
 	// and leaves a global seam/refinement budget for Pass 2.
@@ -374,6 +393,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 	pass1Target := targetTris + pass1Margin
 
 	clusterTargets := make([]int, k)
+	raised := false
 	rem := pass1Target
 	remSrc := s.liveTris
 	for c := range k {
@@ -390,9 +410,13 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		if ct > cLen {
 			ct = cLen
 		}
-		clusterTargets[c] = ct
 		rem -= ct
 		remSrc -= cLen
+		if least := min(simplifyClusterTrisPerBorder*borderVerts[c], cLen); ct < least {
+			ct = least
+			raised = true
+		}
+		clusterTargets[c] = ct
 	}
 
 	// Pass 1 only reads s, so the cap is the same whichever cluster asks first. Most meshes without hard edges never ask.
@@ -738,6 +762,10 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 	if merged.liveTris > targetTris {
 		merged.buildAdjacency()
 		merged.accumulateQuadricsAndClassify(workers, false, false)
+		// Locked features or MaxError can keep a mesh from getting smaller, and then another round of clusters would not either.
+		if raised && merged.liveTris >= simplifyParallelMinTris && merged.liveTris <= s.liveTris/4*3 {
+			return merged.simplifyClustered(targetTris, workers)
+		}
 		h := merged.populateInitialHeap(workers)
 		merged.decimate(targetTris, h)
 	}

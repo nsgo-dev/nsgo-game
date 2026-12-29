@@ -2,6 +2,7 @@ package render3d
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"runtime"
 	"slices"
@@ -810,4 +811,101 @@ func TestSimplifyMeshParallelLockBorder(t *testing.T) {
 			}
 		}
 	})
+}
+
+// makeEaredBlob returns a closed body without hard edges or seams: a bumpy ball of 12*n*n triangles with two ears.
+func makeEaredBlob(n int) Mesh {
+	var m Mesh
+	ids := make(map[[3]int]uint32)
+	vertex := func(c [3]int) uint32 {
+		if id, ok := ids[c]; ok {
+			return id
+		}
+		id := uint32(len(m.Positions))
+		ids[c] = id
+		// Even angles along the cube's edges keep the triangles alike in size.
+		at := func(i int) float64 { return math.Tan((float64(i)/float64(n) - 0.5) * math.Pi / 2) }
+		d := vec3d{at(c[0]), at(c[1]), at(c[2])}
+		d = d.scale(1 / math.Sqrt(d.lenSq()))
+		r := 1 + 0.06*math.Sin(5*d.x)*math.Sin(4*d.y+1)*math.Sin(6*d.z+2)
+		for _, side := range []float64{-0.8, 0.8} {
+			r += 0.9 * math.Exp(-d.sub(vec3d{side, 0.6, 0}).lenSq()/0.03)
+		}
+		m.Positions = append(m.Positions, d.scale(r).toVec3())
+		m.Normals = append(m.Normals, d.toVec3())
+		m.UVs = append(m.UVs, math3d.Vec2{})
+		return id
+	}
+	for axis := range 3 {
+		for _, side := range []int{0, n} {
+			for i := range n {
+				for j := range n {
+					var q [4]uint32
+					for k, o := range [4][2]int{{0, 0}, {1, 0}, {1, 1}, {0, 1}} {
+						var c [3]int
+						c[axis], c[(axis+1)%3], c[(axis+2)%3] = side, i+o[0], j+o[1]
+						q[k] = vertex(c)
+					}
+					if side == 0 {
+						q[1], q[3] = q[3], q[1]
+					}
+					m.Indices = append(m.Indices, q[0], q[1], q[2], q[0], q[2], q[3])
+				}
+			}
+		}
+	}
+	return m
+}
+
+// vertexDistances returns the largest and the root mean square distance of the vertices of a to the surface of b.
+func vertexDistances(a, b Mesh) (worst, rms float64) {
+	for _, p := range a.Positions {
+		best := math.Inf(1)
+		for j := 0; j+2 < len(b.Indices); j += 3 {
+			best = min(best, pointTriangleDistSq(vec3ToD(p), vec3ToD(b.Positions[b.Indices[j]]), vec3ToD(b.Positions[b.Indices[j+1]]), vec3ToD(b.Positions[b.Indices[j+2]])))
+		}
+		worst = max(worst, best)
+		rms += best
+	}
+	return math.Sqrt(worst), math.Sqrt(rms / float64(len(a.Positions)))
+}
+
+// TestSimplifyMeshParallelLowTargets checks that the clustered path keeps the shape of a dense mesh at targets so low that the vertices locked between its clusters outnumber the triangles asked for.
+func TestSimplifyMeshParallelLowTargets(t *testing.T) {
+	for _, tc := range []struct {
+		n, target int
+	}{{38, 200}, {38, 400}, {38, 1000}, {58, 1000}} {
+		t.Run(fmt.Sprintf("%d to %d", 12*tc.n*tc.n, tc.target), func(t *testing.T) {
+			src := makeEaredBlob(tc.n)
+			srcTris := len(src.Indices) / 3
+			if srcTris < simplifyParallelMinTris {
+				t.Fatalf("setup: %d triangles stay on the single-pass path", srcTris)
+			}
+			in := simplifyInput{positions: src.Positions, normals: src.Normals, uvs: src.UVs, indices: src.Indices}
+			opts := SimplifyOptions{TargetTriangles: tc.target}
+			ref, err := simplifyCoreWithWorkers(in, opts, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := simplifyCoreWithWorkers(in, opts, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertSimplifyOutputsEqual(t, "workers=8", ref, got)
+			out := Mesh{Positions: ref.positions, Normals: ref.normals, UVs: ref.uvs, Indices: ref.indices}
+			if n := len(out.Indices) / 3; n > tc.target || n < tc.target-1 {
+				t.Errorf("%d triangles, want %d", n, tc.target)
+			}
+			assertClosedManifold(t, "blob", out)
+			assertConsistentWinding(t, out)
+			base := simplifySinglePassBaseline(src, SimplifyOptions{Ratio: float32(tc.target) / float32(srcTris)})
+			single := Mesh{Positions: base.positions, Indices: base.indices}
+			worst, rms := vertexDistances(src, out)
+			singleWorst, singleRMS := vertexDistances(src, single)
+			t.Logf("distance of the source: max %.4f, rms %.5f; in a single pass: max %.4f, rms %.5f", worst, rms, singleWorst, singleRMS)
+			if !(worst <= 2*singleWorst) || !(rms <= 1.5*singleRMS) {
+				t.Errorf("the source is up to %.4f and rms %.5f away from the result, want at most twice and 1.5 times the %.4f and %.5f of a single pass", worst, rms, singleWorst, singleRMS)
+			}
+		})
+	}
 }
