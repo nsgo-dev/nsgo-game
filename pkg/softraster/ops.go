@@ -21,9 +21,9 @@ type Options struct {
 	Images map[string]image.Image
 }
 
-// RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels. It implements all 26 W3C Compositing and Blending Level 1 core.CompositeOp modes (Porter-Duff and separable/non-separable Photoshop blend modes), scanline NonZero and EvenOdd clipping (DrawClip / Drawing.ClipPath), and bitmap FillText and StrokeText with recorded alignment and baseline offsets. A size that is not positive gives an empty image.
+// RenderOps deterministically rasterizes the operations a core.Drawing records into an RGBA image of size width by height pixels. It implements all 26 W3C Compositing and Blending Level 1 core.CompositeOp modes (Porter-Duff and separable/non-separable Photoshop blend modes), scanline NonZero and EvenOdd clipping (DrawClip / Drawing.ClipPath), bitmap FillText and StrokeText with recorded alignment and baseline offsets, and linear, radial and conic gradients for every fill, stroke and text. A size that is not positive gives an empty image.
 //
-// Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetLineWidth, SetLineDash, SetShadow, SetComposite, Clear, Clip / ClipEvenOdd / ClipPath, Rect + Fill/Stroke (including FillRect and StrokeRect), RoundRect, Arc, Ellipse, polygon and Bezier paths (MoveTo, LineTo, QuadTo, CubicTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom (including offscreen drawings), DrawAtlas, and DrawVertices. Texts, dashes, images and atlas sprites resolve against the drawing's own buffers, which the operations index.
+// Supported operations include Save, Restore, Translate, Scale, Rotate, Transform, SetTransform, SetAlpha, SetFillColor, SetStrokeColor, SetFillGradient, SetStrokeGradient, SetLineWidth, SetLineDash, SetShadow, SetComposite, Clear, Clip / ClipEvenOdd / ClipPath, Rect + Fill/Stroke (including FillRect and StrokeRect), RoundRect, Arc, Ellipse, polygon and Bezier paths (MoveTo, LineTo, QuadTo, CubicTo, ClosePath + Fill/Stroke), DrawImage / DrawImageIn / DrawImageFrom (including offscreen drawings), DrawAtlas, and DrawVertices. Texts, dashes, images and atlas sprites resolve against the drawing's own buffers, which the operations index.
 //
 // An image, atlas or vertices op shaded by a program (Drawing.SetShader) draws as the program does when the program has a CPU reference: the ColorMatrix and Effect paints package sprite makes in a program that links softraster, drawn as sprite's CPU fallback (-tags nsgo_noshader) draws them. The reference shades each texel of the source image before it is sampled. Any other shaded op draws as a platform without canvas shading draws it, an image unshaded and a DrawShader not at all; RenderOpsReport counts those ops.
 func RenderOps(width, height int, d *core.Drawing, opt Options) *image.RGBA {
@@ -64,6 +64,8 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 		alpha       float64
 		fillColor   core.Color
 		strokeColor core.Color
+		fillGrad    *core.CanvasGradient
+		strokeGrad  *core.CanvasGradient
 		lineWidth   float64
 		dash        []float64
 		composite   core.CompositeOp
@@ -200,9 +202,13 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 		case core.DrawAlpha:
 			cur.alpha = clamp01(float64(op.A()))
 		case core.DrawFillColor:
-			cur.fillColor = op.Color
+			cur.fillColor, cur.fillGrad = op.Color, nil
 		case core.DrawStrokeColor:
-			cur.strokeColor = op.Color
+			cur.strokeColor, cur.strokeGrad = op.Color, nil
+		case core.DrawFillGradient:
+			cur.fillGrad = d.OpGradient(&op)
+		case core.DrawStrokeGradient:
+			cur.strokeGrad = d.OpGradient(&op)
 		case core.DrawLineWidth:
 			if op.W > 0 {
 				cur.lineWidth = float64(op.W)
@@ -395,71 +401,73 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 				return all
 			}
 			hasShadow := cur.shadowColor != 0 && cur.shadowColor != core.Transparent
-			sr, sg, sb, sa := premulFromColor(cur.fillColor, cur.alpha)
-			if sa <= 0 && !unbounded && !hasShadow {
+			fill := newPaint(cur.fillColor, cur.fillGrad, cur.alpha, cur.m)
+			if !fill.visible() && !unbounded && !hasShadow {
 				continue
 			}
 			if unbounded {
 				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
 					if hasShadow {
-						shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
-						if shA > 0 {
+						shadow := solidPaint(cur.shadowColor, cur.alpha)
+						if shadow.visible() {
 							shShift := shift.mul(affine{a: 1, d: 1, e: cur.shadowDX, f: cur.shadowDY})
 							for _, r := range rects {
-								fillTransformedRect(tmp, nil, shShift.mul(r.m), r.x, r.y, r.w, r.h, shR, shG, shB, shA, core.CompositeSourceOver)
+								fillTransformedRect(tmp, nil, shShift.mul(r.m), r.x, r.y, r.w, r.h, shadow, core.CompositeSourceOver)
 							}
 						}
 					}
-					if sa <= 0 {
+					if !fill.visible() {
 						return
 					}
+					fill := fill.shifted(shift)
 					if singleRectFast {
 						r := rects[0]
-						fillTransformedRect(tmp, nil, shift.mul(r.m), r.x, r.y, r.w, r.h, sr, sg, sb, sa, core.CompositeSourceOver)
+						fillTransformedRect(tmp, nil, shift.mul(r.m), r.x, r.y, r.w, r.h, fill, core.CompositeSourceOver)
 						return
 					}
 					if all := buildFillSubs(shift); len(all) > 0 {
-						fillPolygons(tmp, nil, all, op.EvenOdd(), sr, sg, sb, sa, core.CompositeSourceOver)
+						fillPolygons(tmp, nil, all, op.EvenOdd(), fill, core.CompositeSourceOver)
 					}
 				})
 				continue
 			}
 			if hasShadow {
-				shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
-				if shA > 0 {
+				shadow := solidPaint(cur.shadowColor, cur.alpha)
+				if shadow.visible() {
 					shShift := affine{a: 1, d: 1, e: cur.shadowDX, f: cur.shadowDY}
 					for _, r := range rects {
-						fillTransformedRect(dst, cur.clip, shShift.mul(r.m), r.x, r.y, r.w, r.h, shR, shG, shB, shA, cur.composite)
+						fillTransformedRect(dst, cur.clip, shShift.mul(r.m), r.x, r.y, r.w, r.h, shadow, cur.composite)
 					}
 				}
 			}
-			if sa <= 0 {
+			if !fill.visible() {
 				continue
 			}
 			if singleRectFast {
 				r := rects[0]
-				fillTransformedRect(dst, cur.clip, r.m, r.x, r.y, r.w, r.h, sr, sg, sb, sa, cur.composite)
+				fillTransformedRect(dst, cur.clip, r.m, r.x, r.y, r.w, r.h, fill, cur.composite)
 				continue
 			}
 			if all := buildFillSubs(identityAffine()); len(all) > 0 {
-				fillPolygons(dst, cur.clip, all, op.EvenOdd(), sr, sg, sb, sa, cur.composite)
+				fillPolygons(dst, cur.clip, all, op.EvenOdd(), fill, cur.composite)
 			}
 		case core.DrawStroke:
 			if cur.clip.empty() {
 				continue
 			}
 			unbounded := isUnboundedComposite(cur.composite)
-			sr, sg, sb, sa := premulFromColor(cur.strokeColor, cur.alpha)
-			if (sa <= 0 || cur.lineWidth <= 0) && !unbounded {
+			stroke := newPaint(cur.strokeColor, cur.strokeGrad, cur.alpha, cur.m)
+			if (!stroke.visible() || cur.lineWidth <= 0) && !unbounded {
 				continue
 			}
 			scale := cur.m.scale()
 			lw := cur.lineWidth * scale
 			scaledDash := scaleDashPattern(cur.dash, scale)
 			drawStroke := func(target *image.RGBA, clip *clipMask, shift affine, comp core.CompositeOp) {
-				if sa <= 0 || cur.lineWidth <= 0 {
+				if !stroke.visible() || cur.lineWidth <= 0 {
 					return
 				}
+				stroke := stroke.shifted(shift)
 				for _, r := range rects {
 					rm := shift.mul(r.m)
 					if len(scaledDash) > 0 {
@@ -472,17 +480,17 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 							pts:    []pathPt{{p0x, p0y}, {p1x, p1y}, {p2x, p2y}, {p3x, p3y}},
 							closed: true,
 						}}
-						strokePolygonsDashed(target, clip, rSub, lw, scaledDash, sr, sg, sb, sa, comp)
+						strokePolygonsDashed(target, clip, rSub, lw, scaledDash, stroke, comp)
 					} else {
-						strokeTransformedRect(target, clip, rm, r.x, r.y, r.w, r.h, cur.lineWidth, sr, sg, sb, sa, comp)
+						strokeTransformedRect(target, clip, rm, r.x, r.y, r.w, r.h, cur.lineWidth, stroke, comp)
 					}
 				}
 				if len(subs) > 0 || len(curSub) >= 2 {
 					all := shiftPathSubs(subs, curSub, false, shift)
 					if len(scaledDash) > 0 {
-						strokePolygonsDashed(target, clip, all, lw, scaledDash, sr, sg, sb, sa, comp)
+						strokePolygonsDashed(target, clip, all, lw, scaledDash, stroke, comp)
 					} else {
-						strokePolygons(target, clip, all, lw, sr, sg, sb, sa, comp)
+						strokePolygons(target, clip, all, lw, stroke, comp)
 					}
 				}
 			}
@@ -498,10 +506,10 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			if text == "" || cur.clip.empty() {
 				continue
 			}
-			textColor := cur.fillColor
+			textColor, textGrad := cur.fillColor, cur.fillGrad
 			strokeRadius := 0
 			if op.Kind == core.DrawStrokeText {
-				textColor = cur.strokeColor
+				textColor, textGrad = cur.strokeColor, cur.strokeGrad
 				if r := math.Round(cur.lineWidth * cur.m.scale() / 2); r > 1 && !math.IsInf(r, 0) {
 					strokeRadius = min(int(r), 64)
 				} else {
@@ -513,39 +521,39 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			tx, ty := int(math.Round(px)), int(math.Round(py))-7*scale
 			hasShadow := cur.shadowColor != 0 && cur.shadowColor != core.Transparent
 			unbounded := isUnboundedComposite(cur.composite)
-			sr, sg, sb, sa := premulFromColor(textColor, cur.alpha)
-			if sa <= 0 && !unbounded && !hasShadow {
+			fill := newPaint(textColor, textGrad, cur.alpha, cur.m)
+			if !fill.visible() && !unbounded && !hasShadow {
 				continue
 			}
 			if unbounded {
 				renderUnboundedOp(dst, cur.clip, cur.composite, func(tmp *image.RGBA, shift affine) {
 					if hasShadow {
-						shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
-						if shA > 0 {
+						shadow := solidPaint(cur.shadowColor, cur.alpha)
+						if shadow.visible() {
 							sx := tx + int(shift.e) + int(math.Round(cur.shadowDX))
 							sy := ty + int(shift.f) + int(math.Round(cur.shadowDY))
-							drawBitmapTextStyled(tmp, nil, sx, sy, text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, core.CompositeSourceOver)
+							drawBitmapTextStyled(tmp, nil, sx, sy, text, shadow, scale, strokeRadius, cur.shadowBlur, core.CompositeSourceOver)
 						}
 					}
-					if sa <= 0 {
+					if !fill.visible() {
 						return
 					}
-					drawBitmapTextStyled(tmp, nil, tx+int(shift.e), ty+int(shift.f), text, sr, sg, sb, sa, scale, strokeRadius, 0, core.CompositeSourceOver)
+					drawBitmapTextStyled(tmp, nil, tx+int(shift.e), ty+int(shift.f), text, fill.shifted(shift), scale, strokeRadius, 0, core.CompositeSourceOver)
 				})
 				continue
 			}
 			if hasShadow {
-				shR, shG, shB, shA := premulFromColor(cur.shadowColor, cur.alpha)
-				if shA > 0 {
+				shadow := solidPaint(cur.shadowColor, cur.alpha)
+				if shadow.visible() {
 					sx := tx + int(math.Round(cur.shadowDX))
 					sy := ty + int(math.Round(cur.shadowDY))
-					drawBitmapTextStyled(dst, cur.clip, sx, sy, text, shR, shG, shB, shA, scale, strokeRadius, cur.shadowBlur, cur.composite)
+					drawBitmapTextStyled(dst, cur.clip, sx, sy, text, shadow, scale, strokeRadius, cur.shadowBlur, cur.composite)
 				}
 			}
-			if sa <= 0 {
+			if !fill.visible() {
 				continue
 			}
-			drawBitmapTextStyled(dst, cur.clip, tx, ty, text, sr, sg, sb, sa, scale, strokeRadius, 0, cur.composite)
+			drawBitmapTextStyled(dst, cur.clip, tx, ty, text, fill, scale, strokeRadius, 0, cur.composite)
 		case core.DrawClear:
 			if cur.clip.empty() {
 				continue
@@ -811,7 +819,7 @@ func normalizeRect(x, y, w, h float64) (float64, float64, float64, float64) {
 	return x, y, w, h
 }
 
-func fillTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func fillTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h float64, src paint, composite core.CompositeOp) {
 	x, y, w, h = normalizeRect(x, y, w, h)
 	if w <= 0 || h <= 0 || clip.empty() {
 		return
@@ -838,13 +846,13 @@ func fillTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h, 
 			}
 			lx, ly := inv.apply(float64(px)+0.5, cy)
 			if lx >= x && lx < x+w && ly >= y && ly < y+h {
-				blend(dst, nil, px, py, sr, sg, sb, sa, composite)
+				src.blend(dst, nil, px, py, 1, composite)
 			}
 		}
 	}
 }
 
-func strokeTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h, lineWidth, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func strokeTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h, lineWidth float64, src paint, composite core.CompositeOp) {
 	x, y, w, h = normalizeRect(x, y, w, h)
 	if (w <= 0 && h <= 0) || lineWidth <= 0 || clip.empty() {
 		return
@@ -881,7 +889,7 @@ func strokeTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h
 			if hasHole && lx > ix0 && lx < ix1 && ly > iy0 && ly < iy1 {
 				continue
 			}
-			blend(dst, nil, px, py, sr, sg, sb, sa, composite)
+			src.blend(dst, nil, px, py, 1, composite)
 		}
 	}
 }
@@ -1327,7 +1335,7 @@ func intersectClipPolygons(cur *clipMask, full image.Rectangle, subs []pathSub, 
 }
 
 // fillPolygons rasterizes all polygon subpaths together with scanline winding (nonzero or even-odd), blending each covered pixel once so adjacent tiles sharing an edge neither crack nor double-blend.
-func fillPolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, evenOdd bool, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func fillPolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, evenOdd bool, src paint, composite core.CompositeOp) {
 	b := dst.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 || clip.empty() {
@@ -1402,7 +1410,7 @@ func fillPolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, evenOdd bool,
 				px0 := max(cb.Min.X, int(math.Ceil(spanStart-0.5)))
 				px1 := min(cb.Max.X, int(math.Ceil(c.x-0.5)))
 				for px := px0; px < px1; px++ {
-					blend(dst, clip, px, py, sr, sg, sb, sa, composite)
+					src.blend(dst, clip, px, py, 1, composite)
 				}
 				inside = false
 			}
@@ -1410,7 +1418,7 @@ func fillPolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, evenOdd bool,
 	}
 }
 
-func strokePolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, lineWidth, sr, sg, sb, sa float64, composite core.CompositeOp) {
+func strokePolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, lineWidth float64, src paint, composite core.CompositeOp) {
 	b := dst.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 || lineWidth <= 0 || clip.empty() {
@@ -1451,7 +1459,7 @@ func strokePolygons(dst *image.RGBA, clip *clipMask, subs []pathSub, lineWidth, 
 					qx, qy := p0.x+t*dx, p0.y+t*dy
 					ddx, ddy := cx-qx, cy-qy
 					if ddx*ddx+ddy*ddy <= halfSq {
-						blend(dst, nil, px, py, sr, sg, sb, sa, composite)
+						src.blend(dst, nil, px, py, 1, composite)
 					}
 				}
 			}
