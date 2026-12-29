@@ -65,10 +65,10 @@ github.com/modelcontextprotocol/go-sdk v1.9.1 h1:rNIV7/c0NLIZpknHmxmdQsl8APoJOUp
 github.com/modelcontextprotocol/go-sdk v1.9.1/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/nsgo-dev/nsgo v0.8.0 h1:dUFJDvkKytMmQjH/sy3ef6+VFCi/T0F8J/ID4qN+3ww=
 github.com/nsgo-dev/nsgo v0.8.0/go.mod h1:fO9Hctbnex4V7bXeKrV0r/VJHnMIovZFUjVlINpok6c=
-github.com/nsgo-dev/nsgo-game v0.7.1-0.20261228194301-c6593e31ceba h1:L1f+74pZkAO89tp383FG9j+HNQGbClqwibEsuQncrMI=
-github.com/nsgo-dev/nsgo-game v0.7.1-0.20261228194301-c6593e31ceba/go.mod h1:/l1BOI1o5oD0J4Lp1r8jK1zJNHMuBqfuETsJu4IEZWs=
-github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261227171718-d793a3d7d39f h1:vUM/zmeNIswUEl8cYZ9sqEhRuFhq03w1+Hg+GqWcwAA=
-github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261227171718-d793a3d7d39f/go.mod h1:yvA0kwQ8YECO6gIG7EaRpfYBk/l3UlDXGqkpe1pSt0U=
+github.com/nsgo-dev/nsgo-game v0.7.1-0.20261229070912-622f525b0fa8 h1:dScdhNB2dS62zcqS1xG8qny2U19dbVY/dHb0Sopeiqg=
+github.com/nsgo-dev/nsgo-game v0.7.1-0.20261229070912-622f525b0fa8/go.mod h1:jhnzfHxMkGMBLJTXk/ce3RTL+pgUJwz/pWEHfTLoqRI=
+github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261228182024-cefc32f8b32a h1:TByDdmkcXqpYbrIS45WP+6btVoJPhMyBx0IzQTWYDEs=
+github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261228182024-cefc32f8b32a/go.mod h1:SPlR4VyOtFQvLRaslVi4dNPbDNntlxuWMU9qAsAvbOM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/segmentio/asm v1.2.1 h1:DTNbBqs57ioxAD4PrArqftgypG4/qNpXoJx8TVXxPR0=
 github.com/segmentio/asm v1.2.1/go.mod h1:BqMnlJP91P8d+4ibuonYZw9mfnzI9HfxselHZr5aAcs=
