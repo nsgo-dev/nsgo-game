@@ -473,7 +473,7 @@ func normDir(dx, dy float32) (float32, float32) {
 }
 
 func isBadFloat(v float32) bool {
-	return math.IsNaN(float64(v)) || math.IsInf(float64(v), 0)
+	return v*0 != 0
 }
 
 // TrailManager updates and draws a collection of trails (such as moving sprite or projectile ribbons).

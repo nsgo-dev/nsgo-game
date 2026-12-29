@@ -30,9 +30,28 @@ type BoneDesc struct {
 type Rig struct {
 	parents     []int
 	evalOrder   []int
+	evalPos     []int
+	subtreeEnd  []int
 	names       []string
 	restLocal   []math3d.Transform
 	nameToIndex map[string]int
+}
+
+func computeSubtreeRanges(parents, evalOrder []int) (evalPos, subtreeEnd []int) {
+	n := len(parents)
+	evalPos = make([]int, n)
+	subtreeEnd = make([]int, n)
+	for pos, idx := range evalOrder {
+		evalPos[idx] = pos
+		subtreeEnd[idx] = pos + 1
+	}
+	for k := len(evalOrder) - 1; k >= 0; k-- {
+		idx := evalOrder[k]
+		if p := parents[idx]; p >= 0 && subtreeEnd[idx] > subtreeEnd[p] {
+			subtreeEnd[p] = subtreeEnd[idx]
+		}
+	}
+	return evalPos, subtreeEnd
 }
 
 // NewRig builds a Rig from doc's node hierarchy and skinIndex.
@@ -161,9 +180,12 @@ func newDocRig(doc *gltf.Document, parents, evalOrder []int, nameToIndex map[str
 		restLocal[i] = tr
 	}
 
+	evalPos, subtreeEnd := computeSubtreeRanges(parents, evalOrder)
 	return &Rig{
 		parents:     parents,
 		evalOrder:   evalOrder,
+		evalPos:     evalPos,
+		subtreeEnd:  subtreeEnd,
 		names:       names,
 		restLocal:   restLocal,
 		nameToIndex: nameToIndex,
@@ -236,9 +258,12 @@ func NewRigFromBones(bones []BoneDesc) (*Rig, error) {
 		restLocal[i] = sanitizeTransform(b.Rest)
 	}
 
+	evalPos, subtreeEnd := computeSubtreeRanges(parents, evalOrder)
 	return &Rig{
 		parents:     parents,
 		evalOrder:   evalOrder,
+		evalPos:     evalPos,
+		subtreeEnd:  subtreeEnd,
 		names:       names,
 		restLocal:   restLocal,
 		nameToIndex: nameToIndex,
@@ -370,6 +395,20 @@ func (r *Rig) chainByIndex(rootIdx, tipIdx int) ([]int, bool) {
 }
 
 func sanitizeTransform(t math3d.Transform) math3d.Transform {
+	// Fast path: if the sum of all 10 components times 0 equals 0, none are NaN/Inf.
+	sum := t.Pos.X + t.Pos.Y + t.Pos.Z +
+		t.Rot.X + t.Rot.Y + t.Rot.Z + t.Rot.W +
+		t.Scale.X + t.Scale.Y + t.Scale.Z
+	if sum*0 == 0 {
+		lenSq := t.Rot.X*t.Rot.X + t.Rot.Y*t.Rot.Y + t.Rot.Z*t.Rot.Z + t.Rot.W*t.Rot.W
+		if lenSq >= 1-1e-5 && lenSq <= 1+1e-5 && (t.Scale.X != 0 || t.Scale.Y != 0 || t.Scale.Z != 0) {
+			return t
+		}
+	}
+	return sanitizeTransformSlow(t)
+}
+
+func sanitizeTransformSlow(t math3d.Transform) math3d.Transform {
 	if !t.Pos.IsFinite() {
 		t.Pos = math3d.Vec3Zero()
 	}
@@ -381,6 +420,21 @@ func sanitizeTransform(t math3d.Transform) math3d.Transform {
 }
 
 func sanitizeQuat(q math3d.Quat) math3d.Quat {
+	if (q.X+q.Y+q.Z+q.W)*0 == 0 {
+		lenSq := q.X*q.X + q.Y*q.Y + q.Z*q.Z + q.W*q.W
+		if lenSq >= 1-1e-5 && lenSq <= 1+1e-5 {
+			return q
+		}
+		if lenSq < 1e-12 {
+			return math3d.QuatIdentity()
+		}
+		inv := float32(1 / math.Sqrt(float64(lenSq)))
+		return math3d.Quat{X: q.X * inv, Y: q.Y * inv, Z: q.Z * inv, W: q.W * inv}
+	}
+	return sanitizeQuatSlow(q)
+}
+
+func sanitizeQuatSlow(q math3d.Quat) math3d.Quat {
 	if !isQuatFinite(q) {
 		return math3d.QuatIdentity()
 	}

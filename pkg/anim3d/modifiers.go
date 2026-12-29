@@ -20,6 +20,13 @@ type bindableModifier interface {
 	reset()
 }
 
+// fkMaintainedModifier marks built-in modifiers that keep ModifierContext's
+// cached world FK up to date (or explicitly call MarkDirty when needed),
+// avoiding redundant full-skeleton FK recomputation between modifiers.
+type fkMaintainedModifier interface {
+	fkMaintained()
+}
+
 // PoseModifierFunc adapts a function into a Modifier.
 type PoseModifierFunc func(pose *Pose, ctx *ModifierContext)
 
@@ -174,6 +181,36 @@ func (c *ModifierContext) computeWorld(pose *Pose) {
 		c.updateJointFK(pose, idx)
 	}
 	c.worldDirty = false
+}
+
+func (c *ModifierContext) updateSubtreeFK(pose *Pose, rootIdx int) {
+	rig := c.rig
+	if rig == nil || c.worldDirty || rootIdx < 0 || rootIdx >= len(rig.evalPos) {
+		return
+	}
+	sub := rig.evalOrder[rig.evalPos[rootIdx]:rig.subtreeEnd[rootIdx]]
+	if c.modelAffine {
+		parents := rig.parents
+		worldMat := c.worldMat
+		worldRot := c.worldRot
+		modelWorld := &c.modelWorld
+		modelRot := c.modelRot
+		for _, idx := range sub {
+			tr := poseTransform(pose, rig, idx)
+			parent := parents[idx]
+			if parent < 0 {
+				mulAffineTRSInto(&worldMat[idx], modelWorld, &tr)
+				worldRot[idx] = fastNormQuat(modelRot.Mul(tr.Rot))
+			} else {
+				mulAffineTRSInto(&worldMat[idx], &worldMat[parent], &tr)
+				worldRot[idx] = fastNormQuat(worldRot[parent].Mul(tr.Rot))
+			}
+		}
+		return
+	}
+	for _, idx := range sub {
+		c.updateJointFK(pose, idx)
+	}
 }
 
 func (c *ModifierContext) updateJointFK(pose *Pose, idx int) {
@@ -482,7 +519,9 @@ func (s *ModifierStack) ApplyStep(pose Pose, modelWorld math3d.Mat4, dt float32)
 		}
 		if w >= 1 {
 			m.Apply(&s.outPose, &s.ctx)
-			s.ctx.worldDirty = true
+			if _, ok := m.(fkMaintainedModifier); !ok {
+				s.ctx.worldDirty = true
+			}
 			continue
 		}
 		s.before = append(s.before[:0], s.outPose.Joints...)
@@ -565,6 +604,8 @@ func (l *LookAt) reset() {
 	l.hasState = false
 }
 
+func (*LookAt) fkMaintained() {}
+
 // Apply rotates l.Bone toward its world-space target within MaxYaw and MaxPitch.
 func (l *LookAt) Apply(pose *Pose, ctx *ModifierContext) {
 	if l == nil || pose == nil || ctx == nil || l.boneIdx < 0 || l.boneIdx >= len(pose.Joints) {
@@ -625,7 +666,7 @@ func (l *LookAt) Apply(pose *Pose, ctx *ModifierContext) {
 
 	localRot := sanitizeQuat(pose.Joints[l.boneIdx].Rot)
 	pose.Joints[l.boneIdx].Rot = localRot.Mul(appliedDelta).Norm()
-	ctx.MarkDirty()
+	ctx.updateSubtreeFK(pose, l.boneIdx)
 }
 
 // TwoBoneIK analytically solves a two-bone inverse kinematics chain
@@ -677,6 +718,8 @@ func (ik *TwoBoneIK) bind(rig *Rig) {
 
 func (ik *TwoBoneIK) reset() {}
 
+func (*TwoBoneIK) fkMaintained() {}
+
 // Apply solves two-bone IK for Root -> Mid -> Tip toward the target set on Tip.
 func (ik *TwoBoneIK) Apply(pose *Pose, ctx *ModifierContext) {
 	if ik == nil || !ik.valid || pose == nil || ctx == nil {
@@ -699,7 +742,7 @@ func (ik *TwoBoneIK) Apply(pose *Pose, ctx *ModifierContext) {
 	}
 
 	applyTwoBoneIKIndices(pose, ctx, ik.rootIdx, ik.midIdx, ik.tipIdx, target, pole)
-	ctx.MarkDirty()
+	ctx.updateSubtreeFK(pose, ik.rootIdx)
 }
 
 func applyTwoBoneIKIndices(pose *Pose, ctx *ModifierContext, rootIdx, midIdx, tipIdx int, target, pole math3d.Vec3) {
@@ -878,6 +921,8 @@ func (c *ChainIK) bind(rig *Rig) {
 
 func (c *ChainIK) reset() {}
 
+func (*ChainIK) fkMaintained() {}
+
 // Apply solves the chain toward the target set on Tip.
 func (c *ChainIK) Apply(pose *Pose, ctx *ModifierContext) {
 	if c == nil || !c.valid || pose == nil || ctx == nil {
@@ -910,7 +955,7 @@ func (c *ChainIK) Apply(pose *Pose, ctx *ModifierContext) {
 	default:
 		c.applyFABRIK(pose, ctx, target, iters, tol)
 	}
-	ctx.MarkDirty()
+	ctx.updateSubtreeFK(pose, c.chain[0])
 }
 
 func (c *ChainIK) updateChainFK(pose *Pose, ctx *ModifierContext, from int) {
@@ -927,7 +972,7 @@ func (c *ChainIK) applyFABRIK(pose *Pose, ctx *ModifierContext, target math3d.Ve
 			continue
 		}
 		jIdx := c.chain[k]
-		pose.Joints[jIdx].Rot = ClampJointLimit(pose.Joints[jIdx].Rot, rig.restLocal[jIdx].Rot, c.limits[k].jointLimit())
+		pose.Joints[jIdx].Rot = clampJointLimit(sanitizeQuat(pose.Joints[jIdx].Rot), rig.restLocal[jIdx].Rot, c.limits[k])
 	}
 	c.updateChainFK(pose, ctx, 0)
 
@@ -956,7 +1001,7 @@ func (c *ChainIK) applyFABRIK(pose *Pose, ctx *ModifierContext, target math3d.Ve
 		}
 		newLocal := aimJointLocal(parentRot, sanitizeQuat(pose.Joints[jIdx].Rot), curDir, wantDir, fallback)
 		if c.limits[k].hasLimit {
-			newLocal = ClampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[k].jointLimit())
+			newLocal = clampJointLimit(sanitizeQuat(newLocal), rig.restLocal[jIdx].Rot, c.limits[k])
 		}
 		pose.Joints[jIdx].Rot = newLocal
 		c.updateChainFK(pose, ctx, k)
@@ -975,7 +1020,7 @@ func (c *ChainIK) applyCCD(pose *Pose, ctx *ModifierContext, target math3d.Vec3,
 			continue
 		}
 		jIdx := c.chain[k]
-		clamped := ClampJointLimit(pose.Joints[jIdx].Rot, rig.restLocal[jIdx].Rot, c.limits[k].jointLimit())
+		clamped := clampJointLimit(sanitizeQuat(pose.Joints[jIdx].Rot), rig.restLocal[jIdx].Rot, c.limits[k])
 		pose.Joints[jIdx].Rot = clamped
 	}
 	c.updateChainFK(pose, ctx, 0)
@@ -1010,7 +1055,7 @@ func (c *ChainIK) applyCCD(pose *Pose, ctx *ModifierContext, target math3d.Vec3,
 		localRot := sanitizeQuat(pose.Joints[jIdx].Rot)
 		newLocal := parentRot.Inverse().Mul(deltaWorld).Mul(parentRot).Mul(localRot).Norm()
 		if c.limits[1].hasLimit {
-			newLocal = ClampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[1].jointLimit())
+			newLocal = clampJointLimit(sanitizeQuat(newLocal), rig.restLocal[jIdx].Rot, c.limits[1])
 		}
 		pose.Joints[jIdx].Rot = newLocal
 		c.updateChainFK(pose, ctx, 1)
@@ -1039,7 +1084,7 @@ func (c *ChainIK) applyCCD(pose *Pose, ctx *ModifierContext, target math3d.Vec3,
 			}
 			newLocal := aimJointLocal(parentRot, sanitizeQuat(pose.Joints[jIdx].Rot), toEnd, toTarget, fallback)
 			if c.limits[k].hasLimit {
-				newLocal = ClampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[k].jointLimit())
+				newLocal = clampJointLimit(sanitizeQuat(newLocal), rig.restLocal[jIdx].Rot, c.limits[k])
 			}
 			pose.Joints[jIdx].Rot = newLocal
 			c.updateChainFK(pose, ctx, k)
@@ -1313,6 +1358,8 @@ func (fp *FootPlacement) bind(rig *Rig) {
 
 func (fp *FootPlacement) reset() {}
 
+func (*FootPlacement) fkMaintained() {}
+
 // Apply casts ground rays for each foot, adjusts pelvis height, solves leg IK,
 // and aligns each foot's orientation to the ground surface normal.
 func (fp *FootPlacement) Apply(pose *Pose, ctx *ModifierContext) {
@@ -1392,7 +1439,7 @@ func (fp *FootPlacement) Apply(pose *Pose, ctx *ModifierContext) {
 				shiftLocal := inv.MulVec3(shiftWorld)
 				if shiftLocal.IsFinite() {
 					pose.Joints[fp.pelvisIdx].Pos = pose.Joints[fp.pelvisIdx].Pos.Add(shiftLocal)
-					ctx.computeWorld(pose)
+					ctx.updateSubtreeFK(pose, fp.pelvisIdx)
 				}
 			}
 		}
@@ -1415,7 +1462,7 @@ func (fp *FootPlacement) Apply(pose *Pose, ctx *ModifierContext) {
 			applyTwoBoneIKIndices(pose, ctx, f.upperIdx, f.lowerIdx, f.footIdx, f.targetPos, pole)
 			// Refresh world transforms down the solved leg so foot orientation
 			// reads the post-IK parent world rotation.
-			ctx.computeWorld(pose)
+			ctx.updateSubtreeFK(pose, f.upperIdx)
 		}
 
 		// Align the foot's pre-IK world orientation from up toward f.normal
@@ -1425,9 +1472,8 @@ func (fp *FootPlacement) Apply(pose *Pose, ctx *ModifierContext) {
 		tiltWorld = clampQuatAngle(tiltWorld, maxTilt)
 		pFootRot := ctx.parentWorldRot(f.footIdx)
 		pose.Joints[f.footIdx].Rot = pFootRot.Inverse().Mul(tiltWorld).Mul(f.preWorldRot).Norm()
+		ctx.updateSubtreeFK(pose, f.footIdx)
 	}
-
-	ctx.MarkDirty()
 }
 
 func clampQuatAngle(q math3d.Quat, maxAngle float32) math3d.Quat {

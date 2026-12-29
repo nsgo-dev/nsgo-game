@@ -917,7 +917,7 @@ func (w *World) trySkipSleepingStep() bool {
 			b.IsTrigger || p.hasTriggerChild ||
 			b.Layer != p.cachedLayer || b.Mask != p.cachedMask ||
 			bodyIsBroadphaseDynamic(b) != p.inDynamic ||
-			!shapesEqual(b.Shape, p.cachedShape) {
+			!shapesEqual(&b.Shape, &p.cachedShape) {
 			w.allSleepingStable = false
 			return false
 		}

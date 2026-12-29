@@ -371,6 +371,11 @@ type Player struct {
 	boundRoot  *scene3d.Node
 	boundNodes []sceneNodeBinding
 
+	// localValidForAnim tracks which animation's untouched rest state is currently
+	// intact in p.local (-1 if invalid or mixed), avoiding full restLocal memmove
+	// every frame during steady-state single-animation playback.
+	localValidForAnim int
+
 	animIndex int
 	time      time.Duration
 	phase     time.Duration
@@ -603,8 +608,9 @@ func NewPlayer(doc *gltf.Document) (*Player, error) {
 		world:            make([]math3d.Mat4, n),
 		weights:          weights,
 		pointers:         pointers,
-		animIndex:        -1,
-		loop:             true,
+		animIndex:         -1,
+		localValidForAnim: -1,
+		loop:              true,
 		loopMode:         LoopRepeat,
 		speed:            1,
 		prevAnim:         -1,
@@ -1192,12 +1198,11 @@ func (p *Player) computeSkinMatrices(skinIndex, meshNode int, dst []math3d.Mat4)
 	}
 
 	world := p.world
-	ident := math3d.Mat4Identity()
 	var invMesh math3d.Mat4
 	hasInvMesh := false
 	if meshNode >= 0 && meshNode < len(world) {
-		mw := world[meshNode]
-		if mw != ident {
+		mw := &world[meshNode]
+		if !isIdentityMat4(mw) {
 			if inv, ok := mw.Inverse(); ok {
 				invMesh = inv
 				hasInvMesh = true
@@ -1244,7 +1249,7 @@ func (p *Player) computeSkinMatrices(skinIndex, meshNode int, dst []math3d.Mat4)
 		jmAffine := jwAffine
 		if i < nIBM {
 			ibm := &ibms[i]
-			if ibm[0] == 1 && *ibm == ident {
+			if isIdentityMat4(ibm) {
 				jm = *jw
 			} else if jwAffine && ibm[3] == 0 && ibm[7] == 0 && ibm[11] == 0 && ibm[15] == 1 {
 				mulAffineMat4Into(&jm, jw, ibm)
@@ -1444,6 +1449,7 @@ func (p *Player) evaluate() {
 		return
 	}
 
+	p.localValidForAnim = -1
 	p.ensureBlendBuffers()
 	alpha := p.CrossfadeProgress()
 	p.sampleAnimationInto(p.animIndex, p.time, p.blendLocal, p.blendHasMatrix, p.blendMatrix, p.blendWeights, p.blendPointers)
@@ -1525,6 +1531,9 @@ func (p *Player) resetState(
 	dstWeights [][]float32,
 	dstPointers [][]float32,
 ) {
+	if len(dstLocal) > 0 && len(p.local) > 0 && &dstLocal[0] == &p.local[0] {
+		p.localValidForAnim = -1
+	}
 	copy(dstLocal, p.restLocal)
 	if p.hasMatrices {
 		copy(dstHasMatrix, p.restHasMatrix)
@@ -1547,41 +1556,187 @@ func (p *Player) sampleAnimationInto(
 	dstWeights [][]float32,
 	dstPointers [][]float32,
 ) {
+	isMainLocal := len(dstLocal) > 0 && len(p.local) > 0 && &dstLocal[0] == &p.local[0]
+	hasMatrices := p.hasMatrices
+	hasWeights := p.hasWeights
+	hasPointers := p.hasPointers
+
+	if !hasMatrices && !hasWeights && !hasPointers {
+		if !isMainLocal || p.localValidForAnim != animIndex {
+			copy(dstLocal, p.restLocal)
+		}
+		anim := &p.doc.Animations[animIndex]
+		cursors := p.channelCursorsFor(animIndex)
+		tSec := t.Seconds()
+		tBad := math.IsNaN(tSec) || math.IsInf(tSec, 0)
+		nLocal := uint(len(dstLocal))
+
+		// Cache keyframe bracket and interpolation fraction across channels sharing
+		// the exact same Times backing slice (the common glTF export layout).
+		var lastTimes []float32
+		var lastKind uint8 // 1 = first key, 2 = last key, 3 = interior linear
+		var lastIdx int
+		var lastS float32
+
+		for ci := range anim.Channels {
+			ch := &anim.Channels[ci]
+			nodeIdx := ch.TargetNode
+			if uint(nodeIdx) >= nLocal {
+				continue
+			}
+			if ch.Interpolation != gltf.InterpolationLinear {
+				applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], nil, nil)
+				continue
+			}
+			times := ch.Times
+			n := len(times)
+			stride := ch.Stride
+			if n == 0 || stride <= 0 || len(ch.Values) < n*stride {
+				continue
+			}
+
+			var kind uint8
+			var idx int
+			var s float32
+			if len(lastTimes) == n && &times[0] == &lastTimes[0] {
+				kind = lastKind
+				idx = lastIdx
+				s = lastS
+			} else {
+				if tBad || n == 1 || tSec <= float64(times[0]) {
+					kind = 1
+					idx = 0
+				} else if tSec >= float64(times[n-1]) {
+					kind = 2
+					idx = n - 1
+				} else {
+					idx = findKeyframeIndex(times, tSec, &cursors[ci])
+					t0 := float64(times[idx])
+					t1 := float64(times[idx+1])
+					dt := t1 - t0
+					if dt <= 0 {
+						kind = 1
+					} else {
+						kind = 3
+						s = float32((tSec - t0) / dt)
+						if s < 0 {
+							s = 0
+						} else if s > 1 {
+							s = 1
+						}
+					}
+				}
+				lastTimes = times
+				lastKind = kind
+				lastIdx = idx
+				lastS = s
+			}
+
+			vals := ch.Values
+			dst := &dstLocal[nodeIdx]
+			if kind != 3 {
+				off := idx * stride
+				switch ch.Path {
+				case gltf.PathTranslation:
+					if stride >= 3 {
+						_ = vals[off+2]
+						dst.Pos = math3d.Vec3{X: vals[off], Y: vals[off+1], Z: vals[off+2]}
+					}
+				case gltf.PathScale:
+					if stride >= 3 {
+						_ = vals[off+2]
+						dst.Scale = math3d.Vec3{X: vals[off], Y: vals[off+1], Z: vals[off+2]}
+					}
+				case gltf.PathRotation:
+					if stride >= 4 {
+						_ = vals[off+3]
+						dst.Rot = fastNormQuat(math3d.Quat{X: vals[off], Y: vals[off+1], Z: vals[off+2], W: vals[off+3]})
+					}
+				}
+				continue
+			}
+
+			off0 := idx * stride
+			off1 := off0 + stride
+			switch ch.Path {
+			case gltf.PathTranslation:
+				if stride >= 3 {
+					_ = vals[off1+2]
+					x0, y0, z0 := vals[off0], vals[off0+1], vals[off0+2]
+					dst.Pos = math3d.Vec3{
+						X: x0 + (vals[off1]-x0)*s,
+						Y: y0 + (vals[off1+1]-y0)*s,
+						Z: z0 + (vals[off1+2]-z0)*s,
+					}
+				}
+			case gltf.PathScale:
+				if stride >= 3 {
+					_ = vals[off1+2]
+					x0, y0, z0 := vals[off0], vals[off0+1], vals[off0+2]
+					dst.Scale = math3d.Vec3{
+						X: x0 + (vals[off1]-x0)*s,
+						Y: y0 + (vals[off1+1]-y0)*s,
+						Z: z0 + (vals[off1+2]-z0)*s,
+					}
+				}
+			case gltf.PathRotation:
+				if stride >= 4 {
+					_ = vals[off1+3]
+					ax, ay, az, aw := vals[off0], vals[off0+1], vals[off0+2], vals[off0+3]
+					cx, cy, cz, cw := vals[off1], vals[off1+1], vals[off1+2], vals[off1+3]
+					al2 := ax*ax + ay*ay + az*az + aw*aw
+					cl2 := cx*cx + cy*cy + cz*cz + cw*cw
+					if al2 >= 1-1e-5 && al2 <= 1+1e-5 && cl2 >= 1-1e-5 && cl2 <= 1+1e-5 {
+						dot := ax*cx + ay*cy + az*cz + aw*cw
+						if dot < 0 {
+							cx, cy, cz, cw = -cx, -cy, -cz, -cw
+							dot = -dot
+						}
+						if dot > 0.9995 {
+							rx := ax + (cx-ax)*s
+							ry := ay + (cy-ay)*s
+							rz := az + (cz-az)*s
+							rw := aw + (cw-aw)*s
+							inv := 1.5 - 0.5*(rx*rx+ry*ry+rz*rz+rw*rw)
+							dst.Rot = math3d.Quat{X: rx * inv, Y: ry * inv, Z: rz * inv, W: rw * inv}
+							break
+						}
+					}
+					dst.Rot = fastSlerp(
+						math3d.Quat{X: ax, Y: ay, Z: az, W: aw},
+						math3d.Quat{X: cx, Y: cy, Z: cz, W: cw},
+						s,
+					)
+				}
+			}
+		}
+		if isMainLocal {
+			p.localValidForAnim = animIndex
+		}
+		return
+	}
+
 	p.resetState(dstLocal, dstHasMatrix, dstMatrix, dstWeights, dstPointers)
 
 	anim := &p.doc.Animations[animIndex]
 	cursors := p.channelCursorsFor(animIndex)
 	tSec := t.Seconds()
-	hasMatrices := p.hasMatrices
-	hasWeights := p.hasWeights
-	if !hasMatrices && !hasWeights {
-		nLocal := uint(len(dstLocal))
-		for ci := range anim.Channels {
-			ch := &anim.Channels[ci]
-			nodeIdx := ch.TargetNode
-			if uint(nodeIdx) >= nLocal {
-				continue
-			}
-			applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], nil, nil)
+	nLocal := uint(len(dstLocal))
+	for ci := range anim.Channels {
+		ch := &anim.Channels[ci]
+		nodeIdx := ch.TargetNode
+		if uint(nodeIdx) >= nLocal {
+			continue
 		}
-	} else {
-		nLocal := uint(len(dstLocal))
-		for ci := range anim.Channels {
-			ch := &anim.Channels[ci]
-			nodeIdx := ch.TargetNode
-			if uint(nodeIdx) >= nLocal {
-				continue
-			}
-			var hm *bool
-			if hasMatrices {
-				hm = &dstHasMatrix[nodeIdx]
-			}
-			var w *[]float32
-			if hasWeights {
-				w = &dstWeights[nodeIdx]
-			}
-			applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], hm, w)
+		var hm *bool
+		if hasMatrices {
+			hm = &dstHasMatrix[nodeIdx]
 		}
+		var w *[]float32
+		if hasWeights {
+			w = &dstWeights[nodeIdx]
+		}
+		applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], hm, w)
 	}
 	// Mirror Channels-animated node TRS/weights into any pointer slot targeting
 	// the same node property before evaluating anim.Pointers, so PointerPose()
@@ -1648,6 +1803,14 @@ func (p *Player) sampleAnimationInto(
 
 func isAffineMat4(m math3d.Mat4) bool {
 	return m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1
+}
+
+func isIdentityMat4(m *math3d.Mat4) bool {
+	return m[0] == 1 && m[5] == 1 && m[10] == 1 && m[15] == 1 &&
+		m[12] == 0 && m[13] == 0 && m[14] == 0 &&
+		m[1] == 0 && m[2] == 0 && m[3] == 0 &&
+		m[4] == 0 && m[6] == 0 && m[7] == 0 &&
+		m[8] == 0 && m[9] == 0 && m[11] == 0
 }
 
 // mulAffineMat4Into computes dst = a * b for two column-major 4x4 affine
@@ -1848,9 +2011,9 @@ func trsToMat4Fast(t math3d.Transform) math3d.Mat4 {
 }
 
 // fastSlerp computes shortest-path quaternion Slerp matching math3d.Quat.Slerp
-// while avoiding redundant sqrt normalizations on already-unit keyframes and
-// replacing two math.Sin calls with a single math.Sincos via the angle-difference
-// identity sin((1-t)*theta)/sin(theta) = cos(t*theta) - cos(theta)*sin(t*theta)/sin(theta).
+// while avoiding redundant sqrt normalizations on already-unit keyframes, using
+// a single Newton-Raphson inverse-sqrt step for near-coincident inputs (error
+// < 2.4e-8), and replacing two math.Sin calls with one math.Sincos.
 func fastSlerp(a, b math3d.Quat, t float32) math3d.Quat {
 	ax, ay, az, aw := a.X, a.Y, a.Z, a.W
 	al2 := ax*ax + ay*ay + az*az + aw*aw
@@ -1886,7 +2049,9 @@ func fastSlerp(a, b math3d.Quat, t float32) math3d.Quat {
 		ry := ay + (cy-ay)*t
 		rz := az + (cz-az)*t
 		rw := aw + (cw-aw)*t
-		inv := float32(1 / math.Sqrt(float64(rx*rx+ry*ry+rz*rz+rw*rw)))
+		// For unit inputs with dot > 0.9995, lenSq lies in [0.99975, 1.00001],
+		// so one Newton step 1.5 - 0.5*lenSq matches 1/sqrt(lenSq) to < 2.4e-8.
+		inv := 1.5 - 0.5*(rx*rx+ry*ry+rz*rz+rw*rw)
 		return math3d.Quat{X: rx * inv, Y: ry * inv, Z: rz * inv, W: rw * inv}
 	}
 	if dot > 1 {

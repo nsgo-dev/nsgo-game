@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
@@ -184,14 +186,19 @@ func GenerateAutoSplatMap(hm *Heightmap, rules []AutoSplatRule) (*TerrainSplatMa
 	invCell := 1 / step
 
 	type preparedRule struct {
-		r            *AutoSplatRule
-		weight       float32
-		noiseScale   float64
-		useHeight    bool
-		useSlope     bool
-		useAspect    bool
-		useCurvature bool
-		useNoise     bool
+		r             *AutoSplatRule
+		weight        float32
+		noiseScale    float64
+		invHeightFall float32
+		invSlopeFall  float32
+		invAspectFall float32
+		invCurvFall   float32
+		aspectDegNorm float32
+		useHeight     bool
+		useSlope      bool
+		useAspect     bool
+		useCurvature  bool
+		useNoise      bool
 	}
 	var prepBuf [16]preparedRule
 	var prep []preparedRule
@@ -216,15 +223,37 @@ func GenerateAutoSplatMap(hm *Heightmap, rules []AutoSplatRule) (*TerrainSplatMa
 		if ns == 0 {
 			ns = defaultAutoSplatNoiseScale
 		}
+		var invHF, invSF, invAF, invCF float32
+		if r.HeightFalloff > 0 {
+			invHF = 1 / r.HeightFalloff
+		}
+		if r.SlopeFalloff > 0 {
+			invSF = 1 / r.SlopeFalloff
+		}
+		if r.AspectFalloff > 0 {
+			invAF = 1 / r.AspectFalloff
+		}
+		if r.CurvatureFalloff > 0 {
+			invCF = 1 / r.CurvatureFalloff
+		}
+		aDeg := float32(math.Mod(float64(r.AspectDeg), 360.0))
+		if aDeg < 0 {
+			aDeg += 360
+		}
 		prep[i] = preparedRule{
-			r:            r,
-			weight:       wt,
-			noiseScale:   float64(ns),
-			useHeight:    uh,
-			useSlope:     us,
-			useAspect:    ua,
-			useCurvature: uc,
-			useNoise:     un,
+			r:             r,
+			weight:        wt,
+			noiseScale:    float64(ns),
+			invHeightFall: invHF,
+			invSlopeFall:  invSF,
+			invAspectFall: invAF,
+			invCurvFall:   invCF,
+			aspectDegNorm: aDeg,
+			useHeight:     uh,
+			useSlope:      us,
+			useAspect:     ua,
+			useCurvature:  uc,
+			useNoise:      un,
 		}
 		needHeight = needHeight || uh
 		needSlope = needSlope || us
@@ -240,23 +269,41 @@ func GenerateAutoSplatMap(hm *Heightmap, rules []AutoSplatRule) (*TerrainSplatMa
 	}
 
 	sampleClampedHeight := func(wx, wz float32) float32 {
-		cx := math3d.Clamp(wx, origX, maxX)
-		cz := math3d.Clamp(wz, origZ, maxZ)
-		gx := (cx - origX) / step
-		gz := (cz - origZ) / step
+		if wx < origX {
+			wx = origX
+		} else if wx > maxX {
+			wx = maxX
+		}
+		if wz < origZ {
+			wz = origZ
+		} else if wz > maxZ {
+			wz = maxZ
+		}
+		gx := (wx - origX) * invCell
+		gz := (wz - origZ) * invCell
 		if !(gx >= 0 && gz >= 0 && gx <= maxC && gz <= maxR) {
 			return 0
 		}
-		icx := int(math.Floor(float64(gx)))
-		icz := int(math.Floor(float64(gz)))
+		icx := int(gx)
+		icz := int(gz)
 		if icx >= w-1 {
 			icx = w - 2
 		}
 		if icz >= h-1 {
 			icz = h - 2
 		}
-		fx := math3d.Clamp(gx-float32(icx), 0, 1)
-		fz := math3d.Clamp(gz-float32(icz), 0, 1)
+		fx := gx - float32(icx)
+		if fx < 0 {
+			fx = 0
+		} else if fx > 1 {
+			fx = 1
+		}
+		fz := gz - float32(icz)
+		if fz < 0 {
+			fz = 0
+		} else if fz > 1 {
+			fz = 1
+		}
 		r0 := icz * w
 		r1 := r0 + w
 		h00 := origY + heights[r0+icx]*heightScale
@@ -269,178 +316,231 @@ func GenerateAutoSplatMap(hm *Heightmap, rules []AutoSplatRule) (*TerrainSplatMa
 		return (1-fz)*h10 + (1-fx)*h01 + (fx+fz-1)*h11
 	}
 
+	invW := float32(1) / float32(w)
+	invH := float32(1) / float32(h)
 	needCenterCell := needHeight || needNormal || needCurvature
-	for py := range h {
-		v := (float32(py) + 0.5) / float32(h)
-		wz := origZ + v*spanZ
-		var gz float32
-		var icz int
-		var fz float32
-		var cellZOK bool
-		if needCenterCell {
-			gz = (wz - origZ) / step
-			if gz >= 0 && gz <= maxR {
-				cellZOK = true
-				icz = int(math.Floor(float64(gz)))
-				if icz >= h-1 {
-					icz = h - 2
-				}
-				fz = math3d.Clamp(gz-float32(icz), 0, 1)
-			}
-		}
-		r0 := icz * w
-		r1 := r0 + w
-		var zD, zU, dD, dU float32
-		var needCurvZ bool
-		if needCurvature {
-			zD = math3d.Clamp(wz-step, origZ, maxZ)
-			zU = math3d.Clamp(wz+step, origZ, maxZ)
-			dD = wz - zD
-			dU = zU - wz
-			needCurvZ = dD > 1e-6 && dU > 1e-6
-		}
-		rowOff := py * w
-		for px := range w {
-			u := (float32(px) + 0.5) / float32(w)
-			wx := origX + u*spanX
+	const radToDeg = 180.0 / math.Pi
 
-			var wy float32
-			var n math3d.Vec3
+	processRows := func(yStart, yEnd int) {
+		for py := yStart; py < yEnd; py++ {
+			v := (float32(py) + 0.5) * invH
+			wz := origZ + v*spanZ
+			var gz float32
+			var icz int
+			var fz float32
+			var cellZOK bool
 			if needCenterCell {
-				gx := (wx - origX) / step
-				if cellZOK && gx >= 0 && gx <= maxC {
-					icx := int(math.Floor(float64(gx)))
-					if icx >= w-1 {
-						icx = w - 2
+				gz = (wz - origZ) * invCell
+				if gz >= 0 && gz <= maxR {
+					cellZOK = true
+					icz = int(gz)
+					if icz >= h-1 {
+						icz = h - 2
 					}
-					fx := math3d.Clamp(gx-float32(icx), 0, 1)
-					h00 := origY + heights[r0+icx]*heightScale
-					h10 := origY + heights[r0+icx+1]*heightScale
-					h01 := origY + heights[r1+icx]*heightScale
-					h11 := origY + heights[r1+icx+1]*heightScale
-					if fx+fz <= 1 {
-						wy = (1-fx-fz)*h00 + fx*h10 + fz*h01
-						if needNormal {
-							if hasHoles && hm.IsHole(icx, icz) {
-								n = math3d.Vec3Up()
-							} else {
-								n = math3d.Vec3{
-									X: -(h10 - h00) * invCell,
-									Y: 1,
-									Z: -(h01 - h00) * invCell,
-								}.Norm()
-							}
-						}
-					} else {
-						wy = (1-fz)*h10 + (1-fx)*h01 + (fx+fz-1)*h11
-						if needNormal {
-							if hasHoles && hm.IsHole(icx, icz) {
-								n = math3d.Vec3Up()
-							} else {
-								n = math3d.Vec3{
-									X: -(h11 - h01) * invCell,
-									Y: 1,
-									Z: -(h11 - h10) * invCell,
-								}.Norm()
-							}
-						}
+					fz = gz - float32(icz)
+					if fz < 0 {
+						fz = 0
+					} else if fz > 1 {
+						fz = 1
 					}
-				} else if needNormal {
-					n = math3d.Vec3Up()
 				}
 			}
-
-			var slopeDeg float32
-			if needSlope {
-				slopeDeg = float32(math.Acos(float64(math3d.Clamp(n.Y, -1, 1))) * (180.0 / math.Pi))
-			}
-
-			var aspectDeg, aspectHorizWeight float32
-			if needAspect {
-				// Horizontal normal projection for compass aspect.
-				horizLen := float32(math.Hypot(float64(n.X), float64(n.Z)))
-				aspectDeg = float32(math.Atan2(float64(n.X), float64(n.Z)) * (180.0 / math.Pi))
-				if aspectDeg < 0 {
-					aspectDeg += 360
-				}
-				// Fade aspect influence smoothly to 0 on dead-flat terrain where azimuth is undefined.
-				aspectHorizWeight = smoothstep01((horizLen - 0.01) / 0.04)
-			}
-
-			var curvature float32
+			r0 := icz * w
+			r1 := r0 + w
+			var zD, zU, dD, dU float32
+			var needCurvZ bool
 			if needCurvature {
-				// Discrete Laplacian curvature using actual clamped stencil arm lengths so
-				// boundary texels on a flat tilted plane evaluate to exact 0 curvature:
-				// positive = convex ridges/peaks, negative = concave valleys/basins.
-				xL := math3d.Clamp(wx-step, origX, maxX)
-				xR := math3d.Clamp(wx+step, origX, maxX)
-				dL := wx - xL
-				dR := xR - wx
-				var curvX, curvZ float32
-				if dL > 1e-6 && dR > 1e-6 {
-					hL := sampleClampedHeight(xL, wz)
-					hR := sampleClampedHeight(xR, wz)
-					curvX = -2 * ((hR-wy)/dR - (wy-hL)/dL) / (dL + dR)
+				zD = wz - step
+				if zD < origZ {
+					zD = origZ
 				}
-				if needCurvZ {
-					hD := sampleClampedHeight(wx, zD)
-					hU := sampleClampedHeight(wx, zU)
-					curvZ = -2 * ((hU-wy)/dU - (wy-hD)/dD) / (dD + dU)
+				zU = wz + step
+				if zU > maxZ {
+					zU = maxZ
 				}
-				curvature = curvX + curvZ
+				dD = wz - zD
+				dU = zU - wz
+				needCurvZ = dD > 1e-6 && dU > 1e-6
 			}
+			rowOff := py * w
+			for px := range w {
+				u := (float32(px) + 0.5) * invW
+				wx := origX + u*spanX
 
-			var raw [MaxTerrainLayers]float32
-			for ri := range prep {
-				pr := &prep[ri]
-				r := pr.r
-				wt := pr.weight
-				if pr.useHeight {
-					wt *= smoothBand(wy, r.MinHeight, r.MaxHeight, r.HeightFalloff)
-					if wt <= 0 {
-						continue
+				var wy float32
+				var n math3d.Vec3
+				if needCenterCell {
+					gx := (wx - origX) * invCell
+					if cellZOK && gx >= 0 && gx <= maxC {
+						icx := int(gx)
+						if icx >= w-1 {
+							icx = w - 2
+						}
+						fx := gx - float32(icx)
+						if fx < 0 {
+							fx = 0
+						} else if fx > 1 {
+							fx = 1
+						}
+						h00 := origY + heights[r0+icx]*heightScale
+						h10 := origY + heights[r0+icx+1]*heightScale
+						h01 := origY + heights[r1+icx]*heightScale
+						h11 := origY + heights[r1+icx+1]*heightScale
+						if fx+fz <= 1 {
+							wy = (1-fx-fz)*h00 + fx*h10 + fz*h01
+							if needNormal {
+								if hasHoles && hm.IsHole(icx, icz) {
+									n = math3d.Vec3Up()
+								} else {
+									nx := -(h10 - h00) * invCell
+									nz := -(h01 - h00) * invCell
+									invL := float32(1 / math.Sqrt(float64(nx*nx+1+nz*nz)))
+									n = math3d.Vec3{X: nx * invL, Y: invL, Z: nz * invL}
+								}
+							}
+						} else {
+							wy = (1-fz)*h10 + (1-fx)*h01 + (fx+fz-1)*h11
+							if needNormal {
+								if hasHoles && hm.IsHole(icx, icz) {
+									n = math3d.Vec3Up()
+								} else {
+									nx := -(h11 - h01) * invCell
+									nz := -(h11 - h10) * invCell
+									invL := float32(1 / math.Sqrt(float64(nx*nx+1+nz*nz)))
+									n = math3d.Vec3{X: nx * invL, Y: invL, Z: nz * invL}
+								}
+							}
+						}
+					} else if needNormal {
+						n = math3d.Vec3Up()
 					}
 				}
-				if pr.useSlope {
-					wt *= smoothBand(slopeDeg, r.MinSlopeDeg, r.MaxSlopeDeg, r.SlopeFalloff)
-					if wt <= 0 {
-						continue
-					}
-				}
-				if pr.useAspect {
-					delta := angularDiffDeg(aspectDeg, r.AspectDeg)
-					af := aspectHorizWeight * smoothUpperLimit(delta, r.AspectSpreadDeg, r.AspectFalloff)
-					wt *= af
-					if wt <= 0 {
-						continue
-					}
-				}
-				if pr.useCurvature {
-					wt *= smoothBand(curvature, r.MinCurvature, r.MaxCurvature, r.CurvatureFalloff)
-					if wt <= 0 {
-						continue
-					}
-				}
-				if pr.useNoise {
-					nv := autoSplatFBM2D(float64(wx)*pr.noiseScale, float64(wz)*pr.noiseScale, r.NoiseSeed)
-					wt *= (1 - r.NoiseStrength) + r.NoiseStrength*nv
-				}
-				if wt > 0 {
-					raw[r.LayerIndex] += wt
-				}
-			}
 
-			q := quantizeNormalizedWeights(raw[:layerCount])
-			off := (rowOff + px) * 4
-			for c := range min(layerCount, 4) {
-				splat0[off+c] = q[c]
-			}
-			if layerCount > 4 {
-				for c := 4; c < layerCount; c++ {
-					splat1[off+(c-4)] = q[c]
+				var slopeDeg float32
+				if needSlope {
+					ny := n.Y
+					if ny >= 1 {
+						slopeDeg = 0
+					} else if ny <= -1 {
+						slopeDeg = 180
+					} else {
+						slopeDeg = float32(math.Acos(float64(ny)) * radToDeg)
+					}
+				}
+
+				var aspectDeg, aspectHorizWeight float32
+				if needAspect {
+					horizLen := float32(math.Sqrt(float64(n.X*n.X + n.Z*n.Z)))
+					aspectHorizWeight = smoothstep01((horizLen - 0.01) * 25.0)
+					if aspectHorizWeight > 0 {
+						aspectDeg = float32(math.Atan2(float64(n.X), float64(n.Z)) * radToDeg)
+						if aspectDeg < 0 {
+							aspectDeg += 360
+						}
+					}
+				}
+
+				var curvature float32
+				if needCurvature {
+					xL := wx - step
+					if xL < origX {
+						xL = origX
+					}
+					xR := wx + step
+					if xR > maxX {
+						xR = maxX
+					}
+					dL := wx - xL
+					dR := xR - wx
+					var curvX, curvZ float32
+					if dL > 1e-6 && dR > 1e-6 {
+						hL := sampleClampedHeight(xL, wz)
+						hR := sampleClampedHeight(xR, wz)
+						curvX = -2 * ((hR-wy)/dR - (wy-hL)/dL) / (dL + dR)
+					}
+					if needCurvZ {
+						hD := sampleClampedHeight(wx, zD)
+						hU := sampleClampedHeight(wx, zU)
+						curvZ = -2 * ((hU-wy)/dU - (wy-hD)/dD) / (dD + dU)
+					}
+					curvature = curvX + curvZ
+				}
+
+				var raw [MaxTerrainLayers]float32
+				for ri := range prep {
+					pr := &prep[ri]
+					r := pr.r
+					wt := pr.weight
+					if pr.useHeight {
+						wt *= smoothBandFast(wy, r.MinHeight, r.MaxHeight, r.HeightFalloff, pr.invHeightFall)
+						if wt <= 0 {
+							continue
+						}
+					}
+					if pr.useSlope {
+						wt *= smoothBandFast(slopeDeg, r.MinSlopeDeg, r.MaxSlopeDeg, r.SlopeFalloff, pr.invSlopeFall)
+						if wt <= 0 {
+							continue
+						}
+					}
+					if pr.useAspect {
+						if aspectHorizWeight <= 0 {
+							continue
+						}
+						delta := angularDiffDegFast(aspectDeg, pr.aspectDegNorm)
+						af := aspectHorizWeight * smoothUpperLimitFast(delta, r.AspectSpreadDeg, r.AspectFalloff, pr.invAspectFall)
+						wt *= af
+						if wt <= 0 {
+							continue
+						}
+					}
+					if pr.useCurvature {
+						wt *= smoothBandFast(curvature, r.MinCurvature, r.MaxCurvature, r.CurvatureFalloff, pr.invCurvFall)
+						if wt <= 0 {
+							continue
+						}
+					}
+					if pr.useNoise {
+						nv := autoSplatFBM2D(float64(wx)*pr.noiseScale, float64(wz)*pr.noiseScale, r.NoiseSeed)
+						wt *= (1 - r.NoiseStrength) + r.NoiseStrength*nv
+					}
+					if wt > 0 {
+						raw[r.LayerIndex] += wt
+					}
+				}
+
+				q := quantizeNormalizedWeights(raw[:layerCount])
+				off := (rowOff + px) * 4
+				for c := range min(layerCount, 4) {
+					splat0[off+c] = q[c]
+				}
+				if layerCount > 4 {
+					for c := 4; c < layerCount; c++ {
+						splat1[off+(c-4)] = q[c]
+					}
 				}
 			}
 		}
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 1 && w*h >= 4096 && h >= 16 {
+		if workers > h/8 {
+			workers = h / 8
+		}
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for wi := range workers {
+			y0 := wi * h / workers
+			y1 := (wi + 1) * h / workers
+			go func(start, end int) {
+				defer wg.Done()
+				processRows(start, end)
+			}(y0, y1)
+		}
+		wg.Wait()
+	} else {
+		processRows(0, h)
 	}
 
 	sm, err := NewTerrainSplatMapFromRGBA(w, h, layers, splat0, splat1)
@@ -460,6 +560,45 @@ func smoothstep01(t float32) float32 {
 		return 1
 	}
 	return t * t * (3 - 2*t)
+}
+
+func smoothBandFast(v, lo, hi, falloff, invFalloff float32) float32 {
+	if v < lo {
+		if invFalloff == 0 || v <= lo-falloff {
+			return 0
+		}
+		return smoothstep01((v - (lo - falloff)) * invFalloff)
+	}
+	if v > hi {
+		if invFalloff == 0 || v >= hi+falloff {
+			return 0
+		}
+		return smoothstep01(((hi + falloff) - v) * invFalloff)
+	}
+	return 1
+}
+
+func smoothUpperLimitFast(v, limit, falloff, invFalloff float32) float32 {
+	if v <= limit {
+		return 1
+	}
+	if invFalloff == 0 || v >= limit+falloff {
+		return 0
+	}
+	return smoothstep01(((limit + falloff) - v) * invFalloff)
+}
+
+func angularDiffDegFast(a, bNorm float32) float32 {
+	d := a - bNorm
+	if d > 180 {
+		d -= 360
+	} else if d < -180 {
+		d += 360
+	}
+	if d < 0 {
+		return -d
+	}
+	return d
 }
 
 func smoothBand(v, lo, hi, falloff float32) float32 {
@@ -565,8 +704,14 @@ func hashGrid2D(ix, iz int64, seed uint64) float64 {
 }
 
 func valueNoise2D(x, z float64, seed uint64) float64 {
-	ix := int64(math.Floor(x))
-	iz := int64(math.Floor(z))
+	ix := int64(x)
+	if float64(ix) > x {
+		ix--
+	}
+	iz := int64(z)
+	if float64(iz) > z {
+		iz--
+	}
 	fx := x - float64(ix)
 	fz := z - float64(iz)
 	sx := fx * fx * (3 - 2*fx)

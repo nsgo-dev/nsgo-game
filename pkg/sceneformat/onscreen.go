@@ -336,6 +336,19 @@ func (n *ScreenNotifier) worldRect() math2d.Rect {
 	if r.W <= 0 || r.H <= 0 {
 		return math2d.Rect{}
 	}
+	if w.B == 0 && w.C == 0 {
+		x0 := w.A*r.X + w.Tx
+		x1 := w.A*(r.X+r.W) + w.Tx
+		if x0 > x1 {
+			x0, x1 = x1, x0
+		}
+		y0 := w.D*r.Y + w.Ty
+		y1 := w.D*(r.Y+r.H) + w.Ty
+		if y0 > y1 {
+			y0, y1 = y1, y0
+		}
+		return math2d.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+	}
 	p := w.TransformPoint(math2d.V2(r.X, r.Y))
 	minX, maxX, minY, maxY := p.X, p.X, p.Y, p.Y
 	for _, c := range [3][2]float32{{r.X + r.W, r.Y}, {r.X, r.Y + r.H}, {r.X + r.W, r.Y + r.H}} {
@@ -385,6 +398,31 @@ func (s *BuiltScene) notifierView() *tilemap.Camera {
 		return &tilemap.Camera{X: x, Y: y, Zoom: zoom, Rotation: cam.Rotation, Width: vw, Height: vh}
 	}
 	return &tilemap.Camera{X: vw / 2, Y: vh / 2, Zoom: 1, Width: vw, Height: vh}
+}
+
+// notifierViewsReuse returns the scene's own camera view followed by extra (nil views dropped),
+// reusing BuiltScene's scratch camera and slice to avoid per-frame allocations.
+func (s *BuiltScene) notifierViewsReuse(extra []*tilemap.Camera) []*tilemap.Camera {
+	views := s.notifierViewBuf[:0]
+	if s.Doc != nil && s.Doc.VirtualWidth > 0 && s.Doc.VirtualHeight > 0 {
+		vw, vh := s.Doc.VirtualWidth, s.Doc.VirtualHeight
+		if s.Camera != nil {
+			cam := s.Camera
+			zoom := cam.EffectiveZoom()
+			x, y := clampCamera(cam.X, cam.Y, vw, vh, zoom, cam.Bounds)
+			s.notifierCam = tilemap.Camera{X: x, Y: y, Zoom: zoom, Rotation: cam.Rotation, Width: vw, Height: vh}
+		} else {
+			s.notifierCam = tilemap.Camera{X: vw / 2, Y: vh / 2, Zoom: 1, Width: vw, Height: vh}
+		}
+		views = append(views, &s.notifierCam)
+	}
+	for _, v := range extra {
+		if v != nil {
+			views = append(views, v)
+		}
+	}
+	s.notifierViewBuf = views
+	return views
 }
 
 // notifierViews returns the scene's own camera view followed by extra (nil views dropped).

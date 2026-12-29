@@ -3,6 +3,7 @@ package physics3d
 import (
 	"cmp"
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -176,46 +177,86 @@ func (c *softContacts) solve(sw *SoftWorld, pos, prev []vec3d, rigid []int) {
 		c.epoch = 1
 	}
 	epoch := c.epoch
-	mask := uint64(len(c.heads) - 1)
+	tableLen := len(c.heads)
+	shift := uint(64 - bits.TrailingZeros(uint(tableLen)))
 	heads := c.heads
 	stamps := c.stamps
 	next := c.next
 	cells := c.cells
-	diam := c.diameter
+	particles := sw.Particles
+	invDiam := 1.0 / c.diameter
+
+	const (
+		primeX uint64 = 73856093
+		primeY uint64 = 19349663
+		primeZ uint64 = 83492791
+		fibMul uint64 = 0x9e3779b97f4a7c15
+	)
+
 	for i, p := range pos {
-		a := &sw.Particles[i]
-		if !(a.Radius > 0) || math.IsInf(float64(a.Radius), 0) {
+		a := &particles[i]
+		ra := float64(a.Radius)
+		if !(ra > 0) || math.IsInf(ra, 0) {
 			continue
 		}
-		kx := int64(math.Floor(p.x / diam))
-		ky := int64(math.Floor(p.y / diam))
-		kz := int64(math.Floor(p.z / diam))
+		fx := p.x * invDiam
+		kx := int64(fx)
+		if float64(kx) > fx {
+			kx--
+		}
+		fy := p.y * invDiam
+		ky := int64(fy)
+		if float64(ky) > fy {
+			ky--
+		}
+		fz := p.z * invDiam
+		kz := int64(fz)
+		if float64(kz) > fz {
+			kz--
+		}
 		key := softCell{kx, ky, kz}
 		wa := a.effectiveInvMass()
 		if rigid[i] >= 0 {
 			wa = 0
 		}
-		for dx := int64(-1); dx <= 1; dx++ {
-			bx := kx + dx
-			for dy := int64(-1); dy <= 1; dy++ {
-				by := ky + dy
-				for dz := int64(-1); dz <= 1; dz++ {
-					bz := kz + dz
-					h := softCellHash(bx, by, bz) & mask
+
+		hx := [3]uint64{uint64(kx-1) * primeX, uint64(kx) * primeX, uint64(kx+1) * primeX}
+		hy := [3]uint64{uint64(ky-1) * primeY, uint64(ky) * primeY, uint64(ky+1) * primeY}
+		hz := [3]uint64{uint64(kz-1) * primeZ, uint64(kz) * primeZ, uint64(kz+1) * primeZ}
+
+		for dx := range 3 {
+			bx := kx + int64(dx-1)
+			hxx := hx[dx]
+			for dy := range 3 {
+				by := ky + int64(dy-1)
+				hxy := hxx ^ hy[dy]
+				for dz := range 3 {
+					bz := kz + int64(dz-1)
+					h := ((hxy ^ hz[dz]) * fibMul) >> shift
 					if stamps[h] != epoch {
 						continue
 					}
 					bucket := softCell{bx, by, bz}
 					for k := heads[h]; k != 0; k = next[k-1] {
-						if cells[k-1] == bucket {
-							c.separate(sw, pos, prev, rigid, i, int(k-1), wa)
+						j := int(k - 1)
+						if cells[j] != bucket {
+							continue
+						}
+						// Fast inline distance reject before calling separate.
+						pj := pos[j]
+						dxv := pos[i].x - pj.x
+						dyv := pos[i].y - pj.y
+						dzv := pos[i].z - pj.z
+						r := ra + float64(particles[j].Radius)
+						if dxv*dxv+dyv*dyv+dzv*dzv < r*r {
+							c.separate(sw, pos, prev, rigid, i, j, wa)
 						}
 					}
 				}
 			}
 		}
 		cells[i] = key
-		kh := softCellHash(kx, ky, kz) & mask
+		kh := ((hx[1] ^ hy[1] ^ hz[1]) * fibMul) >> shift
 		if stamps[kh] != epoch {
 			stamps[kh] = epoch
 			next[i] = 0

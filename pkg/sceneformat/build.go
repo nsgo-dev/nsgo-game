@@ -248,6 +248,8 @@ type BuiltScene struct {
 	hasParticleLevel bool
 	// notifierByObject indexes Notifiers by their object, for the paused lookups of Update.
 	notifierByObject map[*BuiltObject]*ScreenNotifier
+	notifierCam      tilemap.Camera
+	notifierViewBuf  []*tilemap.Camera
 	// RemoteTransforms2D holds the live built-in "remote_transform2d" components in document order.
 	RemoteTransforms2D []*BuiltRemoteTransform2D
 	// remoteTransformByObject indexes RemoteTransforms2D by their source object.
@@ -2784,13 +2786,44 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 	s.beginStep()
 	defer s.endStep()
 	if len(s.Notifiers) > 0 {
-		vs := s.notifierViews(views)
+		vs := s.notifierViewsReuse(views)
+		var viewRectBuf [4]math2d.Rect
+		viewRects := viewRectBuf[:0]
+		for _, cam := range vs {
+			if cam != nil {
+				viewRects = append(viewRects, math2d.FromBounds(cam.VisibleBounds()))
+			}
+		}
+		noViews := len(viewRects) == 0
 		for _, n := range s.Notifiers {
 			if !n.Object.Active() {
 				continue
 			}
-			n.syncRect()
-			n.Step(vs...)
+			rect := n.worldRect()
+			n.Rect = rect.Bounds()
+			curOn := n.OnScreen()
+			var vis bool
+			if noViews {
+				vis = !rect.Empty()
+			} else if !rect.Empty() {
+				margin := n.Margin
+				if margin < 0 {
+					margin = 0
+				}
+				for i := range viewRects {
+					b := viewRects[i]
+					if curOn && margin > 0 {
+						b = b.Expand(margin)
+					}
+					if rect.Overlaps(b) {
+						vis = true
+						break
+					}
+				}
+			}
+			if !n.stepped || vis != curOn {
+				n.Step(vs...)
+			}
 			n.stepped = true
 		}
 		s.syncOnScreenPhysics()

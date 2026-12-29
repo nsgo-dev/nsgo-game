@@ -1067,6 +1067,8 @@ type terrainChunkState struct {
 	visible      bool
 	lod          int
 	localBounds  math3d.AABB
+	cx, cy, cz   float32 // 2 * center of localBounds
+	ex, ey, ez   float32 // full extent of localBounds
 	mesh         TerrainMesh
 	hasMesh      bool
 	meshLOD      int
@@ -1087,14 +1089,20 @@ type TerrainLOD struct {
 	baseCoord      ChunkCoord
 	worldOrigin    WorldPos64
 
-	maxLOD        int
-	thresholds    []float64
-	effThresholds []float64
-	outThresholds []float64
-	inThresholds  []float64
-	hysteresis    float64
-	lodBias       float32
-	biasScale     float64
+	maxLOD          int
+	thresholds      []float64
+	effThresholds   []float64
+	outThresholds   []float64
+	inThresholds    []float64
+	effThresholdsSq []float64
+	outThresholdsSq []float64
+	inThresholdsSq  []float64
+	hysteresis      float64
+	lodBias         float32
+	biasScale       float64
+
+	cachedOrigin      WorldPos64
+	cachedOriginValid bool
 
 	chunks         []terrainChunkState
 	visible        []TerrainLODChunk
@@ -1176,6 +1184,9 @@ func NewTerrainLOD(hm *Heightmap, cfg TerrainLODConfig) *TerrainLOD {
 	t.effThresholds = make([]float64, maxLOD)
 	t.outThresholds = make([]float64, maxLOD)
 	t.inThresholds = make([]float64, maxLOD)
+	t.effThresholdsSq = make([]float64, maxLOD)
+	t.outThresholdsSq = make([]float64, maxLOD)
+	t.inThresholdsSq = make([]float64, maxLOD)
 	t.refreshScaledThresholds()
 
 	totalCols := hm.Cols - 1
@@ -1232,6 +1243,7 @@ func (t *TerrainLOD) computeChunkBounds(st *terrainChunkState) {
 	st.maxY = y1
 	st.minZ = t.worldOrigin.Z + float64(st.row)*cellSize
 	st.maxZ = t.worldOrigin.Z + float64(st.row+st.nz)*cellSize
+	t.cachedOriginValid = false
 }
 
 func (t *TerrainLOD) chunkIndex(coord ChunkCoord) (int, bool) {
@@ -1307,9 +1319,14 @@ func (t *TerrainLOD) refreshScaledThresholds() {
 	h := t.hysteresis
 	for i, th := range t.thresholds {
 		eff := th * t.biasScale
+		out := eff * (1 + h)
+		in := eff * (1 - h)
 		t.effThresholds[i] = eff
-		t.outThresholds[i] = eff * (1 + h)
-		t.inThresholds[i] = eff * (1 - h)
+		t.outThresholds[i] = out
+		t.inThresholds[i] = in
+		t.effThresholdsSq[i] = eff * eff
+		t.outThresholdsSq[i] = out * out
+		t.inThresholdsSq[i] = in * in
 	}
 }
 
@@ -1485,41 +1502,70 @@ func (t *TerrainLOD) UpdateWithOrigin(camLocal math3d.Vec3, frustumLocal *math3d
 	}
 	chunkTransform := math3d.Translate(shift)
 
-	var planes [6]math3d.Plane
 	hasFrustum := frustumLocal != nil
+	var ff fastFrustumPlanes
 	if hasFrustum {
-		planes = frustumLocal.Planes
+		ff = makeFastFrustumPlanes(&frustumLocal.Planes)
+	}
+
+	needLocalBounds := !t.cachedOriginValid || t.cachedOrigin != originPos
+	if needLocalBounds {
+		t.cachedOrigin = originPos
+		t.cachedOriginValid = true
 	}
 
 	// Pass 1: select LOD for every active chunk and evaluate frustum visibility.
 	activeCount := 0
 	culledCount := 0
-	for i := range t.chunks {
-		st := &t.chunks[i]
+	chunks := t.chunks
+	camX, camY, camZ := camWorld.X, camWorld.Y, camWorld.Z
+	origX, origY, origZ := originPos.X, originPos.Y, originPos.Z
+	for i := range chunks {
+		st := &chunks[i]
 		if !st.active {
 			st.visible = false
 			continue
 		}
 		activeCount++
 
-		dist := aabbMinDist64(st.minX, st.minY, st.minZ, st.maxX, st.maxY, st.maxZ, camWorld)
-		st.lod = t.selectLOD(dist, st.lod)
-
-		localBounds := math3d.AABB{
-			Min: math3d.Vec3{
-				X: float32(st.minX - originPos.X),
-				Y: float32(st.minY - originPos.Y),
-				Z: float32(st.minZ - originPos.Z),
-			},
-			Max: math3d.Vec3{
-				X: float32(st.maxX - originPos.X),
-				Y: float32(st.maxY - originPos.Y),
-				Z: float32(st.maxZ - originPos.Z),
-			},
+		var dx, dy, dz float64
+		if camX < st.minX {
+			dx = st.minX - camX
+		} else if camX > st.maxX {
+			dx = camX - st.maxX
 		}
-		st.localBounds = localBounds
+		if camY < st.minY {
+			dy = st.minY - camY
+		} else if camY > st.maxY {
+			dy = camY - st.maxY
+		}
+		if camZ < st.minZ {
+			dz = st.minZ - camZ
+		} else if camZ > st.maxZ {
+			dz = camZ - st.maxZ
+		}
+		st.lod = t.selectLODSq(dx*dx+dy*dy+dz*dz, st.lod)
 
-		if hasFrustum && classifyAABBFrustum(planes, localBounds) == frustumOutside {
+		if needLocalBounds {
+			lbMinX := float32(st.minX - origX)
+			lbMinY := float32(st.minY - origY)
+			lbMinZ := float32(st.minZ - origZ)
+			lbMaxX := float32(st.maxX - origX)
+			lbMaxY := float32(st.maxY - origY)
+			lbMaxZ := float32(st.maxZ - origZ)
+			st.localBounds = math3d.AABB{
+				Min: math3d.Vec3{X: lbMinX, Y: lbMinY, Z: lbMinZ},
+				Max: math3d.Vec3{X: lbMaxX, Y: lbMaxY, Z: lbMaxZ},
+			}
+			st.cx = lbMinX + lbMaxX
+			st.cy = lbMinY + lbMaxY
+			st.cz = lbMinZ + lbMaxZ
+			st.ex = lbMaxX - lbMinX
+			st.ey = lbMaxY - lbMinY
+			st.ez = lbMaxZ - lbMinZ
+		}
+
+		if hasFrustum && ff.outsideBoxCE(st.cx, st.cy, st.cz, st.ex, st.ey, st.ez) {
 			st.visible = false
 			culledCount++
 			continue
@@ -1528,6 +1574,10 @@ func (t *TerrainLOD) UpdateWithOrigin(camLocal math3d.Vec3, frustumLocal *math3d
 	}
 
 	// Pass 2: resolve neighbor seams and build/reuse meshes for visible chunks.
+	visCount := activeCount - culledCount
+	if cap(t.visible) < visCount {
+		t.visible = make([]TerrainLODChunk, 0, visCount)
+	}
 	rebuiltCount := 0
 	totalTris := 0
 	totalVerts := 0
@@ -1536,20 +1586,51 @@ func (t *TerrainLOD) UpdateWithOrigin(camLocal math3d.Vec3, frustumLocal *math3d
 		t.regularIndices = make(map[uint64][]uint32, 8)
 	}
 
-	for cz := range t.gridRows {
-		rowBase := cz * t.gridCols
-		for cx := range t.gridCols {
-			st := &t.chunks[rowBase+cx]
+	cols := t.gridCols
+	rows := t.gridRows
+	for cz := range rows {
+		rowBase := cz * cols
+		hasN := cz > 0
+		hasS := cz+1 < rows
+		for cx := range cols {
+			idx := rowBase + cx
+			st := &chunks[idx]
 			if !st.visible {
 				continue
 			}
 
-			edges := t.effectiveEdges(cx, cz, st.lod)
+			lod := st.lod
+			edges := TerrainEdgeLODs{North: -1, South: -1, West: -1, East: -1}
+			if hasN {
+				nb := &chunks[idx-cols]
+				if nb.active && nb.lod > lod {
+					edges.North = nb.lod
+				}
+			}
+			if hasS {
+				nb := &chunks[idx+cols]
+				if nb.active && nb.lod > lod {
+					edges.South = nb.lod
+				}
+			}
+			if cx > 0 {
+				nb := &chunks[idx-1]
+				if nb.active && nb.lod > lod {
+					edges.West = nb.lod
+				}
+			}
+			if cx+1 < cols {
+				nb := &chunks[idx+1]
+				if nb.active && nb.lod > lod {
+					edges.East = nb.lod
+				}
+			}
+
 			changed := false
-			if !st.hasMesh || st.meshLOD != st.lod || st.meshEdges != edges {
-				st.mesh = t.hm.buildMeshLOD(st.col, st.row, st.nx, st.nz, st.lod, edges, &arena, t.regularIndices)
+			if !st.hasMesh || st.meshLOD != lod || st.meshEdges != edges {
+				st.mesh = t.hm.buildMeshLOD(st.col, st.row, st.nx, st.nz, lod, edges, &arena, t.regularIndices)
 				st.hasMesh = true
-				st.meshLOD = st.lod
+				st.meshLOD = lod
 				st.meshEdges = edges
 				st.meshRevision++
 				changed = true
@@ -1564,7 +1645,7 @@ func (t *TerrainLOD) UpdateWithOrigin(camLocal math3d.Vec3, frustumLocal *math3d
 				Row:       st.row,
 				Cols:      st.nx,
 				Rows:      st.nz,
-				LOD:       st.lod,
+				LOD:       lod,
 				Edges:     edges,
 				Bounds:    st.localBounds,
 				Transform: chunkTransform,
@@ -1618,6 +1699,121 @@ func (t *TerrainLOD) effectiveEdges(cx, cz, lod int) TerrainEdgeLODs {
 		}
 	}
 	return edges
+}
+
+func (t *TerrainLOD) selectLODSq(distSq float64, prevLOD int) int {
+	eff := t.effThresholdsSq
+	n := len(eff)
+	if n == 0 {
+		return 0
+	}
+
+	raw := n
+	for i, th := range eff {
+		if distSq <= th {
+			raw = i
+			break
+		}
+	}
+
+	if t.hysteresis == 0 || prevLOD < 0 || prevLOD > n || raw == prevLOD {
+		return raw
+	}
+
+	if raw > prevLOD {
+		out := t.outThresholdsSq
+		if prevLOD < n && distSq <= out[prevLOD] {
+			return prevLOD
+		}
+		for i := prevLOD + 1; i < raw; i++ {
+			if distSq <= out[i] {
+				return i
+			}
+		}
+		return raw
+	}
+
+	in := t.inThresholdsSq
+	for i := raw; i < prevLOD; i++ {
+		if distSq <= in[i] {
+			return i
+		}
+	}
+	return prevLOD
+}
+
+type fastFrustumPlane struct {
+	nx, ny, nz, d2 float32
+	ax, ay, az     float32
+}
+
+type fastFrustumPlanes [6]fastFrustumPlane
+
+func makeFastFrustumPlanes(planes *[6]math3d.Plane) fastFrustumPlanes {
+	var ff fastFrustumPlanes
+	for i := range 6 {
+		p := &planes[i]
+		nx, ny, nz := p.Normal.X, p.Normal.Y, p.Normal.Z
+		ax, ay, az := nx, ny, nz
+		if ax < 0 {
+			ax = -ax
+		}
+		if ay < 0 {
+			ay = -ay
+		}
+		if az < 0 {
+			az = -az
+		}
+		ff[i] = fastFrustumPlane{
+			nx: nx, ny: ny, nz: nz, d2: 2 * p.D,
+			ax: ax, ay: ay, az: az,
+		}
+	}
+	return ff
+}
+
+func (ff *fastFrustumPlanes) outsideBoxCE(cx, cy, cz, ex, ey, ez float32) bool {
+	if ff[0].nx*cx+ff[0].ny*cy+ff[0].nz*cz+ff[0].d2+ff[0].ax*ex+ff[0].ay*ey+ff[0].az*ez < 0 {
+		return true
+	}
+	if ff[1].nx*cx+ff[1].ny*cy+ff[1].nz*cz+ff[1].d2+ff[1].ax*ex+ff[1].ay*ey+ff[1].az*ez < 0 {
+		return true
+	}
+	if ff[2].nx*cx+ff[2].ny*cy+ff[2].nz*cz+ff[2].d2+ff[2].ax*ex+ff[2].ay*ey+ff[2].az*ez < 0 {
+		return true
+	}
+	if ff[3].nx*cx+ff[3].ny*cy+ff[3].nz*cz+ff[3].d2+ff[3].ax*ex+ff[3].ay*ey+ff[3].az*ez < 0 {
+		return true
+	}
+	if ff[4].nx*cx+ff[4].ny*cy+ff[4].nz*cz+ff[4].d2+ff[4].ax*ex+ff[4].ay*ey+ff[4].az*ez < 0 {
+		return true
+	}
+	if ff[5].nx*cx+ff[5].ny*cy+ff[5].nz*cz+ff[5].d2+ff[5].ax*ex+ff[5].ay*ey+ff[5].az*ez < 0 {
+		return true
+	}
+	return false
+}
+
+func (ff *fastFrustumPlanes) classifyBoxMask(b math3d.AABB) (outside bool, mask uint8) {
+	cx := b.Min.X + b.Max.X
+	cy := b.Min.Y + b.Max.Y
+	cz := b.Min.Z + b.Max.Z
+	ex := b.Max.X - b.Min.X
+	ey := b.Max.Y - b.Min.Y
+	ez := b.Max.Z - b.Min.Z
+	mask = 0x3F
+	for i := range uint8(6) {
+		p := &ff[i]
+		c := p.nx*cx + p.ny*cy + p.nz*cz + p.d2
+		r := p.ax*ex + p.ay*ey + p.az*ez
+		if c+r < 0 {
+			return true, 0
+		}
+		if c-r >= 0 {
+			mask &^= uint8(1) << i
+		}
+	}
+	return false, mask
 }
 
 func (t *TerrainLOD) selectLOD(dist float64, prevLOD int) int {

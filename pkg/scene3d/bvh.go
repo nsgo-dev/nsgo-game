@@ -2,6 +2,7 @@ package scene3d
 
 import (
 	"math"
+	"math/bits"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -835,11 +836,65 @@ func (ff *fastFrustum) classifyMask(minV, maxV math3d.Vec3, activeMask uint8) (o
 	ey := maxV.Y - minV.Y
 	ez := maxV.Z - minV.Z
 	nextMask = activeMask
-	for i := range uint8(6) {
-		bit := uint8(1) << i
-		if activeMask&bit == 0 {
-			continue
+	if activeMask == 0x3F {
+		p := &ff[0]
+		c := p.nx*cx + p.ny*cy + p.nz*cz + p.d2
+		r := p.ax*ex + p.ay*ey + p.az*ez
+		if c+r < 0 {
+			return true, 0
 		}
+		if c-r >= 0 {
+			nextMask &^= 1 << 0
+		}
+		p = &ff[1]
+		c = p.nx*cx + p.ny*cy + p.nz*cz + p.d2
+		r = p.ax*ex + p.ay*ey + p.az*ez
+		if c+r < 0 {
+			return true, 0
+		}
+		if c-r >= 0 {
+			nextMask &^= 1 << 1
+		}
+		p = &ff[2]
+		c = p.nx*cx + p.ny*cy + p.nz*cz + p.d2
+		r = p.ax*ex + p.ay*ey + p.az*ez
+		if c+r < 0 {
+			return true, 0
+		}
+		if c-r >= 0 {
+			nextMask &^= 1 << 2
+		}
+		p = &ff[3]
+		c = p.nx*cx + p.ny*cy + p.nz*cz + p.d2
+		r = p.ax*ex + p.ay*ey + p.az*ez
+		if c+r < 0 {
+			return true, 0
+		}
+		if c-r >= 0 {
+			nextMask &^= 1 << 3
+		}
+		p = &ff[4]
+		c = p.nx*cx + p.ny*cy + p.nz*cz + p.d2
+		r = p.ax*ex + p.ay*ey + p.az*ez
+		if c+r < 0 {
+			return true, 0
+		}
+		if c-r >= 0 {
+			nextMask &^= 1 << 4
+		}
+		p = &ff[5]
+		c = p.nx*cx + p.ny*cy + p.nz*cz + p.d2
+		r = p.ax*ex + p.ay*ey + p.az*ez
+		if c+r < 0 {
+			return true, 0
+		}
+		if c-r >= 0 {
+			nextMask &^= 1 << 5
+		}
+		return false, nextMask
+	}
+	for m := activeMask; m != 0; m &= m - 1 {
+		i := uint8(bits.TrailingZeros8(m))
 		p := &ff[i]
 		c := p.nx*cx + p.ny*cy + p.nz*cz + p.d2
 		r := p.ax*ex + p.ay*ey + p.az*ez
@@ -847,7 +902,7 @@ func (ff *fastFrustum) classifyMask(minV, maxV math3d.Vec3, activeMask uint8) (o
 			return true, 0
 		}
 		if c-r >= 0 {
-			nextMask &^= bit
+			nextMask &^= uint8(1) << i
 		}
 	}
 	return false, nextMask
@@ -860,11 +915,8 @@ func (ff *fastFrustum) intersectsMask(minV, maxV math3d.Vec3, activeMask uint8) 
 	ex := maxV.X - minV.X
 	ey := maxV.Y - minV.Y
 	ez := maxV.Z - minV.Z
-	for i := range uint8(6) {
-		if activeMask&(uint8(1)<<i) == 0 {
-			continue
-		}
-		p := &ff[i]
+	for m := activeMask; m != 0; m &= m - 1 {
+		p := &ff[bits.TrailingZeros8(m)]
 		if p.nx*cx+p.ny*cy+p.nz*cz+p.d2+p.ax*ex+p.ay*ey+p.az*ez < 0 {
 			return false
 		}
@@ -921,17 +973,40 @@ func (b *BVH) QueryFrustum(frustum math3d.Frustum, out []BVHHandle) []BVHHandle 
 		node := &nodes[item.idx]
 
 		if item.mask == 0 {
-			if node.left == bvhNull {
-				leafIdx := node.leafIdx
-				out = append(out, BVHHandle{index: uint32(leafIdx + 1), gen: leaves[leafIdx].gen})
-				continue
-			}
-			if sp+2 <= len(stack) {
-				stack[sp] = frustumStackItem{idx: node.right, mask: 0}
-				stack[sp+1] = frustumStackItem{idx: node.left, mask: 0}
-				sp += 2
-			} else {
-				overflow = append(overflow, frustumStackItem{idx: node.right, mask: 0}, frustumStackItem{idx: node.left, mask: 0})
+			// Tight inner loop to drain an entire fully-inside subtree without
+			// per-node mask checks.
+			var inStack [64]int32
+			var inOverflow []int32
+			isp := 1
+			inStack[0] = item.idx
+			for {
+				var curIdx int32
+				if isp > 0 {
+					isp--
+					curIdx = inStack[isp]
+				} else if len(inOverflow) > 0 {
+					last := len(inOverflow) - 1
+					curIdx = inOverflow[last]
+					inOverflow = inOverflow[:last]
+				} else {
+					break
+				}
+				if curIdx != item.idx {
+					visited++
+				}
+				cn := &nodes[curIdx]
+				if cn.left == bvhNull {
+					leafIdx := cn.leafIdx
+					out = append(out, BVHHandle{index: uint32(leafIdx + 1), gen: leaves[leafIdx].gen})
+					continue
+				}
+				if isp+2 <= len(inStack) {
+					inStack[isp] = cn.right
+					inStack[isp+1] = cn.left
+					isp += 2
+				} else {
+					inOverflow = append(inOverflow, cn.right, cn.left)
+				}
 			}
 			continue
 		}

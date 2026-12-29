@@ -37,38 +37,72 @@ func particleWorkers(n, minPerWorker int) int {
 }
 
 type fastFloatCurve struct {
-	constant bool
-	linear01 bool
-	v0, v1   float32
-	dv       float32
-	curve    FloatCurve
+	mode    uint8 // 0 = fallback, 1 = constant, 2 = 2-stop linear [0,1], 3 = small linear (2..4 stops)
+	segs    uint8
+	v0, v1  float32
+	dv      float32
+	t0      float32
+	tLast   float32
+	vLast   float32
+	stopT   [3]float32 // upper T of each segment (up to 3 segments = 4 stops)
+	segBase [3]float32 // start value of each segment
+	segT0   [3]float32 // start T of each segment
+	segGrad [3]float32 // (v1 - v0) / (t1 - t0)
+	curve   FloatCurve
 }
 
 func prepFloatCurve(c FloatCurve) fastFloatCurve {
 	if len(c) == 1 {
 		return fastFloatCurve{
-			constant: true,
-			v0:       c[0].Value,
-			curve:    c,
+			mode:  1,
+			v0:    c[0].Value,
+			curve: c,
 		}
 	}
 	if len(c) == 2 && c[0].T == 0 && c[1].T == 1 && c[0].Ease == EaseLinear && !isBadFloat(c[0].Value) && !isBadFloat(c[1].Value) {
 		return fastFloatCurve{
-			linear01: true,
-			v0:       c[0].Value,
-			v1:       c[1].Value,
-			dv:       c[1].Value - c[0].Value,
-			curve:    c,
+			mode:  2,
+			v0:    c[0].Value,
+			v1:    c[1].Value,
+			dv:    c[1].Value - c[0].Value,
+			curve: c,
+		}
+	}
+	if len(c) >= 2 && len(c) <= 4 {
+		allLin := true
+		for i := range len(c) - 1 {
+			if c[i].Ease != EaseLinear || c[i+1].T <= c[i].T || isBadFloat(c[i].Value) || isBadFloat(c[i+1].Value) {
+				allLin = false
+				break
+			}
+		}
+		if allLin {
+			fc := fastFloatCurve{
+				mode:  3,
+				segs:  uint8(len(c) - 1),
+				t0:    c[0].T,
+				v0:    c[0].Value,
+				tLast: c[len(c)-1].T,
+				vLast: c[len(c)-1].Value,
+				curve: c,
+			}
+			for i := range len(c) - 1 {
+				fc.segT0[i] = c[i].T
+				fc.stopT[i] = c[i+1].T
+				fc.segBase[i] = c[i].Value
+				fc.segGrad[i] = (c[i+1].Value - c[i].Value) / (c[i+1].T - c[i].T)
+			}
+			return fc
 		}
 	}
 	return fastFloatCurve{curve: c}
 }
 
-func (f fastFloatCurve) eval(t float32) float32 {
-	if f.constant {
+func (f *fastFloatCurve) eval(t float32) float32 {
+	switch f.mode {
+	case 1:
 		return f.v0
-	}
-	if f.linear01 {
+	case 2:
 		if t <= 0 {
 			return f.v0
 		}
@@ -76,8 +110,23 @@ func (f fastFloatCurve) eval(t float32) float32 {
 			return f.v1
 		}
 		return f.v0 + f.dv*t
+	case 3:
+		if t <= f.t0 {
+			return f.v0
+		}
+		if t >= f.tLast {
+			return f.vLast
+		}
+		if t <= f.stopT[0] {
+			return f.segBase[0] + (t-f.segT0[0])*f.segGrad[0]
+		}
+		if f.segs == 2 || t <= f.stopT[1] {
+			return f.segBase[1] + (t-f.segT0[1])*f.segGrad[1]
+		}
+		return f.segBase[2] + (t-f.segT0[2])*f.segGrad[2]
+	default:
+		return f.curve.At(t)
 	}
-	return f.curve.At(t)
 }
 
 type fastColorCurve struct {
@@ -364,10 +413,20 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) math3d.AABB 
 	localMat := sp.localMat
 	hasLocalRot := sp.hasLocalRot
 
-	bounds := math3d.AABBEmpty()
+	simpleBounds := !hasSizeScale && !stretched && !needWorld
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+	bMinX, bMinY, bMinZ := posInf, posInf, posInf
+	bMaxX, bMaxY, bMaxZ := negInf, negInf, negInf
+
 	for i := start; i < end; i++ {
 		a := age[i]
-		t := clamp01(a * invLife[i])
+		t := a * invLife[i]
+		if t < 0 {
+			t = 0
+		} else if t > 1 {
+			t = 1
+		}
 		v := vel[i]
 		if hasGravity {
 			v.X += gx
@@ -386,23 +445,62 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) math3d.AABB 
 		p.Z += v.Z * dtSec
 		pos[i] = p
 
-		var sz float32
+		sz := baseSize[i]
 		if hasSizeCurve {
-			sz = baseSize[i] * sizeC.eval(t)
-		} else {
-			sz = baseSize[i]
+			sz *= sizeC.eval(t)
 		}
 		size[i] = sz
 
-		bp := p
-		if needWorld {
-			bp = e.particleWorldPosAt(i, localMat, hasLocalRot)
+		if simpleBounds {
+			if (p.X+p.Y+p.Z)*0 == 0 {
+				var r float32
+				if sz > 0 && sz*0 == 0 {
+					r = sz * invSqrt2
+				}
+				loX, hiX := p.X-r, p.X+r
+				loY, hiY := p.Y-r, p.Y+r
+				loZ, hiZ := p.Z-r, p.Z+r
+				if loX < bMinX {
+					bMinX = loX
+				}
+				if loY < bMinY {
+					bMinY = loY
+				}
+				if loZ < bMinZ {
+					bMinZ = loZ
+				}
+				if hiX > bMaxX {
+					bMaxX = hiX
+				}
+				if hiY > bMaxY {
+					bMaxY = hiY
+				}
+				if hiZ > bMaxZ {
+					bMaxZ = hiZ
+				}
+			}
+		} else {
+			bp := p
+			if needWorld {
+				bp = e.particleWorldPosAt(i, localMat, hasLocalRot)
+			}
+			var ss math3d.Vec3
+			if hasSizeScale && i < len(sizeScale) {
+				ss = sizeScale[i]
+			}
+			r := particleBoundRadius(sz, v, hasSizeScale, ss, stretched, stretchFactor, sp.stretchMin, sp.stretchMax)
+			if bp.IsFinite() {
+				if !(r >= 0) || isBadFloat(r) {
+					r = 0
+				}
+				bMinX = min(bMinX, bp.X-r)
+				bMinY = min(bMinY, bp.Y-r)
+				bMinZ = min(bMinZ, bp.Z-r)
+				bMaxX = max(bMaxX, bp.X+r)
+				bMaxY = max(bMaxY, bp.Y+r)
+				bMaxZ = max(bMaxZ, bp.Z+r)
+			}
 		}
-		var ss math3d.Vec3
-		if hasSizeScale && i < len(sizeScale) {
-			ss = sizeScale[i]
-		}
-		bounds = expandAABB(bounds, bp, particleBoundRadius(sz, v, hasSizeScale, ss, stretched, stretchFactor, sp.stretchMin, sp.stretchMax))
 
 		al := float32(1)
 		if hasAlphaCurve {
@@ -411,12 +509,17 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) math3d.AABB 
 		c := baseColor
 		if hasColorCurve {
 			c = colorC.eval(t)
-			al *= float32(c&0xff) / 255
+			al *= float32(c&0xff) * (1.0 / 255.0)
 		} else {
 			al *= baseColorAlpha
 		}
 		col[i] = c
-		alpha[i] = clamp01(al)
+		if al < 0 {
+			al = 0
+		} else if al > 1 {
+			al = 1
+		}
+		alpha[i] = al
 
 		r := initRot[i] + rotSpeed[i]*a
 		if hasRotCurve {
@@ -424,7 +527,10 @@ func (e *Emitter3D) stepFastRange(start, end int, sp *step3DParams) math3d.AABB 
 		}
 		rot[i] = r
 	}
-	return bounds
+	return math3d.AABB{
+		Min: math3d.Vec3{X: bMinX, Y: bMinY, Z: bMinZ},
+		Max: math3d.Vec3{X: bMaxX, Y: bMaxY, Z: bMaxZ},
+	}
 }
 
 func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AABB {

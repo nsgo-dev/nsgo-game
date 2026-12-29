@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"math/bits"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/quality/qualitylevel"
@@ -394,15 +395,19 @@ type foliageChunk struct {
 	count  int
 }
 
+type foliagePosRadius struct {
+	x, y, z, r float32
+}
+
 // FoliageField holds deterministically scattered, spatially chunked foliage
 // instances for fast frustum and distance culling.
 type FoliageField struct {
 	Layer      FoliageLayer
 	chunks     []foliageChunk
 	transforms []math3d.Mat4
-	radii      []float32 // per-instance world bounding radius, parallel to transforms
-	phases     []float32 // deterministic per-instance wind phase in [0, 2*pi), parallel to transforms
-	sphereDist bool      // measure draw distance from the bounding sphere (Layer.BoundingRadius > 0)
+	posRadius  []foliagePosRadius // compact 16B world position + bounding radius for cache-dense culling
+	phases     []float32          // deterministic per-instance wind phase in [0, 2*pi), parallel to transforms
+	sphereDist bool               // measure draw distance from the bounding sphere (Layer.BoundingRadius > 0)
 	bounds     math3d.AABB
 }
 
@@ -459,7 +464,7 @@ func Scatter(hm *Heightmap, layer FoliageLayer, region math3d.AABB) *FoliageFiel
 		estTotal = 2_000_000
 	}
 	field.transforms = make([]math3d.Mat4, 0, estTotal)
-	field.radii = make([]float32, 0, estTotal)
+	field.posRadius = make([]foliagePosRadius, 0, estTotal)
 	field.phases = make([]float32, 0, estTotal)
 	meshRadius := layer.BoundingRadius
 	field.sphereDist = meshRadius > 0
@@ -497,7 +502,7 @@ func Scatter(hm *Heightmap, layer FoliageLayer, region math3d.AABB) *FoliageFiel
 				mat := math3d.TRS(p, rot, math3d.Vec3{X: c.Scale, Y: c.Scale, Z: c.Scale})
 				field.transforms = append(field.transforms, mat)
 				r := c.Scale * meshRadius
-				field.radii = append(field.radii, r)
+				field.posRadius = append(field.posRadius, foliagePosRadius{x: p.X, y: p.Y, z: p.Z, r: r})
 				field.phases = append(field.phases, foliageInstancePhase(c.X, c.Z))
 
 				pad := math3d.Vec3{X: r, Y: r, Z: r}
@@ -733,8 +738,13 @@ func (f *FoliageField) CollectVisible(
 		invFadeSpan = 1 / fadeSpan
 	}
 
+	ff := makeFastFrustumPlanes(&frustum.Planes)
 	planes := frustum.Planes
 	transforms := f.transforms
+	posRadii := f.posRadius
+	phases := f.phases
+	camX, camY, camZ := camPos.X, camPos.Y, camPos.Z
+	sphereDist := f.sphereDist
 
 	for i := range f.chunks {
 		ch := &f.chunks[i]
@@ -750,8 +760,8 @@ func (f *FoliageField) CollectVisible(
 			fullyInsideFade = true
 		}
 
-		rel := classifyAABBFrustum(planes, ch.bounds)
-		if rel == frustumOutside {
+		outside, planeMask := ff.classifyBoxMask(ch.bounds)
+		if outside {
 			continue
 		}
 
@@ -766,36 +776,80 @@ func (f *FoliageField) CollectVisible(
 			}
 		}
 
-		chunkSlice := transforms[ch.start : ch.start+limit]
-		chunkRadii := f.radii[ch.start : ch.start+limit]
-		chunkPhases := f.phases[ch.start : ch.start+limit]
+		start := ch.start
+		end := start + limit
+		chunkSlice := transforms[start:end]
+		chunkPR := posRadii[start:end]
+		chunkPhases := phases[start:end]
 
 		// Fast path: entire chunk is inside frustum and inside fade start distance.
-		if rel == frustumInside && fullyInsideFade {
+		if planeMask == 0 && fullyInsideFade {
+			base := len(out)
+			if cap(out) < base+limit {
+				grown := make([]FoliageInstance, base+limit, max(cap(out)*2, base+limit))
+				copy(grown, out)
+				out = grown
+			} else {
+				out = out[:base+limit]
+			}
+			dst := out[base : base+limit]
 			for j := range chunkSlice {
-				out = append(out, FoliageInstance{
+				dst[j] = FoliageInstance{
 					Transform: chunkSlice[j],
 					Fade:      1,
+					Phase:     chunkPhases[j],
+				}
+			}
+			continue
+		}
+
+		// Distance and fade use the nearest point of each instance's bounding sphere
+		// when the layer has a BoundingRadius, otherwise its pivot.
+		if !sphereDist && hasMaxDist {
+			for j := range chunkPR {
+				pr := chunkPR[j]
+				dx := pr.x - camX
+				dy := pr.y - camY
+				dz := pr.z - camZ
+				d2 := dx*dx + dy*dy + dz*dz
+				if d2 >= maxDistSq {
+					continue
+				}
+				if planeMask != 0 && !sphereInFrustumMask(&planes, planeMask, pr.x, pr.y, pr.z, -pr.r) {
+					continue
+				}
+				fade := float32(1)
+				if d2 > fadeStartSq {
+					if invFadeSpan == 0 {
+						continue
+					}
+					t := (float32(math.Sqrt(float64(d2))) - fadeStart) * invFadeSpan
+					if t < 0 {
+						t = 0
+					} else if t > 1 {
+						t = 1
+					}
+					fade = 1 - t*t*(3-2*t)
+				}
+				out = append(out, FoliageInstance{
+					Transform: chunkSlice[j],
+					Fade:      fade,
 					Phase:     chunkPhases[j],
 				})
 			}
 			continue
 		}
 
-		// Distance and fade use the nearest point of each instance's bounding sphere when the layer has a BoundingRadius, otherwise its pivot.
-		for j := range chunkSlice {
-			m := &chunkSlice[j]
-			r := chunkRadii[j]
-			px, py, pz := m[12], m[13], m[14]
-
+		for j := range chunkPR {
+			pr := chunkPR[j]
 			fade := float32(1)
 			if hasMaxDist {
-				dx := px - camPos.X
-				dy := py - camPos.Y
-				dz := pz - camPos.Z
+				dx := pr.x - camX
+				dy := pr.y - camY
+				dz := pr.z - camZ
 				reach := float32(0)
-				if f.sphereDist {
-					reach = r
+				if sphereDist {
+					reach = pr.r
 				}
 				var ok bool
 				fade, ok = instanceFade(dx*dx+dy*dy+dz*dz, reach, maxDist, fadeStart, invFadeSpan)
@@ -804,11 +858,11 @@ func (f *FoliageField) CollectVisible(
 				}
 			}
 
-			if rel != frustumInside && !sphereInFrustumPlanes(planes, px, py, pz, -r) {
+			if planeMask != 0 && !sphereInFrustumMask(&planes, planeMask, pr.x, pr.y, pr.z, -pr.r) {
 				continue
 			}
 			out = append(out, FoliageInstance{
-				Transform: *m,
+				Transform: chunkSlice[j],
 				Fade:      fade,
 				Phase:     chunkPhases[j],
 			})
@@ -894,8 +948,10 @@ func (f *FoliageField) CollectVisibleTiers(
 
 	impMaxSq := impMax * impMax
 	meshFadeStartSq := meshFadeStart * meshFadeStart
+	ff := makeFastFrustumPlanes(&frustum.Planes)
 	planes := frustum.Planes
 	transforms := f.transforms
+	posRadii := f.posRadius
 
 	for i := range f.chunks {
 		ch := &f.chunks[i]
@@ -904,8 +960,8 @@ func (f *FoliageField) CollectVisibleTiers(
 			continue
 		}
 
-		rel := classifyAABBFrustum(planes, ch.bounds)
-		if rel == frustumOutside {
+		outside, planeMask := ff.classifyBoxMask(ch.bounds)
+		if outside {
 			continue
 		}
 
@@ -921,44 +977,51 @@ func (f *FoliageField) CollectVisibleTiers(
 		}
 
 		chunkSlice := transforms[ch.start : ch.start+limit]
-		chunkRadii := f.radii[ch.start : ch.start+limit]
+		chunkPR := posRadii[ch.start : ch.start+limit]
 		chunkPhases := f.phases[ch.start : ch.start+limit]
 
 		// Fast path: entire chunk is inside frustum and strictly within full-3D near range.
-		if rel == frustumInside && fullEnd > 0 && maxD2 <= meshFadeStartSq {
+		if planeMask == 0 && fullEnd > 0 && maxD2 <= meshFadeStartSq {
+			base := len(meshOut)
+			if cap(meshOut) < base+limit {
+				grown := make([]FoliageInstance, base+limit, max(cap(meshOut)*2, base+limit))
+				copy(grown, meshOut)
+				meshOut = grown
+			} else {
+				meshOut = meshOut[:base+limit]
+			}
+			dst := meshOut[base : base+limit]
 			for j := range chunkSlice {
-				meshOut = append(meshOut, FoliageInstance{
+				dst[j] = FoliageInstance{
 					Transform: chunkSlice[j],
 					Fade:      1,
 					Phase:     chunkPhases[j],
-				})
+				}
 			}
 			continue
 		}
 
-		for j := range chunkSlice {
-			m := &chunkSlice[j]
-			r := chunkRadii[j]
-			px, py, pz := m[12], m[13], m[14]
-
-			dx := px - camPos.X
-			dy := py - camPos.Y
-			dz := pz - camPos.Z
+		for j := range chunkPR {
+			pr := chunkPR[j]
+			dx := pr.x - camPos.X
+			dy := pr.y - camPos.Y
+			dz := pr.z - camPos.Z
 			d2 := dx*dx + dy*dy + dz*dz
 
 			reach := float32(0)
 			if f.sphereDist {
-				reach = r
+				reach = pr.r
 			}
 			farLimit := impMax + reach
 			if d2 >= farLimit*farLimit {
 				continue
 			}
 
-			if rel != frustumInside && !sphereInFrustumPlanes(planes, px, py, pz, -r) {
+			if planeMask != 0 && !sphereInFrustumMask(&planes, planeMask, pr.x, pr.y, pr.z, -pr.r) {
 				continue
 			}
 
+			m := &chunkSlice[j]
 			dist := float32(math.Sqrt(float64(d2))) - reach
 			if dist < 0 {
 				dist = 0
@@ -1058,8 +1121,10 @@ func (f *FoliageField) CollectOutsideFrustum(
 		invFadeSpan = 1 / fadeSpan
 	}
 
+	ff := makeFastFrustumPlanes(&frustum.Planes)
 	planes := frustum.Planes
 	transforms := f.transforms
+	posRadii := f.posRadius
 
 	for i := range f.chunks {
 		ch := &f.chunks[i]
@@ -1075,8 +1140,8 @@ func (f *FoliageField) CollectOutsideFrustum(
 			fullyInsideFade = true
 		}
 
-		rel := classifyAABBFrustum(planes, ch.bounds)
-		if rel == frustumInside {
+		outside, planeMask := ff.classifyBoxMask(ch.bounds)
+		if !outside && planeMask == 0 {
 			// Every instance in this chunk was already emitted by CollectVisible.
 			continue
 		}
@@ -1093,34 +1158,41 @@ func (f *FoliageField) CollectOutsideFrustum(
 		}
 
 		chunkSlice := transforms[ch.start : ch.start+limit]
-		chunkRadii := f.radii[ch.start : ch.start+limit]
+		chunkPR := posRadii[ch.start : ch.start+limit]
 		chunkPhases := f.phases[ch.start : ch.start+limit]
 
 		// Fast path: entire chunk is outside the frustum and inside fade start distance.
-		if rel == frustumOutside && fullyInsideFade {
+		if outside && fullyInsideFade {
+			base := len(out)
+			if cap(out) < base+limit {
+				grown := make([]FoliageInstance, base+limit, max(cap(out)*2, base+limit))
+				copy(grown, out)
+				out = grown
+			} else {
+				out = out[:base+limit]
+			}
+			dst := out[base : base+limit]
 			for j := range chunkSlice {
-				out = append(out, FoliageInstance{
+				dst[j] = FoliageInstance{
 					Transform: chunkSlice[j],
 					Fade:      1,
 					Phase:     chunkPhases[j],
-				})
+				}
 			}
 			continue
 		}
 
-		for j := range chunkSlice {
-			m := &chunkSlice[j]
-			r := chunkRadii[j]
-			px, py, pz := m[12], m[13], m[14]
+		for j := range chunkPR {
+			pr := chunkPR[j]
 
 			fade := float32(1)
 			if hasMaxDist {
-				dx := px - camPos.X
-				dy := py - camPos.Y
-				dz := pz - camPos.Z
+				dx := pr.x - camPos.X
+				dy := pr.y - camPos.Y
+				dz := pr.z - camPos.Z
 				reach := float32(0)
 				if f.sphereDist {
-					reach = r
+					reach = pr.r
 				}
 				var ok bool
 				fade, ok = instanceFade(dx*dx+dy*dy+dz*dz, reach, maxDist, fadeStart, invFadeSpan)
@@ -1129,12 +1201,12 @@ func (f *FoliageField) CollectOutsideFrustum(
 				}
 			}
 
-			if rel == frustumIntersect && sphereInFrustumPlanes(planes, px, py, pz, -r) {
+			if !outside && sphereInFrustumMask(&planes, planeMask, pr.x, pr.y, pr.z, -pr.r) {
 				// Already emitted by CollectVisible.
 				continue
 			}
 			out = append(out, FoliageInstance{
-				Transform: *m,
+				Transform: chunkSlice[j],
 				Fade:      fade,
 				Phase:     chunkPhases[j],
 			})
@@ -1218,6 +1290,16 @@ func classifyAABBFrustum(planes [6]math3d.Plane, b math3d.AABB) frustumRelation 
 		return frustumIntersect
 	}
 	return frustumInside
+}
+
+func sphereInFrustumMask(planes *[6]math3d.Plane, mask uint8, x, y, z, negR float32) bool {
+	for m := mask; m != 0; m &= m - 1 {
+		pl := &planes[bits.TrailingZeros8(m)]
+		if pl.Normal.X*x+pl.Normal.Y*y+pl.Normal.Z*z+pl.D < negR {
+			return false
+		}
+	}
+	return true
 }
 
 func sphereInFrustumPlanes(planes [6]math3d.Plane, x, y, z, negR float32) bool {

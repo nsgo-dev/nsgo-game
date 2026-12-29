@@ -237,7 +237,7 @@ func (w *World) collectActiveAreaTriggers() []activeAreaEntry {
 		}
 		ws := p.worldShape
 		wb := p.worldBounds
-		if b.Pos != p.cachedPos || b.Rot != p.cachedRot || !shapesEqual(b.Shape, p.cachedShape) {
+		if b.Pos != p.cachedPos || b.Rot != p.cachedRot || !shapesEqual(&b.Shape, &p.cachedShape) {
 			ws = b.WorldShape()
 			wb = ws.Bounds()
 		}

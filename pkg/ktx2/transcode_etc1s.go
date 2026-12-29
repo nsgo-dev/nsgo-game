@@ -475,36 +475,54 @@ func writeETC1SBlockToBC7(dst []byte, ep etc1sEndpoint, sel etc1sSelector, meta 
 	hi := [4]uint8{pal[meta.maxSel][0], pal[meta.maxSel][1], pal[meta.maxSel][2], aPal[aMeta.maxSel]}
 
 	var cMap, aMap [4]uint8
-	for s := meta.minSel; s <= meta.maxSel; s++ {
-		c := pal[s]
-		bestK := uint8(0)
-		bestD := math.MaxInt
-		for k, w := range bc7Weights2 {
-			r := ((64-w)*int(lo[0]) + w*int(hi[0]) + 32) >> 6
-			g := ((64-w)*int(lo[1]) + w*int(hi[1]) + 32) >> 6
-			b := ((64-w)*int(lo[2]) + w*int(hi[2]) + 32) >> 6
-			dr, dg, db := int(c[0])-r, int(c[1])-g, int(c[2])-b
-			d := dr*dr + dg*dg + db*db
-			if d < bestD {
-				bestD = d
-				bestK = uint8(k)
+	cMap[meta.minSel] = 0
+	cMap[meta.maxSel] = 3
+	if meta.minSel+1 < meta.maxSel {
+		r1 := ((64-21)*int(lo[0]) + 21*int(hi[0]) + 32) >> 6
+		g1 := ((64-21)*int(lo[1]) + 21*int(hi[1]) + 32) >> 6
+		b1 := ((64-21)*int(lo[2]) + 21*int(hi[2]) + 32) >> 6
+		r2 := ((64-43)*int(lo[0]) + 43*int(hi[0]) + 32) >> 6
+		g2 := ((64-43)*int(lo[1]) + 43*int(hi[1]) + 32) >> 6
+		b2 := ((64-43)*int(lo[2]) + 43*int(hi[2]) + 32) >> 6
+		for s := meta.minSel + 1; s < meta.maxSel; s++ {
+			c := pal[s]
+			cr, cg, cb := int(c[0]), int(c[1]), int(c[2])
+			d0 := (cr-int(lo[0]))*(cr-int(lo[0])) + (cg-int(lo[1]))*(cg-int(lo[1])) + (cb-int(lo[2]))*(cb-int(lo[2]))
+			bestK, bestD := uint8(0), d0
+			if d1 := (cr-r1)*(cr-r1) + (cg-g1)*(cg-g1) + (cb-b1)*(cb-b1); d1 < bestD {
+				bestK, bestD = 1, d1
 			}
+			if d2 := (cr-r2)*(cr-r2) + (cg-g2)*(cg-g2) + (cb-b2)*(cb-b2); d2 < bestD {
+				bestK, bestD = 2, d2
+			}
+			if d3 := (cr-int(hi[0]))*(cr-int(hi[0])) + (cg-int(hi[1]))*(cg-int(hi[1])) + (cb-int(hi[2]))*(cb-int(hi[2])); d3 < bestD {
+				bestK = 3
+			}
+			cMap[s] = bestK
 		}
-		cMap[s] = bestK
 	}
-	for s := aMeta.minSel; s <= aMeta.maxSel; s++ {
-		a := int(aPal[s])
-		bestK := uint8(0)
-		bestD := math.MaxInt
-		for k, w := range bc7Weights2 {
-			va := ((64-w)*int(lo[3]) + w*int(hi[3]) + 32) >> 6
-			d := a - va
-			if d*d < bestD {
-				bestD = d * d
-				bestK = uint8(k)
+	aMap[aMeta.minSel] = 0
+	aMap[aMeta.maxSel] = 3
+	if aMeta.minSel+1 < aMeta.maxSel {
+		a0, a3 := int(lo[3]), int(hi[3])
+		a1 := ((64-21)*a0 + 21*a3 + 32) >> 6
+		a2 := ((64-43)*a0 + 43*a3 + 32) >> 6
+		for s := aMeta.minSel + 1; s < aMeta.maxSel; s++ {
+			a := int(aPal[s])
+			d0 := a - a0
+			d0 *= d0
+			bestK, bestD := uint8(0), d0
+			if d1 := (a - a1) * (a - a1); d1 < bestD {
+				bestK, bestD = 1, d1
 			}
+			if d2 := (a - a2) * (a - a2); d2 < bestD {
+				bestK, bestD = 2, d2
+			}
+			if d3 := (a - a3) * (a - a3); d3 < bestD {
+				bestK = 3
+			}
+			aMap[s] = bestK
 		}
-		aMap[s] = bestK
 	}
 
 	var w0, w1 [16]uint8

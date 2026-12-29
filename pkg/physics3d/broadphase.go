@@ -963,9 +963,11 @@ type bpProxy struct {
 	cachedTrigger   bool
 	hasTriggerChild bool
 	changedThisStep bool
+	shapeCached     bool
 	cachedShape     Shape
 	worldShape      Shape
 	worldBounds     Box
+	tightBounds     aabbBounds
 	triMeshCache    *triMeshWorldCache
 	prevPos         Vec3
 	prevRot         Quat
@@ -1022,7 +1024,7 @@ type broadphase3D struct {
 	bruteForce bool
 }
 
-func shapesEqual(a, b Shape) bool {
+func shapesEqual(a, b *Shape) bool {
 	if a.Kind != b.Kind {
 		return false
 	}
@@ -1048,11 +1050,11 @@ func shapesEqual(a, b Shape) bool {
 			return false
 		}
 		for i := range a.Children {
-			ca, cb := a.Children[i], b.Children[i]
+			ca, cb := &a.Children[i], &b.Children[i]
 			if ca.Offset != cb.Offset || ca.Rot != cb.Rot ||
 				ca.Mass != cb.Mass || ca.Density != cb.Density ||
 				ca.Trigger != cb.Trigger || ca.Layer != cb.Layer || ca.Mask != cb.Mask ||
-				!shapesEqual(ca.Shape, cb.Shape) {
+				!shapesEqual(&ca.Shape, &cb.Shape) {
 				return false
 			}
 		}
@@ -1205,11 +1207,13 @@ func (bp *broadphase3D) insertBodyEntry(b *Body, order int) {
 	wb := refitProxyTriMesh(&tmCache, ws)
 	isDyn := bodyIsBroadphaseDynamic(b)
 	nodeID := aabbNullNode
+	var tight aabbBounds
 	if boxIsFinite(wb) {
+		tight = aabbBoundsFromBox(wb, 0)
 		if isDyn {
 			nodeID = bp.dynamicTree.createProxy(aabbBoundsFromBox(wb, broadphaseDynamicMargin), pid)
 		} else if !bp.staticDirty {
-			nodeID = bp.staticTree.createProxy(aabbBoundsFromBox(wb, 0), pid)
+			nodeID = bp.staticTree.createProxy(tight, pid)
 			bp.staticEdits++
 			if bp.staticEdits >= 64 && bp.staticEdits*4 >= len(bp.bodyProxies)+1 {
 				bp.staticDirty = true
@@ -1228,9 +1232,11 @@ func (bp *broadphase3D) insertBodyEntry(b *Body, order int) {
 		inDynamic:       isDyn,
 		cachedTrigger:   b.IsTrigger,
 		hasTriggerChild: shapeHasTriggerChild(b.Shape),
+		shapeCached:     true,
 		cachedShape:     cloneShape(b.Shape),
 		worldShape:      ws,
 		worldBounds:     wb,
+		tightBounds:     tight,
 		triMeshCache:    tmCache,
 	}
 	bp.bodyProxies = append(bp.bodyProxies, pid)
@@ -1469,12 +1475,18 @@ func (bp *broadphase3D) updateBodyProxy(pid int32, disp Vec3) {
 	p.cachedLayer = b.Layer
 	p.cachedMask = b.Mask
 	p.cachedTrigger = b.IsTrigger
-	p.hasTriggerChild = shapeHasTriggerChild(b.Shape)
-	p.cachedShape = cloneShape(b.Shape)
+	if !p.shapeCached || !shapesEqual(&b.Shape, &p.cachedShape) {
+		p.hasTriggerChild = shapeHasTriggerChild(b.Shape)
+		p.cachedShape = cloneShape(b.Shape)
+		p.shapeCached = true
+	}
 	p.worldShape = ws
 	p.worldBounds = wb
 
 	finite := boxIsFinite(wb)
+	if finite {
+		p.tightBounds = aabbBoundsFromBox(wb, 0)
+	}
 	if p.inDynamic != wantDyn {
 		if p.inDynamic {
 			bp.dynamicTree.destroyProxy(p.nodeID)
@@ -1483,7 +1495,7 @@ func (bp *broadphase3D) updateBodyProxy(pid int32, disp Vec3) {
 			if bp.staticDirty || !finite {
 				p.nodeID = aabbNullNode
 			} else {
-				p.nodeID = bp.staticTree.createProxy(aabbBoundsFromBox(wb, 0), pid)
+				p.nodeID = bp.staticTree.createProxy(p.tightBounds, pid)
 			}
 		} else {
 			if !bp.staticDirty {
@@ -1510,7 +1522,7 @@ func (bp *broadphase3D) updateBodyProxy(pid int32, disp Vec3) {
 		return
 	}
 
-	tight := aabbBoundsFromBox(wb, 0)
+	tight := p.tightBounds
 	if p.inDynamic {
 		if p.nodeID == aabbNullNode {
 			p.nodeID = bp.dynamicTree.createProxy(aabbBoundsFromBox(wb, broadphaseDynamicMargin), pid)
@@ -1542,7 +1554,7 @@ func (bp *broadphase3D) syncAllBodies(w *World) {
 			b.Layer == p.cachedLayer &&
 			b.Mask == p.cachedMask &&
 			b.IsTrigger == p.cachedTrigger &&
-			shapesEqual(b.Shape, p.cachedShape) {
+			shapesEqual(&b.Shape, &p.cachedShape) {
 			if !p.inDynamic && (b.movedSinceStep() || !b.havePose || p.changedThisStep) {
 				bp.movedStatics = append(bp.movedStatics, pid)
 			}
@@ -1578,14 +1590,18 @@ func (bp *broadphase3D) syncDynamicBodies(w *World, prevPos []Vec3) {
 			}
 			continue
 		}
-		if b.Pos == p.cachedPos && b.Rot == p.cachedRot && shapesEqual(b.Shape, p.cachedShape) {
+		if b.Pos == p.cachedPos && b.Rot == p.cachedRot && shapesEqual(&b.Shape, &p.cachedShape) {
 			if hasPrev && !b.Static && !b.Kinematic && !b.Sleeping &&
 				(!sameVec3Bits(b.Pos, p.cachedPos) || !sameQuatBits(b.Rot, p.cachedRot)) {
 				ws := b.WorldShape()
+				wb := refitProxyTriMesh(&p.triMeshCache, ws)
 				p.cachedPos = b.Pos
 				p.cachedRot = b.Rot
 				p.worldShape = ws
-				p.worldBounds = refitProxyTriMesh(&p.triMeshCache, ws)
+				p.worldBounds = wb
+				if boxIsFinite(wb) {
+					p.tightBounds = aabbBoundsFromBox(wb, 0)
+				}
 			}
 			di++
 			continue
@@ -1637,72 +1653,144 @@ func (bp *broadphase3D) findBodyPairs() []bpBodyPair {
 	statRoot := bp.staticTree.root
 	proxies := bp.proxies
 	var stackBuf [64]int32
+	var overflow []int32
+	hasDynTree := len(dynNodes) > 0 && dynRoot != aabbNullNode
+	hasStatTree := len(statNodes) > 0 && statRoot != aabbNullNode
 	for _, pid := range bp.dynamicList {
 		p := &proxies[pid]
 		if !proxyNeedsQuery(p) {
 			continue
 		}
 		idxA := p.order
-		queryBounds := aabbBoundsFromBox(p.worldBounds, 0)
+		qb := p.tightBounds
+		if p.nodeID == aabbNullNode {
+			qb = aabbBoundsFromBox(p.worldBounds, 0)
+		}
+		qMinX, qMinY, qMinZ := qb.min.X, qb.min.Y, qb.min.Z
+		qMaxX, qMaxY, qMaxZ := qb.max.X, qb.max.Y, qb.max.Z
 
-		if len(dynNodes) > 0 && dynRoot != aabbNullNode && aabbBoundsOverlap(dynNodes[dynRoot].bounds, queryBounds) {
-			stack := append(stackBuf[:0], dynRoot)
-			for len(stack) > 0 {
-				id := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				n := &dynNodes[id]
-				if n.child1 == aabbNullNode {
-					q := &proxies[n.payload]
-					idxB := q.order
-					if idxA != idxB {
-						if proxyNeedsQuery(q) {
-							if idxA < idxB {
+		if hasDynTree {
+			rb := &dynNodes[dynRoot].bounds
+			if rb.min.X <= qMaxX && rb.max.X >= qMinX &&
+				rb.min.Y <= qMaxY && rb.max.Y >= qMinY &&
+				rb.min.Z <= qMaxZ && rb.max.Z >= qMinZ {
+				sp := 1
+				stackBuf[0] = dynRoot
+				overflow = overflow[:0]
+				for {
+					var id int32
+					if len(overflow) > 0 {
+						last := len(overflow) - 1
+						id = overflow[last]
+						overflow = overflow[:last]
+					} else if sp > 0 {
+						sp--
+						id = stackBuf[sp]
+					} else {
+						break
+					}
+					n := &dynNodes[id]
+					if n.child1 == aabbNullNode {
+						q := &proxies[n.payload]
+						idxB := q.order
+						if idxA != idxB {
+							if proxyNeedsQuery(q) {
+								if idxA < idxB {
+									bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+								}
+							} else if idxA < idxB {
 								bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+							} else {
+								bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxB, j: idxA})
 							}
-						} else if idxA < idxB {
-							bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+						}
+						continue
+					}
+					c2 := n.child2
+					b2 := &dynNodes[c2].bounds
+					if b2.min.X <= qMaxX && b2.max.X >= qMinX &&
+						b2.min.Y <= qMaxY && b2.max.Y >= qMinY &&
+						b2.min.Z <= qMaxZ && b2.max.Z >= qMinZ {
+						if sp < len(stackBuf) {
+							stackBuf[sp] = c2
+							sp++
 						} else {
-							bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxB, j: idxA})
+							overflow = append(overflow, c2)
 						}
 					}
-					continue
-				}
-				c2 := n.child2
-				if aabbBoundsOverlap(dynNodes[c2].bounds, queryBounds) {
-					stack = append(stack, c2)
-				}
-				c1 := n.child1
-				if aabbBoundsOverlap(dynNodes[c1].bounds, queryBounds) {
-					stack = append(stack, c1)
+					c1 := n.child1
+					b1 := &dynNodes[c1].bounds
+					if b1.min.X <= qMaxX && b1.max.X >= qMinX &&
+						b1.min.Y <= qMaxY && b1.max.Y >= qMinY &&
+						b1.min.Z <= qMaxZ && b1.max.Z >= qMinZ {
+						if sp < len(stackBuf) {
+							stackBuf[sp] = c1
+							sp++
+						} else {
+							overflow = append(overflow, c1)
+						}
+					}
 				}
 			}
 		}
 
-		if len(statNodes) > 0 && statRoot != aabbNullNode && aabbBoundsOverlap(statNodes[statRoot].bounds, queryBounds) {
-			stack := append(stackBuf[:0], statRoot)
-			for len(stack) > 0 {
-				id := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				n := &statNodes[id]
-				if n.child1 == aabbNullNode {
-					q := &proxies[n.payload]
-					if q.kind == bpKindBody {
-						idxB := q.order
-						if idxA < idxB {
-							bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+		if hasStatTree {
+			rb := &statNodes[statRoot].bounds
+			if rb.min.X <= qMaxX && rb.max.X >= qMinX &&
+				rb.min.Y <= qMaxY && rb.max.Y >= qMinY &&
+				rb.min.Z <= qMaxZ && rb.max.Z >= qMinZ {
+				sp := 1
+				stackBuf[0] = statRoot
+				overflow = overflow[:0]
+				for {
+					var id int32
+					if len(overflow) > 0 {
+						last := len(overflow) - 1
+						id = overflow[last]
+						overflow = overflow[:last]
+					} else if sp > 0 {
+						sp--
+						id = stackBuf[sp]
+					} else {
+						break
+					}
+					n := &statNodes[id]
+					if n.child1 == aabbNullNode {
+						q := &proxies[n.payload]
+						if q.kind == bpKindBody {
+							idxB := q.order
+							if idxA < idxB {
+								bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+							} else {
+								bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxB, j: idxA})
+							}
+						}
+						continue
+					}
+					c2 := n.child2
+					b2 := &statNodes[c2].bounds
+					if b2.min.X <= qMaxX && b2.max.X >= qMinX &&
+						b2.min.Y <= qMaxY && b2.max.Y >= qMinY &&
+						b2.min.Z <= qMaxZ && b2.max.Z >= qMinZ {
+						if sp < len(stackBuf) {
+							stackBuf[sp] = c2
+							sp++
 						} else {
-							bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxB, j: idxA})
+							overflow = append(overflow, c2)
 						}
 					}
-					continue
-				}
-				c2 := n.child2
-				if aabbBoundsOverlap(statNodes[c2].bounds, queryBounds) {
-					stack = append(stack, c2)
-				}
-				c1 := n.child1
-				if aabbBoundsOverlap(statNodes[c1].bounds, queryBounds) {
-					stack = append(stack, c1)
+					c1 := n.child1
+					b1 := &statNodes[c1].bounds
+					if b1.min.X <= qMaxX && b1.max.X >= qMinX &&
+						b1.min.Y <= qMaxY && b1.max.Y >= qMinY &&
+						b1.min.Z <= qMaxZ && b1.max.Z >= qMinZ {
+						if sp < len(stackBuf) {
+							stackBuf[sp] = c1
+							sp++
+						} else {
+							overflow = append(overflow, c1)
+						}
+					}
 				}
 			}
 		}
