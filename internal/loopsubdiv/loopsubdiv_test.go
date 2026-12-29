@@ -734,6 +734,29 @@ func (e *hashMismatchError) Error() string {
 	return "output hash mismatch: got " + e.got + ", want " + e.want
 }
 
+func TestSubdivScratchCacheBound(t *testing.T) {
+	subdivScratchCache.Store(nil)
+	in := makeBenchSphere(12, 8, true)
+	_ = Subdivide(in, 2)
+	cached := subdivScratchCache.Load()
+	if cached == nil {
+		t.Fatal("expected normal-sized scratch to be retained in cache")
+	}
+	if b := subdivScratchBytes(cached); b > maxRetainedSubdivScratchBytes {
+		t.Fatalf("retained scratch %d bytes exceeds bound %d", b, maxRetainedSubdivScratchBytes)
+	}
+
+	// Verify oversized scratch is rejected from the persistent cache slot.
+	subdivScratchCache.Store(nil)
+	oversized := &subdivScratch{
+		edges: make([]loopEdgeInfo, maxRetainedSubdivScratchBytes/16+1),
+	}
+	putSubdivScratch(oversized)
+	if subdivScratchCache.Load() != nil {
+		t.Fatal("oversized scratch should not be retained in persistent cache slot")
+	}
+}
+
 func BenchmarkSubdivideStaticLevel1(b *testing.B) {
 	in := makeBenchSphere(40, 24, false)
 	b.ReportAllocs()
