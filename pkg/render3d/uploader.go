@@ -283,6 +283,7 @@ type uploadJob struct {
 	// Decode callbacks (exactly one populated by kind).
 	decodeMesh        func(context.Context) (Mesh, error)
 	decodeColoredMesh func(context.Context) (ColoredMesh, error)
+	decodeImage       func(context.Context) (image.Image, error)
 	decodeTexture     func(context.Context) (PixelBuffer, error)
 	decodeRawBuf      func(context.Context) (RawBufferUpload, error)
 	decodeRawTex      func(context.Context) (RawTextureUpload, error)
@@ -318,6 +319,7 @@ type uploadJob struct {
 	// texRequested is the format the pixels asked for (GPUTexture.RequestedFormat), which texDesc.Format differs from after a fallback.
 	texRequested gpu.TextureFormat
 	mips         []packedMip
+	pooledBufs   []*[]byte
 
 	// GPU upload state (touched only on engine goroutine in Step / Close).
 	allocated      bool
@@ -353,8 +355,13 @@ func (j *uploadJob) releaseStaging() {
 	j.groups = nil
 	j.rawBufBytes = nil
 	j.mips = nil
+	for _, bp := range j.pooledBufs {
+		putMipScratch(bp)
+	}
+	j.pooledBufs = nil
 	j.decodeMesh = nil
 	j.decodeColoredMesh = nil
+	j.decodeImage = nil
 	j.decodeTexture = nil
 	j.decodeRawBuf = nil
 	j.decodeRawTex = nil
@@ -669,19 +676,18 @@ func (u *Uploader) QueueColoredMesh(ctx context.Context, priority UploadPriority
 //
 // onReady is called as [Uploader.QueueMesh] describes.
 func (u *Uploader) QueueTexture(ctx context.Context, priority UploadPriority, decode func(context.Context) (image.Image, error), onReady func(*GPUTexture, error), opts TextureUpload) *UploadHandle {
-	if decode == nil {
-		return u.QueueTexturePixels(ctx, priority, nil, onReady, opts)
+	job := &uploadJob{
+		kind:        kindTexture,
+		priority:    priority,
+		decodeImage: decode,
+		texOpts:     opts,
+		onTexReady:  onReady,
+		heapIdx:     -1,
 	}
-	return u.QueueTexturePixels(ctx, priority, func(ctx context.Context) (PixelBuffer, error) {
-		img, err := decode(ctx)
-		if err != nil {
-			return PixelBuffer{}, err
-		}
-		if !opts.Precision.Valid() || (opts.Precision != TexturePrecision8 && highPrecisionImage(img)) {
-			return imagePixelBuffer(img, opts.Precision)
-		}
-		return PixelBufferFromImageRGBA8(img)
-	}, onReady, opts)
+	if decode == nil {
+		return u.reject(job, fmt.Errorf("%w: nil decode function", ErrInvalidTexture))
+	}
+	return u.enqueue(ctx, job)
 }
 
 // QueueTexturePixels is [Uploader.QueueTexture] for raw [PixelBuffer] data, matching [UploadTexturePixels]: the buffer is validated, RG8 or R8 data keeps its format, and float data falls back to the format [UploadTexturePixels] would choose on a device without it. The decoded buffer's Pixels must not change until the handle is done.
@@ -935,14 +941,55 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		return nil
 
 	case kindTexture:
-		buf, err := job.decodeTexture(job.ctx)
+		var (
+			buf PixelBuffer
+			err error
+		)
+		if job.decodeImage != nil {
+			img, derr := job.decodeImage(job.ctx)
+			if derr != nil {
+				return derr
+			}
+			if err := job.ctx.Err(); err != nil {
+				return contextUploadError(err, job.handle.canceled.Load())
+			}
+			dec, owned, uerr := unpackedOwned(img)
+			if uerr != nil {
+				return uerr
+			}
+			if err := job.ctx.Err(); err != nil {
+				return contextUploadError(err, job.handle.canceled.Load())
+			}
+			if !job.texOpts.Precision.Valid() {
+				return fmt.Errorf("%w: unknown texture precision %s", ErrInvalidTexture, job.texOpts.Precision)
+			}
+			if job.texOpts.Precision != TexturePrecision8 && highPrecisionImage(dec) {
+				buf, err = imagePixelBuffer(dec, job.texOpts.Precision)
+			} else {
+				var bounds image.Rectangle
+				bounds, err = imageUploadBounds(dec)
+				if err == nil {
+					if owned && pixelBufferCanReuseOwned(dec, bounds) {
+						buf = pixelBufferRGBA8Into(nil, dec, bounds, true)
+					} else {
+						bp, dst := getMipScratch(bounds.Dx() * bounds.Dy() * 4)
+						if bp != nil {
+							job.pooledBufs = append(job.pooledBufs, bp)
+						}
+						buf = pixelBufferRGBA8Into(dst, dec, bounds, false)
+					}
+				}
+			}
+		} else {
+			buf, err = job.decodeTexture(job.ctx)
+		}
 		if err != nil {
 			return err
 		}
 		if err := job.ctx.Err(); err != nil {
 			return contextUploadError(err, job.handle.canceled.Load())
 		}
-		desc, requested, mips, err := packPixelTexture(job.ctx, u.dev, buf, job.texOpts)
+		desc, requested, mips, err := packPixelTexture(job.ctx, u.dev, buf, job.texOpts, &job.pooledBufs)
 		if err != nil {
 			return err
 		}
@@ -1667,8 +1714,22 @@ func (u *Uploader) Close() error {
 	return nil
 }
 
+// pixelBufferCanReuseOwned reports whether an owned, freshly decoded image can
+// have its Pix backing slice reused directly as a tightly packed RGBA8 PixelBuffer.
+func pixelBufferCanReuseOwned(img image.Image, bounds image.Rectangle) bool {
+	rowBytes := bounds.Dx() * 4
+	total := rowBytes * bounds.Dy()
+	switch src := img.(type) {
+	case *image.NRGBA:
+		return src.Stride == rowBytes && bounds.Min == src.Rect.Min && len(src.Pix) >= total
+	case *image.RGBA:
+		return src.Stride == rowBytes && bounds.Min == src.Rect.Min && len(src.Pix) >= total
+	}
+	return false
+}
+
 // packPixelTexture validates buf and builds the texture description, requested format and mip levels [UploadTexturePixels] would upload for it on dev: the same format, label, mip count and CPU mip chain.
-func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opts TextureUpload) (gpu.TextureDesc, gpu.TextureFormat, []packedMip, error) {
+func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opts TextureUpload, pooledBufs *[]*[]byte) (gpu.TextureDesc, gpu.TextureFormat, []packedMip, error) {
 	if err := buf.Validate(); err != nil {
 		return gpu.TextureDesc{}, 0, nil, err
 	}
@@ -1721,22 +1782,56 @@ func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opt
 		}
 		return desc, requested, mips, nil
 	}
+	rowBytes := w * bpp
 	stride := buf.Stride
 	if stride == 0 {
-		stride = w * bpp
+		stride = rowBytes
 	}
 	srgb := format.IsSRGB()
 	mips := make([]packedMip, 0, mipLevels)
-	cur := packPixelRows(buf.Pixels, w, h, bpp, stride)
+	var cur []byte
+	if stride == rowBytes {
+		cur = buf.Pixels[:rowBytes*h]
+	} else {
+		bp, packed := getMipScratch(rowBytes * h)
+		if bp != nil && pooledBufs != nil {
+			*pooledBufs = append(*pooledBufs, bp)
+		}
+		for y := range h {
+			copy(packed[y*rowBytes:(y+1)*rowBytes], buf.Pixels[y*stride:y*stride+rowBytes])
+		}
+		cur = packed
+	}
 	curW, curH := w, h
 	var (
 		cov      *alphaCoverage
 		coverage bool
+		mipSlab  []byte
+		mipOff   int
+		covSlab  []byte
+		covOff   int
 	)
 	if mipLevels > 1 {
+		var slabBytes int
+		mw, mh := w, h
+		for lvl := uint32(1); lvl < mipLevels; lvl++ {
+			mw, mh = max(1, mw>>1), max(1, mh>>1)
+			slabBytes += mw * mh * bpp
+		}
+		bp, slab := getMipScratch(slabBytes)
+		if bp != nil && pooledBufs != nil {
+			*pooledBufs = append(*pooledBufs, bp)
+		}
+		mipSlab = slab
+
 		cov, coverage = newAlphaCoverage(cur, w, h, bpp, opts.AlphaCoverageCutoff)
 		if coverage {
 			defer cov.release()
+			covBP, cSlab := getMipScratch(slabBytes)
+			if covBP != nil && pooledBufs != nil {
+				*pooledBufs = append(*pooledBufs, covBP)
+			}
+			covSlab = cSlab
 		}
 	}
 	for lvl := range mipLevels {
@@ -1746,12 +1841,18 @@ func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opt
 		level := cur
 		if lvl > 0 {
 			nextW, nextH := max(1, curW>>1), max(1, curH>>1)
-			cur = downsamplePixelsBox(cur, curW, curH, nextW, nextH, bpp, srgb)
+			nextBytes := nextW * nextH * bpp
+			next := mipSlab[mipOff : mipOff+nextBytes : mipOff+nextBytes]
+			mipOff += nextBytes
+			downsamplePixelsBoxInto(next, cur, curW, curH, nextW, nextH, bpp, srgb)
+			cur = next
 			curW, curH = nextW, nextH
 			level = cur
 			// The next level downsamples cur unscaled, as uploadTextureLevels does.
 			if coverage {
-				level = cov.remap(nil, cur, curW, curH)
+				covDst := covSlab[covOff : covOff+nextBytes : covOff+nextBytes]
+				covOff += nextBytes
+				level = cov.remap(covDst, cur, curW, curH)
 			}
 		}
 		mips = append(mips, packedMip{

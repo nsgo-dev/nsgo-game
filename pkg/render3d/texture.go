@@ -1,6 +1,7 @@
 package render3d
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -74,20 +75,48 @@ func ensureSRGBLUTs() {
 
 const maxPooledStagingBytes = 4 << 20
 
-var mipScratchPool = sync.Pool{
-	New: func() any {
-		return new([]byte)
-	},
+const minPooledStagingBytes = 4 << 10
+
+// mipScratchLimits defines power-of-two staging buckets up to maxPooledStagingBytes
+// so level-0 RGBA8 buffers (up to 4 MiB) and mip-chain slabs (up to 2 MiB) do not
+// collide and trigger reallocations in sync.Pool.
+var mipScratchLimits = [...]int{
+	16 << 10,
+	64 << 10,
+	256 << 10,
+	512 << 10,
+	1 << 20,
+	2 << 20,
+	maxPooledStagingBytes,
+}
+
+var mipScratchPools [len(mipScratchLimits)]sync.Pool
+
+func mipScratchBucket(n int) int {
+	for i, lim := range mipScratchLimits {
+		if n <= lim {
+			return i
+		}
+	}
+	return -1
 }
 
 func getMipScratch(need int) (*[]byte, []byte) {
-	bp := mipScratchPool.Get().(*[]byte)
-	buf := *bp
-	if cap(buf) < need {
-		buf = make([]byte, need)
-	} else {
-		buf = buf[:need]
+	if need < minPooledStagingBytes || need > maxPooledStagingBytes {
+		return nil, make([]byte, need)
 	}
+	b := mipScratchBucket(need)
+	if v := mipScratchPools[b].Get(); v != nil {
+		bp := v.(*[]byte)
+		buf := *bp
+		if cap(buf) >= need {
+			buf = buf[:need]
+			*bp = buf
+			return bp, buf
+		}
+	}
+	buf := make([]byte, need, mipScratchLimits[b])
+	bp := new([]byte)
 	*bp = buf
 	return bp, buf
 }
@@ -96,10 +125,51 @@ func putMipScratch(bp *[]byte) {
 	if bp == nil {
 		return
 	}
-	if cap(*bp) <= maxPooledStagingBytes {
-		mipScratchPool.Put(bp)
+	c := cap(*bp)
+	if c < minPooledStagingBytes || c > maxPooledStagingBytes {
+		return
 	}
+	b := mipScratchBucket(c)
+	if b < 0 || c != mipScratchLimits[b] {
+		return
+	}
+	*bp = (*bp)[:0]
+	mipScratchPools[b].Put(bp)
 }
+
+var (
+	// yCbCrYTab[y] = int32(y)*0x10101 + 0x01000000 offsets the fixed-point Y term
+	// by +256<<16 so (yy + chroma) is always non-negative and (uint32(v) >> 16)
+	// indexes yCbCrClampTab directly without branches.
+	yCbCrYTab = func() (t [256]int32) {
+		for i := range 256 {
+			t[i] = int32(i)*0x10101 + 0x01000000
+		}
+		return t
+	}()
+
+	// yCbCrClampTab maps shifted fixed-point values in [0, 1023] (representing
+	// [-256, 767] after the +256 bias in yCbCrYTab) to clamped bytes [0, 255].
+	yCbCrClampTab = func() (t [1024]byte) {
+		for i := 256; i < 512; i++ {
+			t[i] = byte(i - 256)
+		}
+		for i := 512; i < 1024; i++ {
+			t[i] = 255
+		}
+		return t
+	}()
+
+	// rgbaUnpremulMul[a] = ceil((0xffff << 16) / a) for 1 <= a <= 254, so
+	// uint8((uint64(c) * uint64(rgbaUnpremulMul[a])) >> 24) is bit-identical to
+	// uint8((uint32(c) * 0xffff / uint32(a)) >> 8) for all 0 <= c < a <= 254.
+	rgbaUnpremulMul = func() (t [256]uint32) {
+		for a := uint64(1); a < 255; a++ {
+			t[a] = uint32(((uint64(0xffff) << 16) + a - 1) / a)
+		}
+		return t
+	}()
+)
 
 // PixelBuffer holds uncompressed 2D pixel data on the CPU, ready to upload to a GPU view with [UploadTexturePixels].
 //
@@ -191,7 +261,7 @@ func (b PixelBuffer) Validate() error {
 
 // PixelBufferFromImage converts any [image.Image] (including sub-images with a non-zero Bounds().Min) into a tightly packed straight-alpha [PixelBuffer] that keeps the image's precision. A 16-bit image becomes [gpu.FormatRGBA32Float] ([*image.NRGBA64], and [*image.RGBA64] divided by its alpha) or [gpu.FormatR32Float] ([*image.Gray16]) holding each 16-bit value v as v/65535, and a [*FloatImage] becomes RGBA32Float unchanged; every other image becomes RGBA8 as [PixelBufferFromImageRGBA8] converts it. Every error wraps [ErrInvalidTexture].
 func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
-	img, err := unpacked(img)
+	img, owned, err := unpackedOwned(img)
 	if err != nil {
 		return PixelBuffer{}, err
 	}
@@ -202,12 +272,12 @@ func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
 	if buf, ok := highPrecisionPixelBuffer(img, bounds); ok {
 		return buf, nil
 	}
-	return pixelBufferRGBA8(img, bounds), nil
+	return pixelBufferRGBA8Into(nil, img, bounds, owned), nil
 }
 
 // PixelBufferFromImageRGBA8 converts any [image.Image] (including sub-images with a non-zero Bounds().Min) into a tightly packed straight-alpha RGBA8 [PixelBuffer], rounding 16-bit and float images to 8 bits per channel. When img is already an [*image.NRGBA], its channel bytes are copied verbatim even for pixels with zero alpha, preserving packed data maps. Every error wraps [ErrInvalidTexture].
 func PixelBufferFromImageRGBA8(img image.Image) (PixelBuffer, error) {
-	img, err := unpacked(img)
+	img, owned, err := unpackedOwned(img)
 	if err != nil {
 		return PixelBuffer{}, err
 	}
@@ -215,7 +285,7 @@ func PixelBufferFromImageRGBA8(img image.Image) (PixelBuffer, error) {
 	if err != nil {
 		return PixelBuffer{}, err
 	}
-	return pixelBufferRGBA8(img, bounds), nil
+	return pixelBufferRGBA8Into(nil, img, bounds, owned), nil
 }
 
 // imageUploadBounds returns img's bounds, or an error wrapping [ErrInvalidTexture] when img is nil, empty, or wider or taller than uint32 range.
@@ -234,14 +304,162 @@ func imageUploadBounds(img image.Image) (image.Rectangle, error) {
 	return bounds, nil
 }
 
+// rgbaRowOpaque reports whether every pixel in row (whose length is a multiple of 4) has alpha == 0xff.
+func rgbaRowOpaque(row []byte) bool {
+	n := len(row)
+	i := 0
+	for ; i+16 <= n; i += 16 {
+		if row[i+3]&row[i+7]&row[i+11]&row[i+15] != 0xff {
+			return false
+		}
+	}
+	for ; i < n; i += 4 {
+		if row[i+3] != 0xff {
+			return false
+		}
+	}
+	return true
+}
+
+// unpremulRGBARow converts premultiplied RGBA bytes in sRow into straight RGBA8 in dRow.
+// sRow and dRow must have identical lengths (multiples of 4) and may alias identically.
+func unpremulRGBARow(dRow, sRow []byte) {
+	mul := &rgbaUnpremulMul
+	n := len(sRow)
+	if n == 0 {
+		return
+	}
+	_ = sRow[n-1]
+	_ = dRow[n-1]
+	for i := 0; i < n; i += 4 {
+		sa := sRow[i+3]
+		switch sa {
+		case 0xff:
+			dRow[i+0] = sRow[i+0]
+			dRow[i+1] = sRow[i+1]
+			dRow[i+2] = sRow[i+2]
+			dRow[i+3] = 0xff
+		case 0:
+			binary.LittleEndian.PutUint32(dRow[i:], 0)
+		default:
+			m := uint64(mul[sa])
+			sr := sRow[i+0]
+			sg := sRow[i+1]
+			sb := sRow[i+2]
+			var r, g, b byte
+			if sr >= sa {
+				r = 255
+			} else {
+				r = byte((uint64(sr) * m) >> 24)
+			}
+			if sg >= sa {
+				g = 255
+			} else {
+				g = byte((uint64(sg) * m) >> 24)
+			}
+			if sb >= sa {
+				b = 255
+			} else {
+				b = byte((uint64(sb) * m) >> 24)
+			}
+			binary.LittleEndian.PutUint32(dRow[i:], uint32(r)|uint32(g)<<8|uint32(b)<<16|uint32(sa)<<24)
+		}
+	}
+}
+
+// unpremulRGBARowInPlace converts premultiplied RGBA bytes in row to straight RGBA8 in place,
+// leaving opaque (alpha == 0xff) pixels untouched.
+func unpremulRGBARowInPlace(row []byte) {
+	if rgbaRowOpaque(row) {
+		return
+	}
+	mul := &rgbaUnpremulMul
+	n := len(row)
+	_ = row[n-1]
+	for i := 0; i < n; i += 4 {
+		sa := row[i+3]
+		if sa == 0xff {
+			continue
+		}
+		if sa == 0 {
+			binary.LittleEndian.PutUint32(row[i:], 0)
+			continue
+		}
+		m := uint64(mul[sa])
+		sr := row[i+0]
+		sg := row[i+1]
+		sb := row[i+2]
+		var r, g, b byte
+		if sr >= sa {
+			r = 255
+		} else {
+			r = byte((uint64(sr) * m) >> 24)
+		}
+		if sg >= sa {
+			g = 255
+		} else {
+			g = byte((uint64(sg) * m) >> 24)
+		}
+		if sb >= sa {
+			b = 255
+		} else {
+			b = byte((uint64(sb) * m) >> 24)
+		}
+		binary.LittleEndian.PutUint32(row[i:], uint32(r)|uint32(g)<<8|uint32(b)<<16|uint32(sa)<<24)
+	}
+}
+
 func pixelBufferRGBA8(img image.Image, bounds image.Rectangle) PixelBuffer {
+	return pixelBufferRGBA8Into(nil, img, bounds, false)
+}
+
+// pixelBufferRGBA8Into converts img[bounds] into a tightly packed straight-alpha RGBA8 PixelBuffer.
+// When owned is true (e.g. a freshly decoded EncodedImage) and img is tightly packed *image.NRGBA
+// or *image.RGBA, its Pix slice is reused directly (converting *image.RGBA in place) without
+// allocating. Otherwise dst (when at least w*h*4 bytes) is written into instead of allocating.
+func pixelBufferRGBA8Into(dst []byte, img image.Image, bounds image.Rectangle, owned bool) PixelBuffer {
 	w, h := bounds.Dx(), bounds.Dy()
 	rowBytes := w * 4
-	pix := make([]byte, rowBytes*h)
+	total := rowBytes * h
+
+	if owned {
+		switch src := img.(type) {
+		case *image.NRGBA:
+			if src.Stride == rowBytes && bounds.Min == src.Rect.Min && len(src.Pix) >= total {
+				return PixelBuffer{
+					Width:  w,
+					Height: h,
+					Stride: rowBytes,
+					Format: gpu.FormatRGBA8Unorm,
+					Pixels: src.Pix[:total],
+				}
+			}
+		case *image.RGBA:
+			if src.Stride == rowBytes && bounds.Min == src.Rect.Min && len(src.Pix) >= total {
+				pix := src.Pix[:total]
+				unpremulRGBARowInPlace(pix)
+				return PixelBuffer{
+					Width:  w,
+					Height: h,
+					Stride: rowBytes,
+					Format: gpu.FormatRGBA8Unorm,
+					Pixels: pix,
+				}
+			}
+		}
+	}
+
+	var pix []byte
+	if len(dst) >= total {
+		pix = dst[:total]
+	} else {
+		pix = make([]byte, total)
+	}
+
 	switch src := img.(type) {
 	case *image.NRGBA:
 		if src.Stride == rowBytes && bounds.Min == src.Rect.Min {
-			copy(pix, src.Pix[:rowBytes*h])
+			copy(pix, src.Pix[:total])
 		} else {
 			for y := range h {
 				off := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
@@ -249,42 +467,18 @@ func pixelBufferRGBA8(img image.Image, bounds image.Rectangle) PixelBuffer {
 			}
 		}
 	case *image.RGBA:
-		for y := range h {
-			sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
-			dOff := y * rowBytes
-			sRow := src.Pix[sOff : sOff+rowBytes : sOff+rowBytes]
-			dRow := pix[dOff : dOff+rowBytes : dOff+rowBytes]
-			for i := 0; i < rowBytes; i += 4 {
-				sa := sRow[i+3]
-				switch sa {
-				case 0xff:
-					dRow[i+0] = sRow[i+0]
-					dRow[i+1] = sRow[i+1]
-					dRow[i+2] = sRow[i+2]
-					dRow[i+3] = 0xff
-				case 0:
-					// pix is freshly allocated and zero-initialized.
-				default:
-					a := uint32(sa)
-					sr := uint32(sRow[i+0])
-					sg := uint32(sRow[i+1])
-					sb := uint32(sRow[i+2])
-					if sr >= a {
-						dRow[i+0] = 255
-					} else {
-						dRow[i+0] = uint8((sr * 0xffff / a) >> 8)
-					}
-					if sg >= a {
-						dRow[i+1] = 255
-					} else {
-						dRow[i+1] = uint8((sg * 0xffff / a) >> 8)
-					}
-					if sb >= a {
-						dRow[i+2] = 255
-					} else {
-						dRow[i+2] = uint8((sb * 0xffff / a) >> 8)
-					}
-					dRow[i+3] = sa
+		if src.Stride == rowBytes && bounds.Min == src.Rect.Min && rgbaRowOpaque(src.Pix[:total]) {
+			copy(pix, src.Pix[:total])
+		} else {
+			for y := range h {
+				sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+				dOff := y * rowBytes
+				sRow := src.Pix[sOff : sOff+rowBytes : sOff+rowBytes]
+				dRow := pix[dOff : dOff+rowBytes : dOff+rowBytes]
+				if rgbaRowOpaque(sRow) {
+					copy(dRow, sRow)
+				} else {
+					unpremulRGBARow(dRow, sRow)
 				}
 			}
 		}
@@ -297,12 +491,14 @@ func pixelBufferRGBA8(img image.Image, bounds image.Rectangle) PixelBuffer {
 			sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
 			sRow := src.Pix[sOff : sOff+w : sOff+w]
 			dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
-			for x, g := range sRow {
-				di := x * 4
-				dRow[di+0] = g
-				dRow[di+1] = g
-				dRow[di+2] = g
-				dRow[di+3] = 0xff
+			x := 0
+			for ; x+2 <= w; x += 2 {
+				p0 := uint64(uint32(sRow[x])*0x00010101 | 0xff000000)
+				p1 := uint64(uint32(sRow[x+1])*0x00010101 | 0xff000000)
+				binary.LittleEndian.PutUint64(dRow[x*4:], p0|(p1<<32))
+			}
+			if x < w {
+				binary.LittleEndian.PutUint32(dRow[x*4:], uint32(sRow[x])*0x00010101|0xff000000)
 			}
 		}
 	case *image.Gray16:
@@ -310,43 +506,155 @@ func pixelBufferRGBA8(img image.Image, bounds image.Rectangle) PixelBuffer {
 			sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
 			sRow := src.Pix[sOff : sOff+w*2 : sOff+w*2]
 			dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
-			for x := range w {
-				g := sRow[x*2]
-				di := x * 4
-				dRow[di+0] = g
-				dRow[di+1] = g
-				dRow[di+2] = g
-				dRow[di+3] = 0xff
+			x := 0
+			for ; x+2 <= w; x += 2 {
+				p0 := uint64(uint32(sRow[x*2])*0x00010101 | 0xff000000)
+				p1 := uint64(uint32(sRow[x*2+2])*0x00010101 | 0xff000000)
+				binary.LittleEndian.PutUint64(dRow[x*4:], p0|(p1<<32))
+			}
+			if x < w {
+				binary.LittleEndian.PutUint32(dRow[x*4:], uint32(sRow[x*2])*0x00010101|0xff000000)
 			}
 		}
 	case *image.Paletted:
-		var pal [256][4]byte
+		var pal [256]uint32
 		limit := min(len(src.Palette), 256)
 		for i := range limit {
 			r, g, b, a := src.Palette[i].RGBA()
-			c := color.NRGBAModel.Convert(color.RGBA64{R: uint16(r), G: uint16(g), B: uint16(b), A: uint16(a)}).(color.NRGBA)
-			pal[i] = [4]byte{c.R, c.G, c.B, c.A}
+			switch a {
+			case 0xffff:
+				pal[i] = (r >> 8) | (g>>8)<<8 | (b>>8)<<16 | 0xff000000
+			case 0:
+			default:
+				pr := ((r * 0xffff) / a) >> 8
+				pg := ((g * 0xffff) / a) >> 8
+				pb := ((b * 0xffff) / a) >> 8
+				pal[i] = pr | pg<<8 | pb<<16 | (a>>8)<<24
+			}
 		}
 		for y := range h {
 			sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
 			sRow := src.Pix[sOff : sOff+w : sOff+w]
 			dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
-			for x, idx := range sRow {
-				c := pal[idx]
-				di := x * 4
-				dRow[di+0] = c[0]
-				dRow[di+1] = c[1]
-				dRow[di+2] = c[2]
-				dRow[di+3] = c[3]
+			x := 0
+			for ; x+2 <= w; x += 2 {
+				binary.LittleEndian.PutUint64(dRow[x*4:], uint64(pal[sRow[x]])|uint64(pal[sRow[x+1]])<<32)
+			}
+			if x < w {
+				binary.LittleEndian.PutUint32(dRow[x*4:], pal[sRow[x]])
+			}
+		}
+	case *image.NRGBA64:
+		for y := range h {
+			sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+			sRow := src.Pix[sOff : sOff+w*8 : sOff+w*8]
+			dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
+			s := sRow
+			d := dRow
+			for range w {
+				_ = s[7]
+				_ = d[3]
+				a := uint32(s[6])<<8 | uint32(s[7])
+				switch a {
+				case 0xffff:
+					binary.LittleEndian.PutUint32(d, uint32(s[0])|uint32(s[2])<<8|uint32(s[4])<<16|0xff000000)
+				case 0:
+					binary.LittleEndian.PutUint32(d, 0)
+				default:
+					// Match draw.Draw -> color.NRGBA64.RGBA() -> color.NRGBAModel.Convert().
+					r16 := (uint32(s[0])<<8 | uint32(s[1])) * a / 0xffff
+					g16 := (uint32(s[2])<<8 | uint32(s[3])) * a / 0xffff
+					b16 := (uint32(s[4])<<8 | uint32(s[5])) * a / 0xffff
+					r := ((r16 * 0xffff) / a) >> 8
+					g := ((g16 * 0xffff) / a) >> 8
+					b := ((b16 * 0xffff) / a) >> 8
+					binary.LittleEndian.PutUint32(d, r|g<<8|b<<16|(a>>8)<<24)
+				}
+				s = s[8:]
+				d = d[4:]
+			}
+		}
+	case *image.RGBA64:
+		for y := range h {
+			sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+			sRow := src.Pix[sOff : sOff+w*8 : sOff+w*8]
+			dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
+			s := sRow
+			d := dRow
+			for range w {
+				_ = s[7]
+				_ = d[3]
+				a := uint32(s[6])<<8 | uint32(s[7])
+				switch a {
+				case 0xffff:
+					binary.LittleEndian.PutUint32(d, uint32(s[0])|uint32(s[2])<<8|uint32(s[4])<<16|0xff000000)
+				case 0:
+					binary.LittleEndian.PutUint32(d, 0)
+				default:
+					r16 := uint32(s[0])<<8 | uint32(s[1])
+					g16 := uint32(s[2])<<8 | uint32(s[3])
+					b16 := uint32(s[4])<<8 | uint32(s[5])
+					var r, g, b uint32
+					if r16 >= a {
+						r = 255
+					} else {
+						r = ((r16 * 0xffff) / a) >> 8
+					}
+					if g16 >= a {
+						g = 255
+					} else {
+						g = ((g16 * 0xffff) / a) >> 8
+					}
+					if b16 >= a {
+						b = 255
+					} else {
+						b = ((b16 * 0xffff) / a) >> 8
+					}
+					binary.LittleEndian.PutUint32(d, r|g<<8|b<<16|(a>>8)<<24)
+				}
+				s = s[8:]
+				d = d[4:]
+			}
+		}
+	case *FloatImage:
+		for y := range h {
+			sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+			sRow := src.Pix[sOff : sOff+w*4 : sOff+w*4]
+			dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
+			s := sRow
+			d := dRow
+			for range w {
+				_ = s[3]
+				_ = d[3]
+				a := uint32(unitToUint16(s[3]))
+				switch a {
+				case 0xffff:
+					r := uint32(unitToUint16(s[0]) >> 8)
+					g := uint32(unitToUint16(s[1]) >> 8)
+					b := uint32(unitToUint16(s[2]) >> 8)
+					binary.LittleEndian.PutUint32(d, r|g<<8|b<<16|0xff000000)
+				case 0:
+					binary.LittleEndian.PutUint32(d, 0)
+				default:
+					r16 := uint32(unitToUint16(s[0])) * a / 0xffff
+					g16 := uint32(unitToUint16(s[1])) * a / 0xffff
+					b16 := uint32(unitToUint16(s[2])) * a / 0xffff
+					r := ((r16 * 0xffff) / a) >> 8
+					g := ((g16 * 0xffff) / a) >> 8
+					b := ((b16 * 0xffff) / a) >> 8
+					binary.LittleEndian.PutUint32(d, r|g<<8|b<<16|(a>>8)<<24)
+				}
+				s = s[4:]
+				d = d[4:]
 			}
 		}
 	default:
-		dst := &image.NRGBA{
+		dstImg := &image.NRGBA{
 			Pix:    pix,
 			Stride: rowBytes,
 			Rect:   image.Rect(0, 0, w, h),
 		}
-		draw.Draw(dst, dst.Rect, img, bounds.Min, draw.Src)
+		draw.Draw(dstImg, dstImg.Rect, img, bounds.Min, draw.Src)
 	}
 	return PixelBuffer{
 		Width:  w,
@@ -360,33 +668,62 @@ func pixelBufferRGBA8(img image.Image, bounds image.Rectangle) PixelBuffer {
 // writeYCbCrPixel converts a single (y, cb, cr) sample using the exact integer
 // arithmetic of color.YCbCrToRGB and writes (R, G, B, a) into dst[0:4].
 func writeYCbCrPixel(dst []byte, yv, cb, cr, a byte) {
-	yy1 := int32(yv) * 0x10101
+	yy := yCbCrYTab[yv]
 	cb1 := int32(cb) - 128
 	cr1 := int32(cr) - 128
+	r := yCbCrClampTab[uint32(yy+91881*cr1)>>16&1023]
+	g := yCbCrClampTab[uint32(yy-22554*cb1-46802*cr1)>>16&1023]
+	b := yCbCrClampTab[uint32(yy+116130*cb1)>>16&1023]
+	binary.LittleEndian.PutUint32(dst, uint32(r)|uint32(g)<<8|uint32(b)<<16|uint32(a)<<24)
+}
 
-	r := yy1 + 91881*cr1
-	if uint32(r)&0xff000000 == 0 {
-		r >>= 16
-	} else {
-		r = ^(r >> 31)
+// convertYCbCrRow2x1 converts one row of horizontally 2:1 subsampled (4:2:0 or 4:2:2)
+// YCbCr pixels into tightly packed opaque RGBA8.
+func convertYCbCrRow2x1(dRow, yRow, cbPlane, crPlane []byte, ci, w, oddStart int) {
+	yTab := &yCbCrYTab
+	clamp := &yCbCrClampTab
+	x := 0
+	if oddStart != 0 {
+		writeYCbCrPixel(dRow[0:4], yRow[0], cbPlane[ci], crPlane[ci], 0xff)
+		x = 1
+		ci++
 	}
-	g := yy1 - 22554*cb1 - 46802*cr1
-	if uint32(g)&0xff000000 == 0 {
-		g >>= 16
-	} else {
-		g = ^(g >> 31)
+	pairs := (w - x) >> 1
+	if pairs > 0 {
+		cbRow := cbPlane[ci : ci+pairs : ci+pairs]
+		crRow := crPlane[ci : ci+pairs : ci+pairs]
+		ys := yRow[x : x+pairs*2]
+		ds := dRow[x*4 : (x+pairs*2)*4]
+		for p, cb := range cbRow {
+			cb1 := int32(cb) - 128
+			cr1 := int32(crRow[p]) - 128
+			crR := 91881 * cr1
+			cbCrG := -22554*cb1 - 46802*cr1
+			cbB := 116130 * cb1
+
+			_ = ys[1]
+			yy0 := yTab[ys[0]]
+			p0 := uint64(clamp[uint32(yy0+crR)>>16&1023]) |
+				uint64(clamp[uint32(yy0+cbCrG)>>16&1023])<<8 |
+				uint64(clamp[uint32(yy0+cbB)>>16&1023])<<16 |
+				0xff000000
+
+			yy1 := yTab[ys[1]]
+			p1 := uint64(clamp[uint32(yy1+crR)>>16&1023]) |
+				uint64(clamp[uint32(yy1+cbCrG)>>16&1023])<<8 |
+				uint64(clamp[uint32(yy1+cbB)>>16&1023])<<16 |
+				0xff000000
+
+			binary.LittleEndian.PutUint64(ds, p0|(p1<<32))
+			ys = ys[2:]
+			ds = ds[8:]
+		}
+		x += pairs * 2
+		ci += pairs
 	}
-	b := yy1 + 116130*cb1
-	if uint32(b)&0xff000000 == 0 {
-		b >>= 16
-	} else {
-		b = ^(b >> 31)
+	if x < w {
+		writeYCbCrPixel(dRow[x*4:x*4+4], yRow[x], cbPlane[ci], crPlane[ci], 0xff)
 	}
-	_ = dst[3]
-	dst[0] = byte(r)
-	dst[1] = byte(g)
-	dst[2] = byte(b)
-	dst[3] = a
 }
 
 // convertYCbCrToRGBA8 converts src[bounds] into tightly packed opaque RGBA8
@@ -397,17 +734,32 @@ func convertYCbCrToRGBA8(pix []byte, src *image.YCbCr, bounds image.Rectangle) {
 	minX, minY := bounds.Min.X, bounds.Min.Y
 
 	if minX >= 0 && minY >= 0 {
+		yTab := &yCbCrYTab
+		clamp := &yCbCrClampTab
 		switch src.SubsampleRatio {
-		case image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio422:
+		case image.YCbCrSubsampleRatio420:
 			oddStart := minX & 1
-			for y := range h {
-				yi := src.YOffset(minX, minY+y)
+			y := 0
+			if minY&1 != 0 {
+				yi := src.YOffset(minX, minY)
+				ci := src.COffset(minX, minY)
+				convertYCbCrRow2x1(pix[0:rowBytes:rowBytes], src.Y[yi:yi+w:yi+w], src.Cb, src.Cr, ci, w, oddStart)
+				y = 1
+			}
+			for ; y+1 < h; y += 2 {
+				yi0 := src.YOffset(minX, minY+y)
+				yi1 := yi0 + src.YStride
 				ci := src.COffset(minX, minY+y)
-				yRow := src.Y[yi : yi+w : yi+w]
-				dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
+				yRow0 := src.Y[yi0 : yi0+w : yi0+w]
+				yRow1 := src.Y[yi1 : yi1+w : yi1+w]
+				dRow0 := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
+				dRow1 := pix[(y+1)*rowBytes : (y+2)*rowBytes : (y+2)*rowBytes]
+
 				x := 0
 				if oddStart != 0 {
-					writeYCbCrPixel(dRow[0:4], yRow[0], src.Cb[ci], src.Cr[ci], 0xff)
+					cb, cr := src.Cb[ci], src.Cr[ci]
+					writeYCbCrPixel(dRow0[0:4], yRow0[0], cb, cr, 0xff)
+					writeYCbCrPixel(dRow1[0:4], yRow1[0], cb, cr, 0xff)
 					x = 1
 					ci++
 				}
@@ -415,72 +767,132 @@ func convertYCbCrToRGBA8(pix []byte, src *image.YCbCr, bounds image.Rectangle) {
 				if pairs > 0 {
 					cbRow := src.Cb[ci : ci+pairs : ci+pairs]
 					crRow := src.Cr[ci : ci+pairs : ci+pairs]
-					for p := range pairs {
-						cb1 := int32(cbRow[p]) - 128
+					y0 := yRow0[x : x+pairs*2]
+					y1 := yRow1[x : x+pairs*2]
+					d0 := dRow0[x*4 : (x+pairs*2)*4]
+					d1 := dRow1[x*4 : (x+pairs*2)*4]
+					for p, cb := range cbRow {
+						cb1 := int32(cb) - 128
 						cr1 := int32(crRow[p]) - 128
 						crR := 91881 * cr1
 						cbCrG := -22554*cb1 - 46802*cr1
 						cbB := 116130 * cb1
 
-						yy0 := int32(yRow[x]) * 0x10101
-						r0 := yy0 + crR
-						if uint32(r0)&0xff000000 == 0 {
-							r0 >>= 16
-						} else {
-							r0 = ^(r0 >> 31)
-						}
-						g0 := yy0 + cbCrG
-						if uint32(g0)&0xff000000 == 0 {
-							g0 >>= 16
-						} else {
-							g0 = ^(g0 >> 31)
-						}
-						b0 := yy0 + cbB
-						if uint32(b0)&0xff000000 == 0 {
-							b0 >>= 16
-						} else {
-							b0 = ^(b0 >> 31)
-						}
+						_ = y0[1]
+						yy00 := yTab[y0[0]]
+						p00 := uint64(clamp[uint32(yy00+crR)>>16&1023]) |
+							uint64(clamp[uint32(yy00+cbCrG)>>16&1023])<<8 |
+							uint64(clamp[uint32(yy00+cbB)>>16&1023])<<16 |
+							0xff000000
+						yy01 := yTab[y0[1]]
+						p01 := uint64(clamp[uint32(yy01+crR)>>16&1023]) |
+							uint64(clamp[uint32(yy01+cbCrG)>>16&1023])<<8 |
+							uint64(clamp[uint32(yy01+cbB)>>16&1023])<<16 |
+							0xff000000
+						binary.LittleEndian.PutUint64(d0, p00|(p01<<32))
 
-						yy1 := int32(yRow[x+1]) * 0x10101
-						r1 := yy1 + crR
-						if uint32(r1)&0xff000000 == 0 {
-							r1 >>= 16
-						} else {
-							r1 = ^(r1 >> 31)
-						}
-						g1 := yy1 + cbCrG
-						if uint32(g1)&0xff000000 == 0 {
-							g1 >>= 16
-						} else {
-							g1 = ^(g1 >> 31)
-						}
-						b1 := yy1 + cbB
-						if uint32(b1)&0xff000000 == 0 {
-							b1 >>= 16
-						} else {
-							b1 = ^(b1 >> 31)
-						}
+						_ = y1[1]
+						yy10 := yTab[y1[0]]
+						p10 := uint64(clamp[uint32(yy10+crR)>>16&1023]) |
+							uint64(clamp[uint32(yy10+cbCrG)>>16&1023])<<8 |
+							uint64(clamp[uint32(yy10+cbB)>>16&1023])<<16 |
+							0xff000000
+						yy11 := yTab[y1[1]]
+						p11 := uint64(clamp[uint32(yy11+crR)>>16&1023]) |
+							uint64(clamp[uint32(yy11+cbCrG)>>16&1023])<<8 |
+							uint64(clamp[uint32(yy11+cbB)>>16&1023])<<16 |
+							0xff000000
+						binary.LittleEndian.PutUint64(d1, p10|(p11<<32))
 
-						di := x * 4
-						dRow[di+0] = byte(r0)
-						dRow[di+1] = byte(g0)
-						dRow[di+2] = byte(b0)
-						dRow[di+3] = 0xff
-						dRow[di+4] = byte(r1)
-						dRow[di+5] = byte(g1)
-						dRow[di+6] = byte(b1)
-						dRow[di+7] = 0xff
-						x += 2
+						y0 = y0[2:]
+						y1 = y1[2:]
+						d0 = d0[8:]
+						d1 = d1[8:]
 					}
+					x += pairs * 2
 					ci += pairs
 				}
 				if x < w {
-					writeYCbCrPixel(dRow[x*4:x*4+4], yRow[x], src.Cb[ci], src.Cr[ci], 0xff)
+					cb, cr := src.Cb[ci], src.Cr[ci]
+					writeYCbCrPixel(dRow0[x*4:x*4+4], yRow0[x], cb, cr, 0xff)
+					writeYCbCrPixel(dRow1[x*4:x*4+4], yRow1[x], cb, cr, 0xff)
+				}
+			}
+			if y < h {
+				yi := src.YOffset(minX, minY+y)
+				ci := src.COffset(minX, minY+y)
+				convertYCbCrRow2x1(pix[y*rowBytes:(y+1)*rowBytes:(y+1)*rowBytes], src.Y[yi:yi+w:yi+w], src.Cb, src.Cr, ci, w, oddStart)
+			}
+			return
+		case image.YCbCrSubsampleRatio422:
+			oddStart := minX & 1
+			for y := range h {
+				yi := src.YOffset(minX, minY+y)
+				ci := src.COffset(minX, minY+y)
+				convertYCbCrRow2x1(pix[y*rowBytes:(y+1)*rowBytes:(y+1)*rowBytes], src.Y[yi:yi+w:yi+w], src.Cb, src.Cr, ci, w, oddStart)
+			}
+			return
+		case image.YCbCrSubsampleRatio440:
+			y := 0
+			if minY&1 != 0 {
+				yi := src.YOffset(minX, minY)
+				ci := src.COffset(minX, minY)
+				yRow := src.Y[yi : yi+w : yi+w]
+				cbRow := src.Cb[ci : ci+w : ci+w]
+				crRow := src.Cr[ci : ci+w : ci+w]
+				dRow := pix[0:rowBytes:rowBytes]
+				for x, yv := range yRow {
+					writeYCbCrPixel(dRow[x*4:x*4+4], yv, cbRow[x], crRow[x], 0xff)
+				}
+				y = 1
+			}
+			for ; y+1 < h; y += 2 {
+				yi0 := src.YOffset(minX, minY+y)
+				yi1 := yi0 + src.YStride
+				ci := src.COffset(minX, minY+y)
+				yRow0 := src.Y[yi0 : yi0+w : yi0+w]
+				yRow1 := src.Y[yi1 : yi1+w : yi1+w]
+				cbRow := src.Cb[ci : ci+w : ci+w]
+				crRow := src.Cr[ci : ci+w : ci+w]
+				d0 := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
+				d1 := pix[(y+1)*rowBytes : (y+2)*rowBytes : (y+2)*rowBytes]
+				for x, cb := range cbRow {
+					cb1 := int32(cb) - 128
+					cr1 := int32(crRow[x]) - 128
+					crR := 91881 * cr1
+					cbCrG := -22554*cb1 - 46802*cr1
+					cbB := 116130 * cb1
+
+					yy0 := yTab[yRow0[x]]
+					binary.LittleEndian.PutUint32(d0,
+						uint32(clamp[uint32(yy0+crR)>>16&1023])|
+							uint32(clamp[uint32(yy0+cbCrG)>>16&1023])<<8|
+							uint32(clamp[uint32(yy0+cbB)>>16&1023])<<16|
+							0xff000000)
+
+					yy1 := yTab[yRow1[x]]
+					binary.LittleEndian.PutUint32(d1,
+						uint32(clamp[uint32(yy1+crR)>>16&1023])|
+							uint32(clamp[uint32(yy1+cbCrG)>>16&1023])<<8|
+							uint32(clamp[uint32(yy1+cbB)>>16&1023])<<16|
+							0xff000000)
+					d0 = d0[4:]
+					d1 = d1[4:]
+				}
+			}
+			if y < h {
+				yi := src.YOffset(minX, minY+y)
+				ci := src.COffset(minX, minY+y)
+				yRow := src.Y[yi : yi+w : yi+w]
+				cbRow := src.Cb[ci : ci+w : ci+w]
+				crRow := src.Cr[ci : ci+w : ci+w]
+				dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
+				for x, yv := range yRow {
+					writeYCbCrPixel(dRow[x*4:x*4+4], yv, cbRow[x], crRow[x], 0xff)
 				}
 			}
 			return
-		case image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio440:
+		case image.YCbCrSubsampleRatio444:
 			for y := range h {
 				yi := src.YOffset(minX, minY+y)
 				ci := src.COffset(minX, minY+y)
@@ -488,34 +900,28 @@ func convertYCbCrToRGBA8(pix []byte, src *image.YCbCr, bounds image.Rectangle) {
 				cbRow := src.Cb[ci : ci+w : ci+w]
 				crRow := src.Cr[ci : ci+w : ci+w]
 				dRow := pix[y*rowBytes : (y+1)*rowBytes : (y+1)*rowBytes]
-				for x := range w {
-					yy1 := int32(yRow[x]) * 0x10101
-					cb1 := int32(cbRow[x]) - 128
-					cr1 := int32(crRow[x]) - 128
+				x := 0
+				for ; x+2 <= w; x += 2 {
+					yy0 := yTab[yRow[x]]
+					cb0 := int32(cbRow[x]) - 128
+					cr0 := int32(crRow[x]) - 128
+					p0 := uint64(clamp[uint32(yy0+91881*cr0)>>16&1023]) |
+						uint64(clamp[uint32(yy0-22554*cb0-46802*cr0)>>16&1023])<<8 |
+						uint64(clamp[uint32(yy0+116130*cb0)>>16&1023])<<16 |
+						0xff000000
 
-					r := yy1 + 91881*cr1
-					if uint32(r)&0xff000000 == 0 {
-						r >>= 16
-					} else {
-						r = ^(r >> 31)
-					}
-					g := yy1 - 22554*cb1 - 46802*cr1
-					if uint32(g)&0xff000000 == 0 {
-						g >>= 16
-					} else {
-						g = ^(g >> 31)
-					}
-					b := yy1 + 116130*cb1
-					if uint32(b)&0xff000000 == 0 {
-						b >>= 16
-					} else {
-						b = ^(b >> 31)
-					}
-					di := x * 4
-					dRow[di+0] = byte(r)
-					dRow[di+1] = byte(g)
-					dRow[di+2] = byte(b)
-					dRow[di+3] = 0xff
+					yy1 := yTab[yRow[x+1]]
+					cb1 := int32(cbRow[x+1]) - 128
+					cr1 := int32(crRow[x+1]) - 128
+					p1 := uint64(clamp[uint32(yy1+91881*cr1)>>16&1023]) |
+						uint64(clamp[uint32(yy1-22554*cb1-46802*cr1)>>16&1023])<<8 |
+						uint64(clamp[uint32(yy1+116130*cb1)>>16&1023])<<16 |
+						0xff000000
+
+					binary.LittleEndian.PutUint64(dRow[x*4:], p0|(p1<<32))
+				}
+				if x < w {
+					writeYCbCrPixel(dRow[x*4:x*4+4], yRow[x], cbRow[x], crRow[x], 0xff)
 				}
 			}
 			return
@@ -541,17 +947,12 @@ func convertYCbCrToRGBA8(pix []byte, src *image.YCbCr, bounds image.Rectangle) {
 func writeNYCbCrAPixel(dst []byte, yv, cb, cr, a byte) {
 	switch a {
 	case 0:
-		// pix is freshly allocated and zero-initialized.
-		return
+		binary.LittleEndian.PutUint32(dst, 0)
 	case 0xff:
 		writeYCbCrPixel(dst, yv, cb, cr, 0xff)
 	default:
 		c := color.NRGBAModel.Convert(color.NYCbCrA{YCbCr: color.YCbCr{Y: yv, Cb: cb, Cr: cr}, A: a}).(color.NRGBA)
-		_ = dst[3]
-		dst[0] = c.R
-		dst[1] = c.G
-		dst[2] = c.B
-		dst[3] = c.A
+		binary.LittleEndian.PutUint32(dst, uint32(c.R)|uint32(c.G)<<8|uint32(c.B)<<16|uint32(c.A)<<24)
 	}
 }
 
@@ -563,6 +964,8 @@ func convertNYCbCrAToRGBA8(pix []byte, src *image.NYCbCrA, bounds image.Rectangl
 	minX, minY := bounds.Min.X, bounds.Min.Y
 
 	if minX >= 0 && minY >= 0 {
+		yTab := &yCbCrYTab
+		clamp := &yCbCrClampTab
 		switch src.SubsampleRatio {
 		case image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio422:
 			oddStart := minX & 1
@@ -583,71 +986,45 @@ func convertNYCbCrAToRGBA8(pix []byte, src *image.NYCbCrA, bounds image.Rectangl
 				if pairs > 0 {
 					cbRow := src.Cb[ci : ci+pairs : ci+pairs]
 					crRow := src.Cr[ci : ci+pairs : ci+pairs]
-					for p := range pairs {
-						a0, a1 := aRow[x], aRow[x+1]
-						if a0 == 0xff && a1 == 0xff {
-							cb1 := int32(cbRow[p]) - 128
+					ys := yRow[x : x+pairs*2]
+					as := aRow[x : x+pairs*2]
+					ds := dRow[x*4 : (x+pairs*2)*4]
+					for p, cb := range cbRow {
+						_ = as[1]
+						_ = ys[1]
+						a0, a1 := as[0], as[1]
+						if a0&a1 == 0xff {
+							cb1 := int32(cb) - 128
 							cr1 := int32(crRow[p]) - 128
 							crR := 91881 * cr1
 							cbCrG := -22554*cb1 - 46802*cr1
 							cbB := 116130 * cb1
 
-							yy0 := int32(yRow[x]) * 0x10101
-							r0 := yy0 + crR
-							if uint32(r0)&0xff000000 == 0 {
-								r0 >>= 16
-							} else {
-								r0 = ^(r0 >> 31)
-							}
-							g0 := yy0 + cbCrG
-							if uint32(g0)&0xff000000 == 0 {
-								g0 >>= 16
-							} else {
-								g0 = ^(g0 >> 31)
-							}
-							b0 := yy0 + cbB
-							if uint32(b0)&0xff000000 == 0 {
-								b0 >>= 16
-							} else {
-								b0 = ^(b0 >> 31)
-							}
+							yy0 := yTab[ys[0]]
+							p0 := uint64(clamp[uint32(yy0+crR)>>16&1023]) |
+								uint64(clamp[uint32(yy0+cbCrG)>>16&1023])<<8 |
+								uint64(clamp[uint32(yy0+cbB)>>16&1023])<<16 |
+								0xff000000
 
-							yy1 := int32(yRow[x+1]) * 0x10101
-							r1 := yy1 + crR
-							if uint32(r1)&0xff000000 == 0 {
-								r1 >>= 16
-							} else {
-								r1 = ^(r1 >> 31)
-							}
-							g1 := yy1 + cbCrG
-							if uint32(g1)&0xff000000 == 0 {
-								g1 >>= 16
-							} else {
-								g1 = ^(g1 >> 31)
-							}
-							b1 := yy1 + cbB
-							if uint32(b1)&0xff000000 == 0 {
-								b1 >>= 16
-							} else {
-								b1 = ^(b1 >> 31)
-							}
+							yy1 := yTab[ys[1]]
+							p1 := uint64(clamp[uint32(yy1+crR)>>16&1023]) |
+								uint64(clamp[uint32(yy1+cbCrG)>>16&1023])<<8 |
+								uint64(clamp[uint32(yy1+cbB)>>16&1023])<<16 |
+								0xff000000
 
-							di := x * 4
-							dRow[di+0] = byte(r0)
-							dRow[di+1] = byte(g0)
-							dRow[di+2] = byte(b0)
-							dRow[di+3] = 0xff
-							dRow[di+4] = byte(r1)
-							dRow[di+5] = byte(g1)
-							dRow[di+6] = byte(b1)
-							dRow[di+7] = 0xff
-						} else if a0 != 0 || a1 != 0 {
-							cb, cr := cbRow[p], crRow[p]
-							writeNYCbCrAPixel(dRow[x*4:x*4+4], yRow[x], cb, cr, a0)
-							writeNYCbCrAPixel(dRow[(x+1)*4:(x+1)*4+4], yRow[x+1], cb, cr, a1)
+							binary.LittleEndian.PutUint64(ds, p0|(p1<<32))
+						} else if a0|a1 == 0 {
+							binary.LittleEndian.PutUint64(ds, 0)
+						} else {
+							cr := crRow[p]
+							writeNYCbCrAPixel(ds[0:4], ys[0], cb, cr, a0)
+							writeNYCbCrAPixel(ds[4:8], ys[1], cb, cr, a1)
 						}
-						x += 2
+						ys = ys[2:]
+						as = as[2:]
+						ds = ds[8:]
 					}
+					x += pairs * 2
 					ci += pairs
 				}
 				if x < w {
@@ -1948,6 +2325,56 @@ func downsamplePixelsBox(src []byte, srcW, srcH, dstW, dstH, bpp int, srgb bool)
 	return dst
 }
 
+type boxSpan struct {
+	ix0, ix1      int
+	wLeft, wRight float64
+	invSumW       float64
+}
+
+type boxDownscaleScratch struct {
+	spans []boxSpan
+	hRow  []float64
+	vRow  []float64
+}
+
+const maxPooledBoxScratchElems = 16384 // 128 KiB per float64 row
+
+var boxDownscaleScratchPool = sync.Pool{
+	New: func() any {
+		return new(boxDownscaleScratch)
+	},
+}
+
+func getBoxDownscaleScratch(dstW, bpp int) *boxDownscaleScratch {
+	sc := boxDownscaleScratchPool.Get().(*boxDownscaleScratch)
+	if cap(sc.spans) < dstW {
+		sc.spans = make([]boxSpan, dstW)
+	} else {
+		sc.spans = sc.spans[:dstW]
+	}
+	elems := dstW * bpp
+	if cap(sc.hRow) < elems {
+		sc.hRow = make([]float64, elems)
+	} else {
+		sc.hRow = sc.hRow[:elems]
+	}
+	if cap(sc.vRow) < elems {
+		sc.vRow = make([]float64, elems)
+	} else {
+		sc.vRow = sc.vRow[:elems]
+	}
+	return sc
+}
+
+func putBoxDownscaleScratch(sc *boxDownscaleScratch) {
+	if sc == nil {
+		return
+	}
+	if cap(sc.spans) <= 4096 && cap(sc.hRow) <= maxPooledBoxScratchElems && cap(sc.vRow) <= maxPooledBoxScratchElems {
+		boxDownscaleScratchPool.Put(sc)
+	}
+}
+
 func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, srgb bool) {
 	if srgb && bpp == 4 {
 		ensureSRGBLUTs()
@@ -1963,37 +2390,39 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 			tLUT := &linearToSRGBThresh4K
 			for dy := range dstH {
 				sy0 := dy * 2 * srcRow
-				row0 := src[sy0 : sy0+srcRow : sy0+srcRow]
-				row1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
+				r0 := src[sy0 : sy0+srcRow : sy0+srcRow]
+				r1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
 				dOff := dy * dstRow
-				dRow := dst[dOff : dOff+dstRow : dOff+dstRow]
-				for dx := range dstW {
-					sx := dx * 8
-					out := dx * 4
+				d := dst[dOff : dOff+dstRow : dOff+dstRow]
+				for range dstW {
+					_ = r0[7]
+					_ = r1[7]
+					_ = d[3]
 
-					vr := sLUT[row0[sx+0]] + sLUT[row0[sx+4]] + sLUT[row1[sx+0]] + sLUT[row1[sx+4]]
+					vr := sLUT[r0[0]] + sLUT[r0[4]] + sLUT[r1[0]] + sLUT[r1[4]]
 					kr := cLUT[int(vr)]
 					if vr >= tLUT[kr] {
 						kr++
 					}
-					dRow[out+0] = kr
 
-					vg := sLUT[row0[sx+1]] + sLUT[row0[sx+5]] + sLUT[row1[sx+1]] + sLUT[row1[sx+5]]
+					vg := sLUT[r0[1]] + sLUT[r0[5]] + sLUT[r1[1]] + sLUT[r1[5]]
 					kg := cLUT[int(vg)]
 					if vg >= tLUT[kg] {
 						kg++
 					}
-					dRow[out+1] = kg
 
-					vb := sLUT[row0[sx+2]] + sLUT[row0[sx+6]] + sLUT[row1[sx+2]] + sLUT[row1[sx+6]]
+					vb := sLUT[r0[2]] + sLUT[r0[6]] + sLUT[r1[2]] + sLUT[r1[6]]
 					kb := cLUT[int(vb)]
 					if vb >= tLUT[kb] {
 						kb++
 					}
-					dRow[out+2] = kb
 
-					sumA := int(row0[sx+3]) + int(row0[sx+7]) + int(row1[sx+3]) + int(row1[sx+7])
-					dRow[out+3] = byte((sumA + 2) >> 2)
+					ka := byte((int(r0[3]) + int(r0[7]) + int(r1[3]) + int(r1[7]) + 2) >> 2)
+					binary.LittleEndian.PutUint32(d, uint32(kr)|uint32(kg)<<8|uint32(kb)<<16|uint32(ka)<<24)
+
+					r0 = r0[8:]
+					r1 = r1[8:]
+					d = d[4:]
 				}
 			}
 			return
@@ -2002,43 +2431,52 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 		case 4:
 			for dy := range dstH {
 				sy0 := dy * 2 * srcRow
-				row0 := src[sy0 : sy0+srcRow : sy0+srcRow]
-				row1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
+				r0 := src[sy0 : sy0+srcRow : sy0+srcRow]
+				r1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
 				dOff := dy * dstRow
-				dRow := dst[dOff : dOff+dstRow : dOff+dstRow]
-				for dx := range dstW {
-					sx := dx * 8
-					out := dx * 4
-					dRow[out+0] = byte((int(row0[sx+0]) + int(row0[sx+4]) + int(row1[sx+0]) + int(row1[sx+4]) + 2) >> 2)
-					dRow[out+1] = byte((int(row0[sx+1]) + int(row0[sx+5]) + int(row1[sx+1]) + int(row1[sx+5]) + 2) >> 2)
-					dRow[out+2] = byte((int(row0[sx+2]) + int(row0[sx+6]) + int(row1[sx+2]) + int(row1[sx+6]) + 2) >> 2)
-					dRow[out+3] = byte((int(row0[sx+3]) + int(row0[sx+7]) + int(row1[sx+3]) + int(row1[sx+7]) + 2) >> 2)
+				d := dst[dOff : dOff+dstRow : dOff+dstRow]
+				for range dstW {
+					_ = r0[7]
+					_ = r1[7]
+					_ = d[3]
+					c0 := uint32((int(r0[0]) + int(r0[4]) + int(r1[0]) + int(r1[4]) + 2) >> 2)
+					c1 := uint32((int(r0[1]) + int(r0[5]) + int(r1[1]) + int(r1[5]) + 2) >> 2)
+					c2 := uint32((int(r0[2]) + int(r0[6]) + int(r1[2]) + int(r1[6]) + 2) >> 2)
+					c3 := uint32((int(r0[3]) + int(r0[7]) + int(r1[3]) + int(r1[7]) + 2) >> 2)
+					binary.LittleEndian.PutUint32(d, c0|c1<<8|c2<<16|c3<<24)
+					r0 = r0[8:]
+					r1 = r1[8:]
+					d = d[4:]
 				}
 			}
 		case 2:
 			for dy := range dstH {
 				sy0 := dy * 2 * srcRow
-				row0 := src[sy0 : sy0+srcRow : sy0+srcRow]
-				row1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
+				r0 := src[sy0 : sy0+srcRow : sy0+srcRow]
+				r1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
 				dOff := dy * dstRow
-				dRow := dst[dOff : dOff+dstRow : dOff+dstRow]
-				for dx := range dstW {
-					sx := dx * 4
-					out := dx * 2
-					dRow[out+0] = byte((int(row0[sx+0]) + int(row0[sx+2]) + int(row1[sx+0]) + int(row1[sx+2]) + 2) >> 2)
-					dRow[out+1] = byte((int(row0[sx+1]) + int(row0[sx+3]) + int(row1[sx+1]) + int(row1[sx+3]) + 2) >> 2)
+				d := dst[dOff : dOff+dstRow : dOff+dstRow]
+				for range dstW {
+					_ = r0[3]
+					_ = r1[3]
+					_ = d[1]
+					d[0] = byte((int(r0[0]) + int(r0[2]) + int(r1[0]) + int(r1[2]) + 2) >> 2)
+					d[1] = byte((int(r0[1]) + int(r0[3]) + int(r1[1]) + int(r1[3]) + 2) >> 2)
+					r0 = r0[4:]
+					r1 = r1[4:]
+					d = d[2:]
 				}
 			}
 		case 1:
 			for dy := range dstH {
 				sy0 := dy * 2 * srcRow
-				row0 := src[sy0 : sy0+srcRow : sy0+srcRow]
-				row1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
+				r0 := src[sy0 : sy0+srcRow : sy0+srcRow]
+				r1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
 				dOff := dy * dstRow
-				dRow := dst[dOff : dOff+dstRow : dOff+dstRow]
+				d := dst[dOff : dOff+dstRow : dOff+dstRow]
 				for dx := range dstW {
 					sx := dx * 2
-					dRow[dx] = byte((int(row0[sx]) + int(row0[sx+1]) + int(row1[sx]) + int(row1[sx+1]) + 2) >> 2)
+					d[dx] = byte((int(r0[sx]) + int(r0[sx+1]) + int(r1[sx]) + int(r1[sx+1]) + 2) >> 2)
 				}
 			}
 		default:
@@ -2064,63 +2502,218 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 		return
 	}
 
-	// General area-weighted box filter for odd or 1-texel-tall/wide dimensions.
+	// Separable streaming area-weighted box filter for odd, 1-texel-tall/wide, or arbitrary aspect-preserving downscales.
+	sc := getBoxDownscaleScratch(dstW, bpp)
+	defer putBoxDownscaleScratch(sc)
+
+	spans := sc.spans
+	hRow := sc.hRow
+	vRow := sc.vRow
+
 	scaleX := float64(srcW) / float64(dstW)
 	scaleY := float64(srcH) / float64(dstH)
+	for dx := range dstW {
+		sx0 := float64(dx) * scaleX
+		sx1 := float64(dx+1) * scaleX
+		ix0 := int(math.Floor(sx0))
+		ix1 := min(srcW-1, int(math.Ceil(sx1))-1)
+		wLeft := min(float64(ix0+1), sx1) - max(float64(ix0), sx0)
+		var wRight, sumW float64
+		if ix0 == ix1 {
+			sumW = wLeft
+		} else {
+			wRight = min(float64(ix1+1), sx1) - max(float64(ix1), sx0)
+			sumW = wLeft + float64(ix1-ix0-1) + wRight
+		}
+		inv := 0.0
+		if sumW > 0 {
+			inv = 1.0 / sumW
+		}
+		spans[dx] = boxSpan{
+			ix0:     ix0,
+			ix1:     ix1,
+			wLeft:   wLeft,
+			wRight:  wRight,
+			invSumW: inv,
+		}
+	}
+
+	sLUT := &srgbToLinearLUT
+	resampleRow := func(sy int) {
+		sRow := src[sy*srcRow : (sy+1)*srcRow : (sy+1)*srcRow]
+		if srcW == dstW {
+			switch {
+			case srgb && bpp == 4:
+				for dx := range dstW {
+					off := dx * 4
+					_ = sRow[off+3]
+					_ = hRow[off+3]
+					hRow[off+0] = sLUT[sRow[off+0]]
+					hRow[off+1] = sLUT[sRow[off+1]]
+					hRow[off+2] = sLUT[sRow[off+2]]
+					hRow[off+3] = float64(sRow[off+3])
+				}
+			default:
+				for i, v := range sRow {
+					hRow[i] = float64(v)
+				}
+			}
+			return
+		}
+		switch {
+		case srgb && bpp == 4:
+			for dx, sp := range spans {
+				off := sp.ix0 * 4
+				_ = sRow[off+3]
+				s0 := sLUT[sRow[off+0]] * sp.wLeft
+				s1 := sLUT[sRow[off+1]] * sp.wLeft
+				s2 := sLUT[sRow[off+2]] * sp.wLeft
+				s3 := float64(sRow[off+3]) * sp.wLeft
+				if sp.ix1 > sp.ix0 {
+					for sx := sp.ix0 + 1; sx < sp.ix1; sx++ {
+						o := sx * 4
+						_ = sRow[o+3]
+						s0 += sLUT[sRow[o+0]]
+						s1 += sLUT[sRow[o+1]]
+						s2 += sLUT[sRow[o+2]]
+						s3 += float64(sRow[o+3])
+					}
+					o := sp.ix1 * 4
+					_ = sRow[o+3]
+					s0 += sLUT[sRow[o+0]] * sp.wRight
+					s1 += sLUT[sRow[o+1]] * sp.wRight
+					s2 += sLUT[sRow[o+2]] * sp.wRight
+					s3 += float64(sRow[o+3]) * sp.wRight
+				}
+				d := dx * 4
+				_ = hRow[d+3]
+				hRow[d+0] = s0 * sp.invSumW
+				hRow[d+1] = s1 * sp.invSumW
+				hRow[d+2] = s2 * sp.invSumW
+				hRow[d+3] = s3 * sp.invSumW
+			}
+		case bpp == 4:
+			for dx, sp := range spans {
+				off := sp.ix0 * 4
+				_ = sRow[off+3]
+				s0 := float64(sRow[off+0]) * sp.wLeft
+				s1 := float64(sRow[off+1]) * sp.wLeft
+				s2 := float64(sRow[off+2]) * sp.wLeft
+				s3 := float64(sRow[off+3]) * sp.wLeft
+				if sp.ix1 > sp.ix0 {
+					for sx := sp.ix0 + 1; sx < sp.ix1; sx++ {
+						o := sx * 4
+						_ = sRow[o+3]
+						s0 += float64(sRow[o+0])
+						s1 += float64(sRow[o+1])
+						s2 += float64(sRow[o+2])
+						s3 += float64(sRow[o+3])
+					}
+					o := sp.ix1 * 4
+					_ = sRow[o+3]
+					s0 += float64(sRow[o+0]) * sp.wRight
+					s1 += float64(sRow[o+1]) * sp.wRight
+					s2 += float64(sRow[o+2]) * sp.wRight
+					s3 += float64(sRow[o+3]) * sp.wRight
+				}
+				d := dx * 4
+				_ = hRow[d+3]
+				hRow[d+0] = s0 * sp.invSumW
+				hRow[d+1] = s1 * sp.invSumW
+				hRow[d+2] = s2 * sp.invSumW
+				hRow[d+3] = s3 * sp.invSumW
+			}
+		case bpp == 2:
+			for dx, sp := range spans {
+				off := sp.ix0 * 2
+				s0 := float64(sRow[off+0]) * sp.wLeft
+				s1 := float64(sRow[off+1]) * sp.wLeft
+				if sp.ix1 > sp.ix0 {
+					for sx := sp.ix0 + 1; sx < sp.ix1; sx++ {
+						o := sx * 2
+						s0 += float64(sRow[o+0])
+						s1 += float64(sRow[o+1])
+					}
+					o := sp.ix1 * 2
+					s0 += float64(sRow[o+0]) * sp.wRight
+					s1 += float64(sRow[o+1]) * sp.wRight
+				}
+				d := dx * 2
+				hRow[d+0] = s0 * sp.invSumW
+				hRow[d+1] = s1 * sp.invSumW
+			}
+		default: // bpp == 1
+			for dx, sp := range spans {
+				s0 := float64(sRow[sp.ix0]) * sp.wLeft
+				if sp.ix1 > sp.ix0 {
+					for sx := sp.ix0 + 1; sx < sp.ix1; sx++ {
+						s0 += float64(sRow[sx])
+					}
+					s0 += float64(sRow[sp.ix1]) * sp.wRight
+				}
+				hRow[dx] = s0 * sp.invSumW
+			}
+		}
+	}
+
+	cachedSY := -1
+	elems := dstW * bpp
 	for dy := range dstH {
 		sy0 := float64(dy) * scaleY
 		sy1 := float64(dy+1) * scaleY
 		iy0 := int(math.Floor(sy0))
 		iy1 := min(srcH-1, int(math.Ceil(sy1))-1)
 
-		for dx := range dstW {
-			sx0 := float64(dx) * scaleX
-			sx1 := float64(dx+1) * scaleX
-			ix0 := int(math.Floor(sx0))
-			ix1 := min(srcW-1, int(math.Ceil(sx1))-1)
-
-			var sum [4]float64
-			var sumW float64
-			for sy := iy0; sy <= iy1; sy++ {
-				wy := min(float64(sy+1), sy1) - max(float64(sy), sy0)
-				if wy <= 0 {
-					continue
-				}
-				rOff := sy * srcRow
-				for sx := ix0; sx <= ix1; sx++ {
-					wx := min(float64(sx+1), sx1) - max(float64(sx), sx0)
-					if wx <= 0 {
-						continue
-					}
-					w := wx * wy
-					off := rOff + sx*bpp
-					if srgb && bpp == 4 {
-						sum[0] += srgbToLinearLUT[src[off+0]] * w
-						sum[1] += srgbToLinearLUT[src[off+1]] * w
-						sum[2] += srgbToLinearLUT[src[off+2]] * w
-						sum[3] += float64(src[off+3]) * w
-					} else {
-						for ch := range bpp {
-							sum[ch] += float64(src[off+ch]) * w
-						}
-					}
-					sumW += w
-				}
-			}
-			if sumW <= 0 {
+		sumWY := 0.0
+		for sy := iy0; sy <= iy1; sy++ {
+			wy := min(float64(sy+1), sy1) - max(float64(sy), sy0)
+			if wy <= 0 {
 				continue
 			}
-			invW := 1.0 / sumW
-			out := dy*dstRow + dx*bpp
-			if srgb && bpp == 4 {
-				dst[out+0] = linearToSRGBByteFast(sum[0] * invW)
-				dst[out+1] = linearToSRGBByteFast(sum[1] * invW)
-				dst[out+2] = linearToSRGBByteFast(sum[2] * invW)
-				dst[out+3] = clampByte(int(math.Round(sum[3] * invW)))
-			} else {
-				for ch := range bpp {
-					dst[out+ch] = clampByte(int(math.Round(sum[ch] * invW)))
+			if sy != cachedSY {
+				resampleRow(sy)
+				cachedSY = sy
+			}
+			if sumWY == 0 {
+				for i := range elems {
+					vRow[i] = hRow[i] * wy
 				}
+			} else {
+				for i := range elems {
+					vRow[i] += hRow[i] * wy
+				}
+			}
+			sumWY += wy
+		}
+		if sumWY <= 0 {
+			continue
+		}
+		invWY := 1.0 / sumWY
+		dRow := dst[dy*dstRow : (dy+1)*dstRow : (dy+1)*dstRow]
+		switch {
+		case srgb && bpp == 4:
+			for dx := range dstW {
+				o := dx * 4
+				_ = vRow[o+3]
+				r := uint32(linearToSRGBByteFast(vRow[o+0] * invWY))
+				g := uint32(linearToSRGBByteFast(vRow[o+1] * invWY))
+				b := uint32(linearToSRGBByteFast(vRow[o+2] * invWY))
+				a := uint32(clampByte(int(math.Round(vRow[o+3] * invWY))))
+				binary.LittleEndian.PutUint32(dRow[o:], r|g<<8|b<<16|a<<24)
+			}
+		case bpp == 4:
+			for dx := range dstW {
+				o := dx * 4
+				_ = vRow[o+3]
+				c0 := uint32(clampByte(int(math.Round(vRow[o+0] * invWY))))
+				c1 := uint32(clampByte(int(math.Round(vRow[o+1] * invWY))))
+				c2 := uint32(clampByte(int(math.Round(vRow[o+2] * invWY))))
+				c3 := uint32(clampByte(int(math.Round(vRow[o+3] * invWY))))
+				binary.LittleEndian.PutUint32(dRow[o:], c0|c1<<8|c2<<16|c3<<24)
+			}
+		default:
+			for i := range elems {
+				dRow[i] = clampByte(int(math.Round(vRow[i] * invWY)))
 			}
 		}
 	}

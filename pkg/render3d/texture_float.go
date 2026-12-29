@@ -178,7 +178,7 @@ func highPrecisionPixelBuffer(img image.Image, bounds image.Rectangle) (buf Pixe
 
 // imagePixelBuffer converts img into the PixelBuffer [UploadTexture] uploads at precision p.
 func imagePixelBuffer(img image.Image, p TexturePrecision) (PixelBuffer, error) {
-	img, err := unpacked(img)
+	img, owned, err := unpackedOwned(img)
 	if err != nil {
 		return PixelBuffer{}, err
 	}
@@ -186,6 +186,13 @@ func imagePixelBuffer(img image.Image, p TexturePrecision) (PixelBuffer, error) 
 	case !p.Valid():
 		return PixelBuffer{}, fmt.Errorf("%w: unknown texture precision %s", ErrInvalidTexture, p)
 	case p == TexturePrecision8 || !highPrecisionImage(img):
+		if owned {
+			bounds, err := imageUploadBounds(img)
+			if err != nil {
+				return PixelBuffer{}, err
+			}
+			return pixelBufferRGBA8Into(nil, img, bounds, true), nil
+		}
 		return pixelBufferViewForUpload(img)
 	}
 	buf, err := PixelBufferFromImage(img)
@@ -342,6 +349,46 @@ func floatTextureLevels(buf PixelBuffer, format gpu.TextureFormat, mipLevels uin
 // downsampleFloatBox downsamples tightly packed float32 samples (channels per texel) from srcW x srcH to dstW x dstH with the area-weighted box filter [downsamplePixelsBox] uses for 8-bit data.
 func downsampleFloatBox(src []float32, srcW, srcH, dstW, dstH, channels int) []float32 {
 	dst := make([]float32, dstW*dstH*channels)
+	if srcW == dstW*2 && srcH == dstH*2 {
+		srcRow := srcW * channels
+		dstRow := dstW * channels
+		switch channels {
+		case 4:
+			for dy := range dstH {
+				sy0 := dy * 2 * srcRow
+				r0 := src[sy0 : sy0+srcRow : sy0+srcRow]
+				r1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
+				dOff := dy * dstRow
+				d := dst[dOff : dOff+dstRow : dOff+dstRow]
+				for range dstW {
+					_ = r0[7]
+					_ = r1[7]
+					_ = d[3]
+					d[0] = float32((float64(r0[0]) + float64(r0[4]) + float64(r1[0]) + float64(r1[4])) * 0.25)
+					d[1] = float32((float64(r0[1]) + float64(r0[5]) + float64(r1[1]) + float64(r1[5])) * 0.25)
+					d[2] = float32((float64(r0[2]) + float64(r0[6]) + float64(r1[2]) + float64(r1[6])) * 0.25)
+					d[3] = float32((float64(r0[3]) + float64(r0[7]) + float64(r1[3]) + float64(r1[7])) * 0.25)
+					r0 = r0[8:]
+					r1 = r1[8:]
+					d = d[4:]
+				}
+			}
+			return dst
+		case 1:
+			for dy := range dstH {
+				sy0 := dy * 2 * srcRow
+				r0 := src[sy0 : sy0+srcRow : sy0+srcRow]
+				r1 := src[sy0+srcRow : sy0+2*srcRow : sy0+2*srcRow]
+				dOff := dy * dstRow
+				d := dst[dOff : dOff+dstRow : dOff+dstRow]
+				for dx := range dstW {
+					sx := dx * 2
+					d[dx] = float32((float64(r0[sx]) + float64(r0[sx+1]) + float64(r1[sx]) + float64(r1[sx+1])) * 0.25)
+				}
+			}
+			return dst
+		}
+	}
 	scaleX := float64(srcW) / float64(dstW)
 	scaleY := float64(srcH) / float64(dstH)
 	for dy := range dstH {
