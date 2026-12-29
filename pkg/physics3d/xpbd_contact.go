@@ -248,7 +248,7 @@ func (c *softContacts) solve(sw *SoftWorld, pos, prev []vec3d, rigid []int) {
 						dyv := pos[i].y - pj.y
 						dzv := pos[i].z - pj.z
 						r := ra + float64(particles[j].Radius)
-						if dxv*dxv+dyv*dyv+dzv*dzv < r*r {
+						if float64(dxv*dxv)+float64(dyv*dyv)+float64(dzv*dzv) < r*r {
 							c.separate(sw, pos, prev, rigid, i, j, wa)
 						}
 					}
