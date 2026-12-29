@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
-	"unsafe"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -761,12 +761,13 @@ type ProgressiveLightMap struct {
 	ringUploaded []bool
 	retiredRings []plmRetiredRing
 
-	sampleCount   int
-	accumIdx      int // index of latest valid accumTex (0 or 1)
-	outputTex     *gpu.Texture
-	gpuTexWrapper GPUTexture
-	hasSceneHash  bool
-	lastSceneHash uint64
+	sampleCount     int
+	accumIdx        int // index of latest valid accumTex (0 or 1)
+	outputTex       *gpu.Texture
+	gpuTexWrapper   GPUTexture
+	hasSceneState   bool
+	lastSceneLight  ProgressiveLightConfig
+	lastSceneMeshes []ProgressiveLightMapMesh
 
 	rsmAtt     [3]gpu.ColorAttachment
 	rsmDS      gpu.DepthStencilAttachment
@@ -1404,7 +1405,9 @@ func (p *ProgressiveLightMap) Reset() {
 		return
 	}
 	p.sampleCount = 0
-	p.hasSceneHash = false
+	p.hasSceneState = false
+	clear(p.lastSceneMeshes)
+	p.lastSceneMeshes = p.lastSceneMeshes[:0]
 }
 
 // Invalidate is an alias for [ProgressiveLightMap.Reset].
@@ -1539,74 +1542,26 @@ func plmOrthoViewProj(center math3d.Vec3, radius float32, toDir math3d.Vec3, rev
 	return proj.Mul(view)
 }
 
-func plmFNVFloat32(h uint64, f float32) uint64 {
-	if f == 0 {
-		f = 0 // normalize -0 to +0
+func (p *ProgressiveLightMap) sceneChanged(meshes []ProgressiveLightMapMesh) bool {
+	if !p.hasSceneState {
+		return false
 	}
-	bits := uint64(math.Float32bits(f))
-	h ^= bits
-	h *= 1099511628211
-	return h
+	return p.lastSceneLight != p.light || !slices.Equal(p.lastSceneMeshes, meshes)
 }
 
-func plmFNVUint64(h, v uint64) uint64 {
-	h ^= v
-	h *= 1099511628211
-	return h
-}
-
-func (p *ProgressiveLightMap) hashScene(meshes []ProgressiveLightMapMesh) uint64 {
-	const offset64 = 14695981039346656037
-	h := uint64(offset64)
-	h = plmFNVFloat32(h, p.light.LightDirection.X)
-	h = plmFNVFloat32(h, p.light.LightDirection.Y)
-	h = plmFNVFloat32(h, p.light.LightDirection.Z)
-	h = plmFNVFloat32(h, p.light.LightColor.X)
-	h = plmFNVFloat32(h, p.light.LightColor.Y)
-	h = plmFNVFloat32(h, p.light.LightColor.Z)
-	h = plmFNVFloat32(h, p.light.LightIntensity)
-	h = plmFNVFloat32(h, p.light.SkyColor.X)
-	h = plmFNVFloat32(h, p.light.SkyColor.Y)
-	h = plmFNVFloat32(h, p.light.SkyColor.Z)
-	h = plmFNVFloat32(h, p.light.GroundColor.X)
-	h = plmFNVFloat32(h, p.light.GroundColor.Y)
-	h = plmFNVFloat32(h, p.light.GroundColor.Z)
-	h = plmFNVFloat32(h, p.light.SkyIntensity)
-	h = plmFNVFloat32(h, p.light.AmbientColor.X)
-	h = plmFNVFloat32(h, p.light.AmbientColor.Y)
-	h = plmFNVFloat32(h, p.light.AmbientColor.Z)
-
-	h = plmFNVUint64(h, uint64(len(meshes)))
-	for i := range meshes {
-		m := &meshes[i]
-		h = plmFNVUint64(h, uint64(uintptr(unsafe.Pointer(m.LightmapMesh))))
-		h = plmFNVUint64(h, uint64(uintptr(unsafe.Pointer(m.Mesh))))
-		for _, f := range m.Model {
-			h = plmFNVFloat32(h, f)
+func (p *ProgressiveLightMap) recordSceneState(meshes []ProgressiveLightMapMesh) {
+	p.lastSceneLight = p.light
+	if cap(p.lastSceneMeshes) < len(meshes) {
+		p.lastSceneMeshes = make([]ProgressiveLightMapMesh, len(meshes))
+	} else {
+		prevLen := len(p.lastSceneMeshes)
+		p.lastSceneMeshes = p.lastSceneMeshes[:len(meshes)]
+		if prevLen > len(meshes) {
+			clear(p.lastSceneMeshes[len(meshes):prevLen])
 		}
-		h = plmFNVFloat32(h, m.UVTransform.Scale[0])
-		h = plmFNVFloat32(h, m.UVTransform.Scale[1])
-		h = plmFNVFloat32(h, m.UVTransform.Offset[0])
-		h = plmFNVFloat32(h, m.UVTransform.Offset[1])
-		h = plmFNVFloat32(h, m.Albedo.X)
-		h = plmFNVFloat32(h, m.Albedo.Y)
-		h = plmFNVFloat32(h, m.Albedo.Z)
-		h = plmFNVFloat32(h, m.Emissive.X)
-		h = plmFNVFloat32(h, m.Emissive.Y)
-		h = plmFNVFloat32(h, m.Emissive.Z)
-		var flags uint64
-		if m.ZeroAlbedo {
-			flags |= 1
-		}
-		if m.NoCastShadow {
-			flags |= 2
-		}
-		if m.NoReceive {
-			flags |= 4
-		}
-		h = plmFNVUint64(h, flags)
 	}
-	return h
+	copy(p.lastSceneMeshes, meshes)
+	p.hasSceneState = true
 }
 
 func plmModelAndNormal(m math3d.Mat4) (model, normalMat math3d.Mat4) {
@@ -1682,12 +1637,10 @@ func (p *ProgressiveLightMap) Step(enc RenderPassRecorder, meshes ...Progressive
 		return fmt.Errorf("%w: at least one UV2 LightmapMesh receiver is required", ErrInvalidProgressiveLightMap)
 	}
 
-	sceneHash := p.hashScene(meshes)
-	if p.hasSceneHash && sceneHash != p.lastSceneHash {
+	if p.sceneChanged(meshes) {
 		p.sampleCount = 0
 	}
-	p.lastSceneHash = sceneHash
-	p.hasSceneHash = true
+	p.recordSceneState(meshes)
 
 	if p.opts.MaxSamples > 0 && p.sampleCount >= p.opts.MaxSamples {
 		return nil
@@ -2142,6 +2095,9 @@ func (p *ProgressiveLightMap) Close() error {
 	p.skyDepth = nil
 	p.linearSamp = nil
 	p.nearestSamp = nil
+	p.hasSceneState = false
+	clear(p.lastSceneMeshes)
+	p.lastSceneMeshes = nil
 
 	disposeScope(p.baseScope)
 	p.baseScope = nil

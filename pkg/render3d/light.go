@@ -1105,10 +1105,121 @@ func (r LightRig) UniformDataSize() int { return LightUniformSize }
 // and returns the extended slice. It allocates only when dst lacks capacity for [LightUniformSize]
 // more bytes. Call [LightRig.Validate] first: lights beyond [MaxDirectionalLights], [MaxPointLights] or [MaxSpotLights] are omitted, and a directional or spot light with a degenerate direction writes zero radiance.
 func (r LightRig) AppendUniformData(dst []byte) []byte {
+	const (
+		offDir           = 32
+		offPoint         = offDir + MaxDirectionalLights*32
+		offSpot          = offPoint + MaxPointLights*32
+		offDirMasks      = offSpot + MaxSpotLights*48
+		offPointMasks    = offDirMasks + MaxDirectionalLights*4
+		offSpotMasks     = offPointMasks + MaxPointLights*4
+		offSpotCookieVP  = offSpotMasks + MaxSpotLights*4
+		offSpotCookieUV  = offSpotCookieVP + MaxSpotLights*64
+		offPtCookieInvRt = offSpotCookieUV + MaxSpotLights*16
+		offPtCookieUV    = offPtCookieInvRt + MaxPointLights*16
+		offHemiSky       = offPtCookieUV + MaxPointLights*16
+		offHemiGround    = offHemiSky + 16
+		offHemiUp        = offHemiGround + 16
+	)
+
 	start := len(dst)
 	dst = grow(dst, LightUniformSize)
-	u := packLightUniforms(r)
-	u.Encode(dst[start:])
+	out := dst[start : start+LightUniformSize]
+	clear(out)
+	_ = out[LightUniformSize-1]
+
+	amb := r.Ambient.Color.Scale(r.Ambient.Intensity)
+	putVec4(out[0:16], math3d.Vec4{X: amb.X, Y: amb.Y, Z: amb.Z, W: r.Ambient.Intensity})
+
+	nDir := min(len(r.Directional), MaxDirectionalLights)
+	nPt := min(len(r.Point), MaxPointLights)
+	nSpot := min(len(r.Spot), MaxSpotLights)
+	binary.LittleEndian.PutUint32(out[16:20], uint32(nDir))
+	binary.LittleEndian.PutUint32(out[20:24], uint32(nPt))
+	binary.LittleEndian.PutUint32(out[24:28], uint32(nSpot))
+
+	if r.SpotShadowTiles != nil {
+		packed := uint32(0x80000000)
+		for i := range min(len(r.SpotShadowTiles), MaxSpotLights) {
+			tile := r.SpotShadowTiles[i]
+			if tile >= 0 && tile < MaxShadowedSpotLights {
+				packed |= uint32(tile+1) << (uint32(i) * 3)
+			}
+		}
+		binary.LittleEndian.PutUint32(out[28:32], packed)
+	}
+
+	for i := range nDir {
+		dl := r.Directional[i]
+		binary.LittleEndian.PutUint32(out[offDirMasks+i*4:], dl.EffectiveLightMask())
+		lenSq := dl.Direction.LenSq()
+		if lenSq <= minLightDirLenSq {
+			continue
+		}
+		invLen := float32(1.0 / math.Sqrt(float64(lenSq)))
+		toLight := dl.Direction.Scale(-invLen)
+		col := dl.Color.Scale(dl.Intensity)
+		o := offDir + i*32
+		putVec4(out[o:], math3d.Vec4{X: toLight.X, Y: toLight.Y, Z: toLight.Z})
+		putVec4(out[o+16:], math3d.Vec4{X: col.X, Y: col.Y, Z: col.Z, W: dl.Intensity})
+	}
+
+	for i := range nPt {
+		pl := r.Point[i]
+		binary.LittleEndian.PutUint32(out[offPointMasks+i*4:], pl.EffectiveLightMask())
+		col := pl.Color.Scale(pl.Intensity)
+		o := offPoint + i*32
+		putVec4(out[o:], math3d.Vec4{X: pl.Position.X, Y: pl.Position.Y, Z: pl.Position.Z, W: pl.Range})
+		putVec4(out[o+16:], math3d.Vec4{X: col.X, Y: col.Y, Z: col.Z, W: pl.Intensity})
+		if pl.Projector != nil {
+			putVec4(out[offPtCookieInvRt+i*16:], math3d.Vec4(pointCookieInvRot(pl.Rotation)))
+		}
+	}
+
+	for i := range nSpot {
+		sl := r.Spot[i]
+		binary.LittleEndian.PutUint32(out[offSpotMasks+i*4:], sl.EffectiveLightMask())
+		dir, ok := spotUnitDirection(sl)
+		if !ok {
+			continue
+		}
+		scale, offset := sl.ConeScaleOffset()
+		col := sl.Color.Scale(sl.Intensity)
+		o := offSpot + i*48
+		putVec4(out[o:], math3d.Vec4{X: sl.Position.X, Y: sl.Position.Y, Z: sl.Position.Z, W: sl.Range})
+		putVec4(out[o+16:], math3d.Vec4{X: dir.X, Y: dir.Y, Z: dir.Z, W: scale})
+		putVec4(out[o+32:], math3d.Vec4{X: col.X, Y: col.Y, Z: col.Z, W: offset})
+		if sl.Projector != nil {
+			vp := SpotCookieViewProj(sl)
+			putMat4(out[offSpotCookieVP+i*64:], &vp)
+		}
+	}
+
+	var hemiGndW, hemiUpW float32
+	if r.PointShadowTiles != nil {
+		p0, p1 := uint32(0x20000000), uint32(0x20000000)
+		for i := range min(len(r.PointShadowTiles), MaxPointLights) {
+			tile := r.PointShadowTiles[i]
+			if tile >= 0 && tile < MaxShadowedPointLights {
+				if i < 8 {
+					p0 |= uint32(tile+1) << (uint32(i) * 3)
+				} else {
+					p1 |= uint32(tile+1) << (uint32(i-8) * 3)
+				}
+			}
+		}
+		hemiGndW = math.Float32frombits(p0)
+		hemiUpW = math.Float32frombits(p1)
+	}
+	if finite(r.Hemisphere.Intensity) && r.Hemisphere.Intensity > 0 {
+		sky := r.Hemisphere.SkyColor.Scale(r.Hemisphere.Intensity)
+		gnd := r.Hemisphere.GroundColor.Scale(r.Hemisphere.Intensity)
+		putVec4(out[offHemiSky:], math3d.Vec4{X: sky.X, Y: sky.Y, Z: sky.Z, W: r.Hemisphere.Intensity})
+		putVec4(out[offHemiGround:], math3d.Vec4{X: gnd.X, Y: gnd.Y, Z: gnd.Z, W: hemiGndW})
+	} else if hemiGndW != 0 {
+		binary.LittleEndian.PutUint32(out[offHemiGround+12:], math.Float32bits(hemiGndW))
+	}
+	hemiUp := r.Hemisphere.EffectiveUp()
+	putVec4(out[offHemiUp:], math3d.Vec4{X: hemiUp.X, Y: hemiUp.Y, Z: hemiUp.Z, W: hemiUpW})
 	return dst
 }
 
@@ -1837,8 +1948,8 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	}
 	dst = dst[:PBRDrawUniformSize]
 	_ = dst[PBRDrawUniformSize-1]
-	encodeMat4Into(dst[0:64], u.Model)
-	encodeMat4Into(dst[64:128], u.NormalMatrix)
+	putMat4(dst[0:64], &u.Model)
+	putMat4(dst[64:128], &u.NormalMatrix)
 	binary.LittleEndian.PutUint32(dst[128:132], math.Float32bits(u.BaseColor.X))
 	binary.LittleEndian.PutUint32(dst[132:136], math.Float32bits(u.BaseColor.Y))
 	binary.LittleEndian.PutUint32(dst[136:140], math.Float32bits(u.BaseColor.Z))
@@ -1847,22 +1958,29 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	binary.LittleEndian.PutUint32(dst[148:152], math.Float32bits(u.PBRParams.Y))
 	binary.LittleEndian.PutUint32(dst[152:156], math.Float32bits(u.PBRParams.Z))
 	binary.LittleEndian.PutUint32(dst[156:160], math.Float32bits(u.PBRParams.W))
-	emissive := u.Emissive
+	emissiveW := u.Emissive.W
 	if u.UVRotation != 0 {
 		if rot := wrapUVRotation(u.UVRotation); rot != 0 {
-			if emissive.W > 0.5 {
-				emissive.W = 1 + rot
+			if emissiveW > 0.5 {
+				emissiveW = 1 + rot
 			} else {
-				emissive.W = -rot
+				emissiveW = -rot
 			}
 		}
 	}
-	binary.LittleEndian.PutUint32(dst[160:164], math.Float32bits(emissive.X))
-	binary.LittleEndian.PutUint32(dst[164:168], math.Float32bits(emissive.Y))
-	binary.LittleEndian.PutUint32(dst[168:172], math.Float32bits(emissive.Z))
-	binary.LittleEndian.PutUint32(dst[172:176], math.Float32bits(emissive.W))
-	binary.LittleEndian.PutUint32(dst[176:180], EffectiveLayer(u.Layer))
-	visY := encodeVisibilityDither(u.Fade, u.InvertDither)
+	binary.LittleEndian.PutUint32(dst[160:164], math.Float32bits(u.Emissive.X))
+	binary.LittleEndian.PutUint32(dst[164:168], math.Float32bits(u.Emissive.Y))
+	binary.LittleEndian.PutUint32(dst[168:172], math.Float32bits(u.Emissive.Z))
+	binary.LittleEndian.PutUint32(dst[172:176], math.Float32bits(emissiveW))
+	layer := u.Layer
+	if layer == 0 {
+		layer = scene3d.LayerDefault
+	}
+	binary.LittleEndian.PutUint32(dst[176:180], layer)
+	var visY uint32
+	if u.Fade > 0 && u.Fade < 1 {
+		visY = encodeVisibilityDither(u.Fade, u.InvertDither)
+	}
 	if u.AlphaHash {
 		visY |= 1 << 16
 	}
@@ -1886,12 +2004,24 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	}
 	binary.LittleEndian.PutUint32(dst[180:184], visY)
 	binary.LittleEndian.PutUint32(dst[184:188], u.ObjectID)
-	binary.LittleEndian.PutUint32(dst[188:192], math.Float32bits(ClampDepthLayer(u.DepthLayer)))
-	uvt := u.UVTransform.Normalized()
-	binary.LittleEndian.PutUint32(dst[192:196], math.Float32bits(uvt.Scale[0]))
-	binary.LittleEndian.PutUint32(dst[196:200], math.Float32bits(uvt.Scale[1]))
-	binary.LittleEndian.PutUint32(dst[200:204], math.Float32bits(uvt.Offset[0]))
-	binary.LittleEndian.PutUint32(dst[204:208], math.Float32bits(uvt.Offset[1]))
+	if u.DepthLayer == 0 {
+		binary.LittleEndian.PutUint32(dst[188:192], 0)
+	} else {
+		binary.LittleEndian.PutUint32(dst[188:192], math.Float32bits(ClampDepthLayer(u.DepthLayer)))
+	}
+	if u.UVTransform == (UVTransform{}) {
+		const oneBits = 0x3f800000
+		binary.LittleEndian.PutUint32(dst[192:196], oneBits)
+		binary.LittleEndian.PutUint32(dst[196:200], oneBits)
+		binary.LittleEndian.PutUint32(dst[200:204], 0)
+		binary.LittleEndian.PutUint32(dst[204:208], 0)
+	} else {
+		uvt := u.UVTransform.Normalized()
+		binary.LittleEndian.PutUint32(dst[192:196], math.Float32bits(uvt.Scale[0]))
+		binary.LittleEndian.PutUint32(dst[196:200], math.Float32bits(uvt.Scale[1]))
+		binary.LittleEndian.PutUint32(dst[200:204], math.Float32bits(uvt.Offset[0]))
+		binary.LittleEndian.PutUint32(dst[204:208], math.Float32bits(uvt.Offset[1]))
+	}
 	ior := u.IOR
 	if !finite(ior) || ior < 1 {
 		ior = DefaultMaterialIOR

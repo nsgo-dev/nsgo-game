@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -823,25 +824,22 @@ func NewToonSceneUniform(model math3d.Mat4, light ToonLight) ToonSceneUniform {
 func (u ToonSceneUniform) AppendUniformData(dst []byte) []byte {
 	start := len(dst)
 	dst = grow(dst, ToonSceneUniformSize)
-	out := dst[start:]
-	off := 0
-	for _, f := range u.Model {
-		binary.LittleEndian.PutUint32(out[off:], math.Float32bits(f))
-		off += 4
-	}
-	for _, f := range u.NormalMatrix {
-		binary.LittleEndian.PutUint32(out[off:], math.Float32bits(f))
-		off += 4
-	}
-	tail := [12]float32{
-		u.ToLight.X, u.ToLight.Y, u.ToLight.Z, 0,
-		u.LightColor.X, u.LightColor.Y, u.LightColor.Z, 0,
-		u.AmbientColor.X, u.AmbientColor.Y, u.AmbientColor.Z, 0,
-	}
-	for _, f := range tail {
-		binary.LittleEndian.PutUint32(out[off:], math.Float32bits(f))
-		off += 4
-	}
+	out := dst[start : start+ToonSceneUniformSize]
+	_ = out[ToonSceneUniformSize-1]
+	putMat4(out[0:64], &u.Model)
+	putMat4(out[64:128], &u.NormalMatrix)
+	binary.LittleEndian.PutUint32(out[128:132], math.Float32bits(u.ToLight.X))
+	binary.LittleEndian.PutUint32(out[132:136], math.Float32bits(u.ToLight.Y))
+	binary.LittleEndian.PutUint32(out[136:140], math.Float32bits(u.ToLight.Z))
+	binary.LittleEndian.PutUint32(out[140:144], 0)
+	binary.LittleEndian.PutUint32(out[144:148], math.Float32bits(u.LightColor.X))
+	binary.LittleEndian.PutUint32(out[148:152], math.Float32bits(u.LightColor.Y))
+	binary.LittleEndian.PutUint32(out[152:156], math.Float32bits(u.LightColor.Z))
+	binary.LittleEndian.PutUint32(out[156:160], 0)
+	binary.LittleEndian.PutUint32(out[160:164], math.Float32bits(u.AmbientColor.X))
+	binary.LittleEndian.PutUint32(out[164:168], math.Float32bits(u.AmbientColor.Y))
+	binary.LittleEndian.PutUint32(out[168:172], math.Float32bits(u.AmbientColor.Z))
+	binary.LittleEndian.PutUint32(out[172:176], 0)
 	return dst
 }
 
@@ -1010,6 +1008,24 @@ func EvaluateToon(mat ToonMaterial, in ToonEvalInput) [4]float32 {
 // maxOutlineCoord bounds the position coordinates [SmoothOutlineNormals] accepts, so that a coordinate times 1e5 stays well inside the int64 range of its position keys.
 const maxOutlineCoord = 1e12
 
+const maxPooledOutlineVerts = 262144
+
+type outlinePosKey struct {
+	x, y, z int64
+}
+
+type smoothOutlineScratch struct {
+	groups      []uint32
+	buckets     []uint32 // power-of-two open-addressing table: 0 = empty, else groupIdx+1
+	keys        []outlinePosKey
+	sums        []math3d.Vec3
+	unitNormals []math3d.Vec3
+}
+
+var smoothOutlinePool = sync.Pool{
+	New: func() any { return &smoothOutlineScratch{} },
+}
+
 // SmoothOutlineNormals returns a copy of m whose normals are averaged across vertices at the same position, so that the inverted-hull outline of a hard-edged mesh such as a box or a low-poly prop stays closed at its corners instead of splitting apart. Two vertices share a position when every coordinate rounds to the same multiple of 1e-5; positions that differ by less than that but round apart are kept separate, so split vertices should carry identical positions, as exporters write them. Each triangle adds the normal of each of its corners weighted by the corner's angle: the vertex normal when m has normals, the face normal otherwise. Triangulation therefore does not change the result, and every face meeting at a position counts by the angle it spans there. Positions, UVs, and Indices are copied without mutating m. It returns an error wrapping [ErrInvalidMesh] when m fails [Mesh.Validate] or a coordinate's magnitude exceeds 1e12.
 func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 	if err := m.Validate(); err != nil {
@@ -1020,44 +1036,113 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 			return Mesh{}, fmt.Errorf("%w: position %d = %v exceeds the outline smoothing range of ±%g", ErrInvalidMesh, i, p, float64(maxOutlineCoord))
 		}
 	}
-	out := Mesh{
-		Positions: append([]math3d.Vec3(nil), m.Positions...),
-		UVs:       append([]math3d.Vec2(nil), m.UVs...),
-		Indices:   append([]uint32(nil), m.Indices...),
-	}
 	n := len(m.Positions)
+	out := Mesh{
+		Positions: make([]math3d.Vec3, n),
+		Normals:   make([]math3d.Vec3, n),
+	}
+	copy(out.Positions, m.Positions)
+	if len(m.UVs) > 0 {
+		out.UVs = make([]math3d.Vec2, len(m.UVs))
+		copy(out.UVs, m.UVs)
+	}
+	if len(m.Indices) > 0 {
+		out.Indices = make([]uint32, len(m.Indices))
+		copy(out.Indices, m.Indices)
+	}
+	if n == 0 {
+		return out, nil
+	}
 
-	type posKey struct{ x, y, z int64 }
+	sc := smoothOutlinePool.Get().(*smoothOutlineScratch)
+	defer func() {
+		if cap(sc.groups) <= maxPooledOutlineVerts && cap(sc.buckets) <= maxPooledOutlineVerts*4 {
+			smoothOutlinePool.Put(sc)
+		}
+	}()
+
+	if cap(sc.groups) < n {
+		sc.groups = make([]uint32, n)
+	} else {
+		sc.groups = sc.groups[:n]
+	}
+	groups := sc.groups
+
+	// Power-of-two open-addressing table at <= 50% load factor replaces
+	// map[posKey]uint32, avoiding per-call map bucket allocations and map
+	// runtime overhead.
+	tableSize := 16
+	for tableSize < n*2 {
+		tableSize <<= 1
+	}
+	if cap(sc.buckets) < tableSize {
+		sc.buckets = make([]uint32, tableSize)
+	} else {
+		sc.buckets = sc.buckets[:tableSize]
+		clear(sc.buckets)
+	}
+	buckets := sc.buckets
+	mask := uint32(tableSize - 1)
+
+	if cap(sc.keys) < n {
+		sc.keys = make([]outlinePosKey, 0, n)
+	} else {
+		sc.keys = sc.keys[:0]
+	}
+	keys := sc.keys
+
 	const scale = 1e5
-
-	// Quantize each vertex position once into a compact group ID so the triangle
-	// pass accumulates into a dense slice with zero map lookups or math.Round calls.
-	groups := make([]uint32, n)
-	keyToGroup := make(map[posKey]uint32, n)
-	nextGroup := uint32(0)
 	for i, p := range m.Positions {
-		k := posKey{
+		k := outlinePosKey{
 			x: int64(math.Round(float64(p.X) * scale)),
 			y: int64(math.Round(float64(p.Y) * scale)),
 			z: int64(math.Round(float64(p.Z) * scale)),
 		}
-		g, ok := keyToGroup[k]
-		if !ok {
-			g = nextGroup
-			keyToGroup[k] = g
-			nextGroup++
+		h := uint64(k.x)*0x9e3779b97f4a7c15 ^ uint64(k.y)*0xbf58476d1ce4e5b9 ^ uint64(k.z)*0x94d049bb133111eb
+		h ^= h >> 32
+		slot := uint32(h) & mask
+		var g uint32
+		for {
+			entry := buckets[slot]
+			if entry == 0 {
+				g = uint32(len(keys))
+				buckets[slot] = g + 1
+				keys = append(keys, k)
+				break
+			}
+			if keys[entry-1] == k {
+				g = entry - 1
+				break
+			}
+			slot = (slot + 1) & mask
 		}
 		groups[i] = g
 	}
-	sums := make([]math3d.Vec3, nextGroup)
+	sc.keys = keys
+	numGroups := len(keys)
+
+	if cap(sc.sums) < numGroups {
+		sc.sums = make([]math3d.Vec3, numGroups)
+	} else {
+		sc.sums = sc.sums[:numGroups]
+		clear(sc.sums)
+	}
+	sums := sc.sums
 
 	hasNormals := len(m.Normals) == n
 	var unitNormals []math3d.Vec3
 	if hasNormals {
-		unitNormals = make([]math3d.Vec3, n)
+		if cap(sc.unitNormals) < n {
+			sc.unitNormals = make([]math3d.Vec3, n)
+		} else {
+			sc.unitNormals = sc.unitNormals[:n]
+		}
+		unitNormals = sc.unitNormals
 		for i, nr := range m.Normals {
 			if v, ok := toonNormalizeVec3(nr); ok {
 				unitNormals[i] = v
+			} else {
+				unitNormals[i] = math3d.Vec3{}
 			}
 		}
 	}
@@ -1076,8 +1161,9 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 	addTri := func(i0, i1, i2 int) {
 		a, b, c := pos[i0], pos[i1], pos[i2]
 		ab, ac := b.Sub(a), c.Sub(a)
-		fn, ok := toonNormalizeVec3(ab.Cross(ac))
-		if !ok {
+		cross := ab.Cross(ac)
+		crossLenSq := cross.LenSq()
+		if !(crossLenSq > 1e-10) || isInf32(crossLenSq) {
 			return
 		}
 		uAB, okAB := toonNormalizeVec3(ab)
@@ -1101,6 +1187,7 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 			sums[g1] = sums[g1].Add(unitNormals[i1].Scale(a1))
 			sums[g2] = sums[g2].Add(unitNormals[i2].Scale(a2))
 		} else {
+			fn := cross.Scale(1 / float32(math.Sqrt(float64(crossLenSq))))
 			sums[g0] = sums[g0].Add(fn.Scale(a0))
 			sums[g1] = sums[g1].Add(fn.Scale(a1))
 			sums[g2] = sums[g2].Add(fn.Scale(a2))
@@ -1117,23 +1204,23 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 		}
 	}
 
-	groupOK := make([]bool, nextGroup)
-	for g := range nextGroup {
+	for g := range numGroups {
 		if avg, ok := toonNormalizeVec3(sums[g]); ok {
 			sums[g] = avg
-			groupOK[g] = true
+		} else {
+			sums[g] = math3d.Vec3{}
 		}
 	}
 
-	out.Normals = make([]math3d.Vec3, n)
+	normals := out.Normals
 	for i := range n {
-		g := groups[i]
-		if groupOK[g] {
-			out.Normals[i] = sums[g]
+		avg := sums[groups[i]]
+		if avg != (math3d.Vec3{}) {
+			normals[i] = avg
 		} else if hasNormals {
-			out.Normals[i] = m.Normals[i]
+			normals[i] = m.Normals[i]
 		} else {
-			out.Normals[i] = math3d.Vec3{Y: 1}
+			normals[i] = math3d.Vec3{Y: 1}
 		}
 	}
 	return out, nil

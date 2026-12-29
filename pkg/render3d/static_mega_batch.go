@@ -1289,15 +1289,28 @@ func (b *StaticMegaBatch) FilterVisible(params StaticCullParams, dst *StaticVisi
 	fc := newFrustumCullerFromFrustum(frustum)
 
 	occ := params.Occluder
+	occActive := occ != nil && occ.prepareForView(&params.ViewProj)
 	eye := params.Eye
 	catMaxDist := params.CategoryMaxDist
+	var catMaxDistSqStack [16]float32
+	catSqLen := min(len(catMaxDist), len(catMaxDistSqStack))
+	for ci := range catSqLen {
+		if lim := catMaxDist[ci]; lim > 0 {
+			catMaxDistSqStack[ci] = lim * lim
+		}
+	}
 	minRatio := params.MinScreenRatio
 	minDist := params.MinScreenDist
 	maxScreenR := params.MaxScreenCullRadius
 	checkScreen := minRatio > 0
+	var invMinRatio float32
+	if checkScreen {
+		invMinRatio = 1.0 / minRatio
+	}
 	eyeFinite := finite3(eye)
 	screenParamsFinite := finite(minRatio) && finite(minDist)
 	effMinDist := max(minDist, float32(0))
+	effMinDistSq := effMinDist * effMinDist
 
 	dst.Stats.TotalDraws = len(b.draws)
 	for i := range b.draws {
@@ -1307,8 +1320,14 @@ func (b *StaticMegaBatch) FilterVisible(params StaticCullParams, dst *StaticVisi
 			continue
 		}
 		if (d.Flags & StaticFlagPinned) == 0 {
-			if int(d.Category) < len(catMaxDist) {
-				if lim := catMaxDist[d.Category]; lim > 0 && AABBDistanceSq(eye, d.Bounds) > lim*lim {
+			cat := int(d.Category)
+			if cat < catSqLen {
+				if limSq := catMaxDistSqStack[cat]; limSq > 0 && AABBDistanceSq(eye, d.Bounds) > limSq {
+					dst.Stats.DistanceCulled++
+					continue
+				}
+			} else if cat < len(catMaxDist) {
+				if lim := catMaxDist[cat]; lim > 0 && AABBDistanceSq(eye, d.Bounds) > lim*lim {
 					dst.Stats.DistanceCulled++
 					continue
 				}
@@ -1318,20 +1337,26 @@ func (b *StaticMegaBatch) FilterVisible(params StaticCullParams, dst *StaticVisi
 					dst.Stats.ScreenSizeCulled++
 					continue
 				}
-				rad := max(d.Radius, float32(0))
-				maxDist := rad / minRatio
-				if maxDist < effMinDist {
-					maxDist = effMinDist
+				var maxDistSq float32
+				if d.Radius > 0 {
+					maxDist := d.Radius * invMinRatio
+					if maxDist < effMinDist {
+						maxDistSq = effMinDistSq
+					} else {
+						maxDistSq = maxDist * maxDist
+					}
+				} else {
+					maxDistSq = effMinDistSq
 				}
 				dx := d.Center.X - eye.X
 				dy := d.Center.Y - eye.Y
 				dz := d.Center.Z - eye.Z
-				if dx*dx+dy*dy+dz*dz > maxDist*maxDist {
+				if dx*dx+dy*dy+dz*dz > maxDistSq {
 					dst.Stats.ScreenSizeCulled++
 					continue
 				}
 			}
-			if occ != nil && (d.Flags&StaticFlagSkipOcclusion) == 0 && !occ.TestAABB(d.Bounds, params.ViewProj) {
+			if occActive && (d.Flags&StaticFlagSkipOcclusion) == 0 && !occ.testAABBPrepared(d.Bounds, &params.ViewProj) {
 				dst.Stats.OcclusionCulled++
 				dst.Stats.OcclusionCulledTris += d.TriCount
 				continue

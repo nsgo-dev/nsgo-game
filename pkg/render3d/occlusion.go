@@ -850,6 +850,23 @@ func (b *OcclusionBuffer) BuildPyramid() {
 	b.pyramidBuilt = true
 }
 
+// prepareForView validates b against viewProj once before a batch of AABB tests,
+// building the Hi-Z pyramid if needed and returning whether culling is active for viewProj.
+func (b *OcclusionBuffer) prepareForView(viewProj *math3d.Mat4) bool {
+	if b == nil || !b.hasGeometry {
+		return false
+	}
+	if b.rasterSet && b.rasterView != *viewProj {
+		// The buffer was rasterized for another view; a test against this one
+		// would produce false culls. Leave items visible (#546).
+		return false
+	}
+	if !b.pyramidBuilt {
+		b.BuildPyramid()
+	}
+	return true
+}
+
 // TestAABB reports whether bounds is potentially visible against the Hi-Z
 // pyramid. It returns false ONLY when the projected AABB is strictly occluded
 // behind the depth buffer (or completely outside the view frustum), guaranteeing
@@ -858,89 +875,122 @@ func (b *OcclusionBuffer) BuildPyramid() {
 // If any corner of bounds crosses the near plane (camera inside or straddling
 // the AABB), TestAABB always returns true.
 func (b *OcclusionBuffer) TestAABB(bounds math3d.AABB, viewProj math3d.Mat4) bool {
-	if bounds.Empty() {
+	if bounds.Min.X > bounds.Max.X || bounds.Min.Y > bounds.Max.Y || bounds.Min.Z > bounds.Max.Z {
 		return false
 	}
-	if b == nil || !b.hasGeometry {
+	if !b.prepareForView(&viewProj) {
 		return true
 	}
-	if b.rasterSet && b.rasterView != viewProj {
-		// The buffer was rasterized for another view; a test against this one
-		// would produce false culls. Leave the item visible (#546).
-		return true
-	}
-	if !b.pyramidBuilt {
-		b.BuildPyramid()
+	return b.testAABBPrepared(bounds, &viewProj)
+}
+
+func (b *OcclusionBuffer) testAABBPrepared(bounds math3d.AABB, vp *math3d.Mat4) bool {
+	if bounds.Min.X > bounds.Max.X || bounds.Min.Y > bounds.Max.Y || bounds.Min.Z > bounds.Max.Z {
+		return false
 	}
 
 	// Transform all 8 AABB corners incrementally using base + axis deltas.
-	base := mulMat4Point(viewProj, bounds.Min)
-	sx := bounds.Max.X - bounds.Min.X
-	sy := bounds.Max.Y - bounds.Min.Y
-	sz := bounds.Max.Z - bounds.Min.Z
-	dx := math3d.Vec4{X: viewProj[0] * sx, Y: viewProj[1] * sx, Z: viewProj[2] * sx, W: viewProj[3] * sx}
-	dy := math3d.Vec4{X: viewProj[4] * sy, Y: viewProj[5] * sy, Z: viewProj[6] * sy, W: viewProj[7] * sy}
-	dz := math3d.Vec4{X: viewProj[8] * sz, Y: viewProj[9] * sz, Z: viewProj[10] * sz, W: viewProj[11] * sz}
+	bx, by, bz := bounds.Min.X, bounds.Min.Y, bounds.Min.Z
+	m0, m1, m2, m3 := vp[0], vp[1], vp[2], vp[3]
+	m4, m5, m6, m7 := vp[4], vp[5], vp[6], vp[7]
+	m8, m9, m10, m11 := vp[8], vp[9], vp[10], vp[11]
+	c0x := m0*bx + m4*by + m8*bz + vp[12]
+	c0y := m1*bx + m5*by + m9*bz + vp[13]
+	c0z := m2*bx + m6*by + m10*bz + vp[14]
+	c0w := m3*bx + m7*by + m11*bz + vp[15]
 
-	c0 := base
-	c1 := math3d.Vec4{X: base.X + dx.X, Y: base.Y + dx.Y, Z: base.Z + dx.Z, W: base.W + dx.W}
-	c2 := math3d.Vec4{X: base.X + dy.X, Y: base.Y + dy.Y, Z: base.Z + dy.Z, W: base.W + dy.W}
-	c3 := math3d.Vec4{X: c1.X + dy.X, Y: c1.Y + dy.Y, Z: c1.Z + dy.Z, W: c1.W + dy.W}
-	corners := [8]math3d.Vec4{
-		c0,
-		c1,
-		c2,
-		c3,
-		{X: c0.X + dz.X, Y: c0.Y + dz.Y, Z: c0.Z + dz.Z, W: c0.W + dz.W},
-		{X: c1.X + dz.X, Y: c1.Y + dz.Y, Z: c1.Z + dz.Z, W: c1.W + dz.W},
-		{X: c2.X + dz.X, Y: c2.Y + dz.Y, Z: c2.Z + dz.Z, W: c2.W + dz.W},
-		{X: c3.X + dz.X, Y: c3.Y + dz.Y, Z: c3.Z + dz.Z, W: c3.W + dz.W},
-	}
+	sx := bounds.Max.X - bx
+	sy := bounds.Max.Y - by
+	sz := bounds.Max.Z - bz
+	dxX, dxY, dxZ, dxW := m0*sx, m1*sx, m2*sx, m3*sx
+	dyX, dyY, dyZ, dyW := m4*sy, m5*sy, m6*sy, m7*sy
+	dzX, dzY, dzZ, dzW := m8*sz, m9*sz, m10*sz, m11*sz
 
-	minNX := float32(math.Inf(1))
-	maxNX := float32(math.Inf(-1))
-	minNY := float32(math.Inf(1))
-	maxNY := float32(math.Inf(-1))
-	minZ := float32(math.Inf(1))
+	c1x, c1y, c1z, c1w := c0x+dxX, c0y+dxY, c0z+dxZ, c0w+dxW
+	c2x, c2y, c2z, c2w := c0x+dyX, c0y+dyY, c0z+dyZ, c0w+dyW
+	c3x, c3y, c3z, c3w := c1x+dyX, c1y+dyY, c1z+dyZ, c1w+dyW
+	c4x, c4y, c4z, c4w := c0x+dzX, c0y+dzY, c0z+dzZ, c0w+dzW
+	c5x, c5y, c5z, c5w := c1x+dzX, c1y+dzY, c1z+dzZ, c1w+dzW
+	c6x, c6y, c6z, c6w := c2x+dzX, c2y+dzY, c2z+dzZ, c2w+dzW
+	c7x, c7y, c7z, c7w := c3x+dzX, c3y+dzY, c3z+dzZ, c3w+dzW
 
-	behindNear := 0
+	var minNX, maxNX, minNY, maxNY, minZ float32
 	reversedZ := b.ReversedZ
 	depthNO := b.DepthNO
 	if !reversedZ && !depthNO {
-		for i := range 8 {
-			c := corners[i]
-			if c.W <= occlusionMinW || c.Z < 0 {
-				if behindNear < i {
-					// At least one earlier corner was in front while this one is behind.
-					return true
+		// Fast path: check all 8 corners in front of the near plane (the dominant case).
+		if c0w > occlusionMinW && c0z >= 0 &&
+			c1w > occlusionMinW && c1z >= 0 &&
+			c2w > occlusionMinW && c2z >= 0 &&
+			c3w > occlusionMinW && c3z >= 0 &&
+			c4w > occlusionMinW && c4z >= 0 &&
+			c5w > occlusionMinW && c5z >= 0 &&
+			c6w > occlusionMinW && c6z >= 0 &&
+			c7w > occlusionMinW && c7z >= 0 {
+			inv0 := 1.0 / c0w
+			minNX = c0x * inv0
+			maxNX = minNX
+			minNY = c0y * inv0
+			maxNY = minNY
+			minZ = c0z * inv0
+
+			updateCorner := func(cx, cy, cz, cw float32) {
+				iw := 1.0 / cw
+				nx := cx * iw
+				ny := cy * iw
+				nz := cz * iw
+				if nx < minNX {
+					minNX = nx
+				} else if nx > maxNX {
+					maxNX = nx
 				}
-				behindNear++
-				continue
+				if ny < minNY {
+					minNY = ny
+				} else if ny > maxNY {
+					maxNY = ny
+				}
+				if nz < minZ {
+					minZ = nz
+				}
 			}
-			if behindNear > 0 {
-				return true
+			updateCorner(c1x, c1y, c1z, c1w)
+			updateCorner(c2x, c2y, c2z, c2w)
+			updateCorner(c3x, c3y, c3z, c3w)
+			updateCorner(c4x, c4y, c4z, c4w)
+			updateCorner(c5x, c5y, c5z, c5w)
+			updateCorner(c6x, c6y, c6z, c6w)
+			updateCorner(c7x, c7y, c7z, c7w)
+		} else {
+			// Either all 8 corners are behind near (culled) or the box straddles near (visible).
+			if (c0w <= occlusionMinW || c0z < 0) &&
+				(c1w <= occlusionMinW || c1z < 0) &&
+				(c2w <= occlusionMinW || c2z < 0) &&
+				(c3w <= occlusionMinW || c3z < 0) &&
+				(c4w <= occlusionMinW || c4z < 0) &&
+				(c5w <= occlusionMinW || c5z < 0) &&
+				(c6w <= occlusionMinW || c6z < 0) &&
+				(c7w <= occlusionMinW || c7z < 0) {
+				return false
 			}
-			invW := 1.0 / c.W
-			nx := c.X * invW
-			ny := c.Y * invW
-			nz := c.Z * invW
-			if nx < minNX {
-				minNX = nx
-			}
-			if nx > maxNX {
-				maxNX = nx
-			}
-			if ny < minNY {
-				minNY = ny
-			}
-			if ny > maxNY {
-				maxNY = ny
-			}
-			if nz < minZ {
-				minZ = nz
-			}
+			return true
 		}
 	} else {
+		corners := [8]math3d.Vec4{
+			{X: c0x, Y: c0y, Z: c0z, W: c0w},
+			{X: c1x, Y: c1y, Z: c1z, W: c1w},
+			{X: c2x, Y: c2y, Z: c2z, W: c2w},
+			{X: c3x, Y: c3y, Z: c3z, W: c3w},
+			{X: c4x, Y: c4y, Z: c4z, W: c4w},
+			{X: c5x, Y: c5y, Z: c5z, W: c5w},
+			{X: c6x, Y: c6y, Z: c6z, W: c6w},
+			{X: c7x, Y: c7y, Z: c7z, W: c7w},
+		}
+		minNX = float32(math.Inf(1))
+		maxNX = float32(math.Inf(-1))
+		minNY = float32(math.Inf(1))
+		maxNY = float32(math.Inf(-1))
+		minZ = float32(math.Inf(1))
+		behindNear := 0
 		for i := range 8 {
 			c := corners[i]
 			if reversedZ {
@@ -984,11 +1034,11 @@ func (b *OcclusionBuffer) TestAABB(bounds math3d.AABB, viewProj math3d.Mat4) boo
 				minZ = nz
 			}
 		}
+		if behindNear == 8 {
+			return false
+		}
 	}
 
-	if behindNear == 8 {
-		return false
-	}
 	if maxNX < -1 || minNX > 1 || maxNY < -1 || minNY > 1 || minZ > 1 {
 		return false
 	}

@@ -319,7 +319,7 @@ type uploadJob struct {
 	// texRequested is the format the pixels asked for (GPUTexture.RequestedFormat), which texDesc.Format differs from after a fallback.
 	texRequested gpu.TextureFormat
 	mips         []packedMip
-	pooledBufs   []*[]byte
+	stagingBufs  [][]byte
 
 	// GPU upload state (touched only on engine goroutine in Step / Close).
 	allocated      bool
@@ -349,16 +349,18 @@ func (j *uploadJob) cleanupContext() {
 	}
 }
 
-func (j *uploadJob) releaseStaging() {
+func (j *uploadJob) releaseStaging(pool *uploadStagingPool) {
 	j.vertexBytes = nil
 	j.indexBytes = nil
 	j.groups = nil
 	j.rawBufBytes = nil
 	j.mips = nil
-	for _, bp := range j.pooledBufs {
-		putMipScratch(bp)
+	if pool != nil {
+		for _, buf := range j.stagingBufs {
+			pool.release(buf)
+		}
 	}
-	j.pooledBufs = nil
+	j.stagingBufs = nil
 	j.decodeMesh = nil
 	j.decodeColoredMesh = nil
 	j.decodeImage = nil
@@ -517,6 +519,103 @@ func (h *uploadJobHeap) Pop() any {
 	return job
 }
 
+const (
+	maxUploaderStagingBytes      = 16 << 20
+	maxUploaderStagingTotalBytes = 24 << 20
+	maxUploaderStagingPerBucket  = 4
+)
+
+// uploaderStagingLimits defines size classes tailored to mesh staging buffers,
+// level-0 RGBA8 images (up to 2048x2048 = 16 MiB), and mip-chain slabs (including
+// 1.5 MiB for 1024x1024 and 6 MiB for 2048x2048).
+var uploaderStagingLimits = [...]int{
+	2 << 10,
+	8 << 10,
+	32 << 10,
+	128 << 10,
+	256 << 10,
+	512 << 10,
+	1 << 20,
+	1536 << 10,
+	2 << 20,
+	4 << 20,
+	6 << 20,
+	8 << 20,
+	maxUploaderStagingBytes,
+}
+
+// uploadStagingPool is a bounded, GC-immune staging buffer cache owned by an
+// [Uploader]. Unlike sync.Pool, cached buffers survive aggressive GOGC settings
+// during streaming bursts and are released deterministically in [Uploader.Close].
+// Lock ordering: always acquire Uploader.mu before uploadStagingPool.mu (never reverse).
+type uploadStagingPool struct {
+	mu         sync.Mutex
+	buckets    [len(uploaderStagingLimits)][][]byte
+	totalBytes int
+}
+
+func uploaderStagingBucket(n int) int {
+	for i, lim := range uploaderStagingLimits {
+		if n <= lim {
+			return i
+		}
+	}
+	return -1
+}
+
+func (p *uploadStagingPool) acquire(need int) []byte {
+	if need <= 0 {
+		return nil
+	}
+	if need > maxUploaderStagingBytes {
+		return make([]byte, need)
+	}
+	b := uploaderStagingBucket(need)
+	p.mu.Lock()
+	if s := p.buckets[b]; len(s) > 0 {
+		last := len(s) - 1
+		buf := s[last]
+		s[last] = nil
+		p.buckets[b] = s[:last]
+		p.totalBytes -= cap(buf)
+		p.mu.Unlock()
+		return buf[:need]
+	}
+	p.mu.Unlock()
+	return make([]byte, need, uploaderStagingLimits[b])
+}
+
+func (p *uploadStagingPool) release(buf []byte) {
+	c := cap(buf)
+	if c == 0 || c > maxUploaderStagingBytes {
+		return
+	}
+	b := uploaderStagingBucket(c)
+	if b < 0 || uploaderStagingLimits[b] != c {
+		return
+	}
+	maxKeep := maxUploaderStagingPerBucket
+	if c >= 8<<20 {
+		maxKeep = 2
+	}
+	p.mu.Lock()
+	if len(p.buckets[b]) < maxKeep && p.totalBytes+c <= maxUploaderStagingTotalBytes {
+		p.buckets[b] = append(p.buckets[b], buf[:0])
+		p.totalBytes += c
+	}
+	p.mu.Unlock()
+}
+
+func (p *uploadStagingPool) clear() {
+	p.mu.Lock()
+	for i := range p.buckets {
+		clear(p.buckets[i])
+		p.buckets[i] = nil
+	}
+	p.totalBytes = 0
+	p.mu.Unlock()
+}
+
 // Uploader decodes meshes, textures, and raw buffers on background goroutines and streams them onto a [gpu.Device] during [Uploader.Step] without exceeding a configurable per-frame byte budget.
 //
 // Call [Uploader.Step] once per frame from the engine goroutine (for example, inside [gpu.ViewProps.OnFrame]). All GPU resource creation, chunked writes, and onReady callbacks run on the goroutine calling Step, or on the one calling [Uploader.Close], which must be the same. The Queue methods, [UploadHandle] methods, [Uploader.SetBytesPerFrame], [Uploader.SetChunkBytes], [Uploader.Pending] and [Uploader.InFlightDecodes] are safe to call from any goroutine.
@@ -544,7 +643,8 @@ type Uploader struct {
 	decodedBytes    int64 // of the jobs in uploadHeap
 	finishQueue     []*uploadJob
 
-	wg sync.WaitGroup
+	staging uploadStagingPool
+	wg      sync.WaitGroup
 }
 
 // NewUploader creates a budgeted asynchronous GPU uploader bound to dev and scoped to cx. When cx is non-nil, disposing cx automatically closes the uploader and joins its worker goroutines. Pass cx == nil in headless tests and call [Uploader.Close] explicitly.
@@ -840,7 +940,7 @@ func (u *Uploader) workerLoop() {
 		u.inFlightDecodes--
 		if u.closed {
 			// Close joins the workers before it drains finishQueue, so it reports this job and calls its onReady.
-			job.releaseStaging()
+			job.releaseStaging(&u.staging)
 			job.decodeErr = ErrUploaderClosed
 			job.loc = locFinishQueue
 			u.finishQueue = append(u.finishQueue, job)
@@ -848,17 +948,17 @@ func (u *Uploader) workerLoop() {
 			return
 		}
 		if job.handle.canceled.Load() {
-			job.releaseStaging()
+			job.releaseStaging(&u.staging)
 			job.decodeErr = ErrUploadCanceled
 			job.loc = locFinishQueue
 			u.finishQueue = append(u.finishQueue, job)
 		} else if ctxErr := job.ctx.Err(); ctxErr != nil {
-			job.releaseStaging()
+			job.releaseStaging(&u.staging)
 			job.decodeErr = contextUploadError(ctxErr, false)
 			job.loc = locFinishQueue
 			u.finishQueue = append(u.finishQueue, job)
 		} else if decodeErr != nil {
-			job.releaseStaging()
+			job.releaseStaging(&u.staging)
 			job.decodeErr = decodeErr
 			job.loc = locFinishQueue
 			u.finishQueue = append(u.finishQueue, job)
@@ -905,12 +1005,20 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		job.indexFormat = MeshIndexFormat(m)
 		job.bounds = m.Bounds()
 		job.groups = slices.Clone(m.Groups)
-		job.vertexBytes = m.AppendVertexData(nil)
+		if vSize := m.VertexDataSize(); vSize > 0 {
+			vBuf := u.staging.acquire(vSize)
+			job.stagingBufs = append(job.stagingBufs, vBuf)
+			job.vertexBytes = m.AppendVertexData(vBuf[:0])
+		}
 		if m.Indexed() {
 			if err := job.ctx.Err(); err != nil {
 				return contextUploadError(err, job.handle.canceled.Load())
 			}
-			job.indexBytes = m.AppendIndexData(nil)
+			if iSize := m.IndexDataSize(); iSize > 0 {
+				iBuf := u.staging.acquire(iSize)
+				job.stagingBufs = append(job.stagingBufs, iBuf)
+				job.indexBytes = m.AppendIndexData(iBuf[:0])
+			}
 		}
 		return nil
 
@@ -931,12 +1039,20 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		job.bounds = m.Bounds()
 		job.groups = slices.Clone(m.Groups)
 		job.hasVertexColors = m.HasVertexColors()
-		job.vertexBytes = m.AppendVertexData(nil)
+		if vSize := m.VertexDataSize(); vSize > 0 {
+			vBuf := u.staging.acquire(vSize)
+			job.stagingBufs = append(job.stagingBufs, vBuf)
+			job.vertexBytes = m.AppendVertexData(vBuf[:0])
+		}
 		if m.Indexed() {
 			if err := job.ctx.Err(); err != nil {
 				return contextUploadError(err, job.handle.canceled.Load())
 			}
-			job.indexBytes = m.AppendIndexData(nil)
+			if iSize := m.IndexDataSize(); iSize > 0 {
+				iBuf := u.staging.acquire(iSize)
+				job.stagingBufs = append(job.stagingBufs, iBuf)
+				job.indexBytes = m.AppendIndexData(iBuf[:0])
+			}
 		}
 		return nil
 
@@ -972,10 +1088,8 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 					if owned && pixelBufferCanReuseOwned(dec, bounds) {
 						buf = pixelBufferRGBA8Into(nil, dec, bounds, true)
 					} else {
-						bp, dst := getMipScratch(bounds.Dx() * bounds.Dy() * 4)
-						if bp != nil {
-							job.pooledBufs = append(job.pooledBufs, bp)
-						}
+						dst := u.staging.acquire(bounds.Dx() * bounds.Dy() * 4)
+						job.stagingBufs = append(job.stagingBufs, dst)
 						buf = pixelBufferRGBA8Into(dst, dec, bounds, false)
 					}
 				}
@@ -989,7 +1103,7 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		if err := job.ctx.Err(); err != nil {
 			return contextUploadError(err, job.handle.canceled.Load())
 		}
-		desc, requested, mips, err := packPixelTexture(job.ctx, u.dev, buf, job.texOpts, &job.pooledBufs)
+		desc, requested, mips, err := packPixelTexture(job.ctx, u.dev, buf, job.texOpts, &u.staging, &job.stagingBufs)
 		if err != nil {
 			return err
 		}
@@ -1012,7 +1126,8 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		if len(raw.Data) == 0 {
 			return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: raw buffer data must not be empty"}
 		}
-		dataCopy := make([]byte, len(raw.Data))
+		dataCopy := u.staging.acquire(len(raw.Data))
+		job.stagingBufs = append(job.stagingBufs, dataCopy)
 		copy(dataCopy, raw.Data)
 		job.rawBufDesc = gpu.BufferDesc{
 			Label:    raw.Label,
@@ -1031,7 +1146,7 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		if err := job.ctx.Err(); err != nil {
 			return contextUploadError(err, job.handle.canceled.Load())
 		}
-		desc, mips, err := packRawTexture(job.ctx, raw)
+		desc, mips, err := packRawTexture(job.ctx, raw, &u.staging, &job.stagingBufs)
 		if err != nil {
 			return err
 		}
@@ -1079,7 +1194,7 @@ func (u *Uploader) Step() UploadFrameStats {
 		job.loc = locDone
 		u.pending--
 		u.mu.Unlock()
-		finishQueuedJob(job, &stats)
+		u.finishQueuedJob(job, &stats)
 	}
 
 	// 2. Stream ready payloads in priority order within remaining byte budget.
@@ -1184,7 +1299,7 @@ func (u *Uploader) Step() UploadFrameStats {
 			u.pending--
 			u.mu.Unlock()
 			job.closePartialGPU()
-			job.releaseStaging()
+			job.releaseStaging(&u.staging)
 			job.cleanupContext()
 			job.handle.finish(UploadFailed, ErrUploaderClosed)
 			job.invokeError(ErrUploaderClosed)
@@ -1195,7 +1310,7 @@ func (u *Uploader) Step() UploadFrameStats {
 			u.pending--
 			u.mu.Unlock()
 			job.closePartialGPU()
-			job.releaseStaging()
+			job.releaseStaging(&u.staging)
 			job.cleanupContext()
 			stats.Canceled++
 			job.handle.finish(UploadCanceled, ErrUploadCanceled)
@@ -1224,9 +1339,9 @@ func (u *Uploader) Step() UploadFrameStats {
 }
 
 // finishQueuedJob reports a job taken off finishQueue as failed or canceled with the error it carries and calls its onReady.
-func finishQueuedJob(job *uploadJob, stats *UploadFrameStats) {
+func (u *Uploader) finishQueuedJob(job *uploadJob, stats *UploadFrameStats) {
 	job.closePartialGPU()
-	job.releaseStaging()
+	job.releaseStaging(&u.staging)
 	job.cleanupContext()
 
 	err := job.decodeErr
@@ -1254,7 +1369,7 @@ func (u *Uploader) abortClosedSteppedJob(job *uploadJob) {
 	u.mu.Unlock()
 
 	job.closePartialGPU()
-	job.releaseStaging()
+	job.releaseStaging(&u.staging)
 	job.cleanupContext()
 	job.handle.finish(UploadFailed, ErrUploaderClosed)
 	job.invokeError(ErrUploaderClosed)
@@ -1267,7 +1382,7 @@ func (u *Uploader) finishSteppedJob(job *uploadJob, st UploadState, err error, s
 	u.mu.Unlock()
 
 	job.closePartialGPU()
-	job.releaseStaging()
+	job.releaseStaging(&u.staging)
 	job.cleanupContext()
 	if st == UploadCanceled {
 		stats.Canceled++
@@ -1284,7 +1399,7 @@ func (u *Uploader) completeSteppedJob(job *uploadJob, stats *UploadFrameStats) {
 	u.pending--
 	u.mu.Unlock()
 
-	job.releaseStaging()
+	job.releaseStaging(&u.staging)
 	job.cleanupContext()
 	stats.Completed++
 	job.handle.finish(UploadReady, nil)
@@ -1709,8 +1824,9 @@ func (u *Uploader) Close() error {
 
 	var stats UploadFrameStats
 	for _, j := range drained {
-		finishQueuedJob(j, &stats)
+		u.finishQueuedJob(j, &stats)
 	}
+	u.staging.clear()
 	return nil
 }
 
@@ -1729,7 +1845,7 @@ func pixelBufferCanReuseOwned(img image.Image, bounds image.Rectangle) bool {
 }
 
 // packPixelTexture validates buf and builds the texture description, requested format and mip levels [UploadTexturePixels] would upload for it on dev: the same format, label, mip count and CPU mip chain.
-func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opts TextureUpload, pooledBufs *[]*[]byte) (gpu.TextureDesc, gpu.TextureFormat, []packedMip, error) {
+func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opts TextureUpload, staging *uploadStagingPool, stagingBufs *[][]byte) (gpu.TextureDesc, gpu.TextureFormat, []packedMip, error) {
 	if err := buf.Validate(); err != nil {
 		return gpu.TextureDesc{}, 0, nil, err
 	}
@@ -1793,9 +1909,9 @@ func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opt
 	if stride == rowBytes {
 		cur = buf.Pixels[:rowBytes*h]
 	} else {
-		bp, packed := getMipScratch(rowBytes * h)
-		if bp != nil && pooledBufs != nil {
-			*pooledBufs = append(*pooledBufs, bp)
+		packed := staging.acquire(rowBytes * h)
+		if stagingBufs != nil {
+			*stagingBufs = append(*stagingBufs, packed)
 		}
 		for y := range h {
 			copy(packed[y*rowBytes:(y+1)*rowBytes], buf.Pixels[y*stride:y*stride+rowBytes])
@@ -1818,18 +1934,18 @@ func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opt
 			mw, mh = max(1, mw>>1), max(1, mh>>1)
 			slabBytes += mw * mh * bpp
 		}
-		bp, slab := getMipScratch(slabBytes)
-		if bp != nil && pooledBufs != nil {
-			*pooledBufs = append(*pooledBufs, bp)
+		slab := staging.acquire(slabBytes)
+		if stagingBufs != nil {
+			*stagingBufs = append(*stagingBufs, slab)
 		}
 		mipSlab = slab
 
 		cov, coverage = newAlphaCoverage(cur, w, h, bpp, opts.AlphaCoverageCutoff)
 		if coverage {
 			defer cov.release()
-			covBP, cSlab := getMipScratch(slabBytes)
-			if covBP != nil && pooledBufs != nil {
-				*pooledBufs = append(*pooledBufs, covBP)
+			cSlab := staging.acquire(slabBytes)
+			if stagingBufs != nil {
+				*stagingBufs = append(*stagingBufs, cSlab)
 			}
 			covSlab = cSlab
 		}
@@ -1868,7 +1984,7 @@ func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opt
 	return desc, requested, mips, nil
 }
 
-func packRawTexture(ctx context.Context, raw RawTextureUpload) (gpu.TextureDesc, []packedMip, error) {
+func packRawTexture(ctx context.Context, raw RawTextureUpload, staging *uploadStagingPool, stagingBufs *[][]byte) (gpu.TextureDesc, []packedMip, error) {
 	desc := raw.Desc
 	if desc.Width == 0 || desc.Height == 0 {
 		return gpu.TextureDesc{}, nil, fmt.Errorf("%w: non-positive dimensions %dx%d", ErrInvalidTexture, desc.Width, desc.Height)
@@ -1983,7 +2099,10 @@ func packRawTexture(ctx context.Context, raw RawTextureUpload) (gpu.TextureDesc,
 					return gpu.TextureDesc{}, nil, err
 				}
 				zOff := uint64(z) * sliceStride
-				packed := make([]byte, uint64(mh)*uint64(tightRow))
+				packed := staging.acquire(int(uint64(mh) * uint64(tightRow)))
+				if stagingBufs != nil {
+					*stagingBufs = append(*stagingBufs, packed)
+				}
 				if srcRow == tightRow {
 					copy(packed, m.Data[zOff:zOff+uint64(len(packed))])
 				} else {
@@ -2028,7 +2147,20 @@ func packRawTexture(ctx context.Context, raw RawTextureUpload) (gpu.TextureDesc,
 		if uint64(len(m.Data)) < minLen {
 			return gpu.TextureDesc{}, nil, fmt.Errorf("%w: mip %d data length %d smaller than required %d", ErrInvalidTexture, m.MipLevel, len(m.Data), minLen)
 		}
-		packed := make([]byte, uint64(unitsY)*uint64(tightRow))
+		var packed []byte
+		byteLen := int(uint64(unitsY) * uint64(tightRow))
+		if compressed {
+			// Compressed mips are uploaded via gpu.Device.WriteTexture, which
+			// takes zero-copy ownership of data; never reuse pooled staging memory.
+			packed = make([]byte, byteLen)
+		} else {
+			// Uncompressed mips are uploaded via gpu.Device.WriteTextureRegion,
+			// which copies data before returning.
+			packed = staging.acquire(byteLen)
+			if stagingBufs != nil {
+				*stagingBufs = append(*stagingBufs, packed)
+			}
+		}
 		if srcRow == tightRow {
 			copy(packed, m.Data[:len(packed)])
 		} else {

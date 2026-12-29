@@ -1140,10 +1140,33 @@ type GPUTexture struct {
 
 // UploadTexture converts img to straight alpha at opts.Precision (RGBA8 unless it is above [TexturePrecision8] and img is a 16-bit image or a [*FloatImage]) and uploads it to dev, scoped to cx. An invalid image or precision returns an error wrapping [ErrInvalidTexture] before anything is created; a device error (such as [gpu.ErrDeviceLost] or dimensions over [gpu.Limits].MaxTextureDimension2D) is returned as the [gpu.Error] NSGo reports.
 func UploadTexture(cx *core.Scope, dev *gpu.Device, img image.Image, opts TextureUpload) (*GPUTexture, error) {
-	buf, err := imagePixelBuffer(img, opts.Precision)
+	dec, owned, err := unpackedOwned(img)
 	if err != nil {
 		return nil, err
 	}
+	if !opts.Precision.Valid() {
+		return nil, fmt.Errorf("%w: unknown texture precision %s", ErrInvalidTexture, opts.Precision)
+	}
+	if opts.Precision != TexturePrecision8 && highPrecisionImage(dec) {
+		buf, err := imagePixelBuffer(dec, opts.Precision)
+		if err != nil {
+			return nil, err
+		}
+		return UploadTexturePixels(cx, dev, buf, opts)
+	}
+	bounds, err := imageUploadBounds(dec)
+	if err != nil {
+		return nil, err
+	}
+	if owned && pixelBufferCanReuseOwned(dec, bounds) {
+		buf := pixelBufferRGBA8Into(nil, dec, bounds, true)
+		return UploadTexturePixels(cx, dev, buf, opts)
+	}
+	bp, dst := getMipScratch(bounds.Dx() * bounds.Dy() * 4)
+	if bp != nil {
+		defer putMipScratch(bp)
+	}
+	buf := pixelBufferRGBA8Into(dst, dec, bounds, false)
 	return UploadTexturePixels(cx, dev, buf, opts)
 }
 

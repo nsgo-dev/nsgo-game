@@ -169,15 +169,48 @@ func (m MultiMesh) CullFrustum(frustum math3d.Frustum, localBounds math3d.AABB, 
 	vis := m.Visible
 	hasVis := len(vis) > 0
 	transforms := m.Transforms[:n]
+	lc := localBounds.Center()
+	le := localBounds.HalfExtents()
 	for i := range n {
 		if hasVis && i < len(vis) && !vis[i] {
 			continue
 		}
-		xf := transforms[i]
-		if !mat4Finite(xf) {
+		xf := &transforms[i]
+		if xf[3] == 0 && xf[7] == 0 && xf[11] == 0 && xf[15] == 1 {
+			m0, m1, m2 := xf[0], xf[1], xf[2]
+			m4, m5, m6 := xf[4], xf[5], xf[6]
+			m8, m9, m10 := xf[8], xf[9], xf[10]
+			m12, m13, m14 := xf[12], xf[13], xf[14]
+			if !finite(m0) || !finite(m1) || !finite(m2) ||
+				!finite(m4) || !finite(m5) || !finite(m6) ||
+				!finite(m8) || !finite(m9) || !finite(m10) ||
+				!finite(m12) || !finite(m13) || !finite(m14) {
+				continue
+			}
+			cx := m0*lc.X + m4*lc.Y + m8*lc.Z + m12
+			cy := m1*lc.X + m5*lc.Y + m9*lc.Z + m13
+			cz := m2*lc.X + m6*lc.Y + m10*lc.Z + m14
+			ex := math.Float32frombits(math.Float32bits(m0)&0x7fffffff)*le.X +
+				math.Float32frombits(math.Float32bits(m4)&0x7fffffff)*le.Y +
+				math.Float32frombits(math.Float32bits(m8)&0x7fffffff)*le.Z
+			ey := math.Float32frombits(math.Float32bits(m1)&0x7fffffff)*le.X +
+				math.Float32frombits(math.Float32bits(m5)&0x7fffffff)*le.Y +
+				math.Float32frombits(math.Float32bits(m9)&0x7fffffff)*le.Z
+			ez := math.Float32frombits(math.Float32bits(m2)&0x7fffffff)*le.X +
+				math.Float32frombits(math.Float32bits(m6)&0x7fffffff)*le.Y +
+				math.Float32frombits(math.Float32bits(m10)&0x7fffffff)*le.Z
+			if !finite(cx+ex) || !finite(cx-ex) || !finite(cy+ey) || !finite(cy-ey) || !finite(cz+ez) || !finite(cz-ez) {
+				continue
+			}
+			if fc.intersectsCenterExtents(cx, cy, cz, ex, ey, ez) {
+				outIndices = append(outIndices, i)
+			}
 			continue
 		}
-		wb := localBounds.Transform(xf)
+		if !mat4Finite(*xf) {
+			continue
+		}
+		wb := localBounds.Transform(*xf)
 		if !aabbFinite(wb) {
 			continue
 		}
@@ -231,7 +264,7 @@ func AppendInstanceData(dst []byte, transforms []math3d.Mat4, colors []core.Colo
 		m := &transforms[i]
 		rec := dst[start+i*InstanceStride : start+(i+1)*InstanceStride]
 		_ = rec[InstanceStride-1]
-		encodeMat4Into(rec[:64], *m)
+		putMat4(rec[:64], m)
 		if hasColors {
 			c := uint32(colors[i])
 			rec[InstanceColorOffset+0] = byte(c >> 24)

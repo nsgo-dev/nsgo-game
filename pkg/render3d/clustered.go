@@ -547,17 +547,29 @@ type ClusterGrid struct {
 
 	// Cached frustum AABB parameters.
 	hasGrid     bool
+	separable   bool
 	cachedProj  math3d.Mat4
 	cachedNear  float32
 	cachedFar   float32
 	sliceDepths [MaxClusterSlicesZ + 1]float32
 	aabbs       []math3d.AABB
 	spheres     []clusterSphere
+	// Compact separable tables populated when every tile column shares X bounds
+	// and every tile row shares Y bounds within a depth slice (all standard
+	// perspective/ortho and off-center projections).
+	sliceColMinX    []float32
+	sliceColMaxX    []float32
+	sliceRowMinY    []float32
+	sliceRowMaxY    []float32
+	sliceColCenterX []float32
+	sliceRowCenterY []float32
+	sliceCenterZ    [MaxClusterSlicesZ]float32
+	sphereRadii     []float32
 
 	// Preallocated per-frame assignment scratch and packed outputs.
 	activeLights   []ClusterLight
 	clusterCounts  []uint32
-	clusterTrunc   []bool
+	dxSqScratch    []float32
 	scratchIndices []uint32
 	offsets        []ClusterOffsetCount
 	lightIndices   []uint32
@@ -577,15 +589,22 @@ func NewClusterGrid(cfg ClusterConfig) (*ClusterGrid, error) {
 	cfg = cfg.withDefaults()
 	numClusters := cfg.ClusterCount()
 	return &ClusterGrid{
-		cfg:            cfg,
-		aabbs:          make([]math3d.AABB, numClusters),
-		spheres:        make([]clusterSphere, numClusters),
-		activeLights:   make([]ClusterLight, 0, cfg.MaxLights),
-		clusterCounts:  make([]uint32, numClusters),
-		clusterTrunc:   make([]bool, numClusters),
-		scratchIndices: make([]uint32, numClusters*cfg.MaxLightsPerCluster),
-		offsets:        make([]ClusterOffsetCount, numClusters),
-		lightIndices:   make([]uint32, 0, numClusters*min(cfg.MaxLightsPerCluster, 16)),
+		cfg:             cfg,
+		aabbs:           make([]math3d.AABB, numClusters),
+		spheres:         make([]clusterSphere, numClusters),
+		sliceColMinX:    make([]float32, cfg.SlicesZ*cfg.TilesX),
+		sliceColMaxX:    make([]float32, cfg.SlicesZ*cfg.TilesX),
+		sliceRowMinY:    make([]float32, cfg.SlicesZ*cfg.TilesY),
+		sliceRowMaxY:    make([]float32, cfg.SlicesZ*cfg.TilesY),
+		sliceColCenterX: make([]float32, cfg.SlicesZ*cfg.TilesX),
+		sliceRowCenterY: make([]float32, cfg.SlicesZ*cfg.TilesY),
+		sphereRadii:     make([]float32, numClusters),
+		activeLights:    make([]ClusterLight, 0, cfg.MaxLights),
+		clusterCounts:   make([]uint32, numClusters),
+		dxSqScratch:     make([]float32, cfg.TilesX),
+		scratchIndices:  make([]uint32, numClusters*cfg.MaxLightsPerCluster),
+		offsets:         make([]ClusterOffsetCount, numClusters),
+		lightIndices:    make([]uint32, 0, numClusters*min(cfg.MaxLightsPerCluster, 16)),
 	}, nil
 }
 
@@ -737,14 +756,55 @@ func (g *ClusterGrid) BuildFrustum(proj math3d.Mat4, near, far float32) bool {
 				maxV := c0.Max(c1).Max(c2).Max(c3).Max(c4).Max(c5).Max(c6).Max(c7)
 				box := math3d.AABB{Min: minV, Max: maxV}
 				g.aabbs[rowBase+tx] = box
+				rad := box.HalfExtents().Len()
 				g.spheres[rowBase+tx] = clusterSphere{
 					center: box.Center(),
-					radius: box.HalfExtents().Len(),
+					radius: rad,
+				}
+				g.sphereRadii[rowBase+tx] = rad
+			}
+		}
+	}
+
+	// Verify exact X/Y separability directly on the built grid so the fast path
+	// in AssignLights is guaranteed bit-exact for every axis-aligned projection
+	// (standard perspective/ortho and off-center frusta).
+	separable := true
+	for s := range slices {
+		sliceBase := s * tyN * txN
+		colOff := s * txN
+		rowOff := s * tyN
+		g.sliceCenterZ[s] = g.spheres[sliceBase].center.Z
+		for tx := range txN {
+			b0 := g.aabbs[sliceBase+tx]
+			g.sliceColMinX[colOff+tx] = b0.Min.X
+			g.sliceColMaxX[colOff+tx] = b0.Max.X
+			g.sliceColCenterX[colOff+tx] = g.spheres[sliceBase+tx].center.X
+		}
+		for ty := range tyN {
+			rowBase := sliceBase + ty*txN
+			b0 := g.aabbs[rowBase]
+			g.sliceRowMinY[rowOff+ty] = b0.Min.Y
+			g.sliceRowMaxY[rowOff+ty] = b0.Max.Y
+			g.sliceRowCenterY[rowOff+ty] = g.spheres[rowBase].center.Y
+			if !separable {
+				continue
+			}
+			for tx := range txN {
+				b := g.aabbs[rowBase+tx]
+				sp := g.spheres[rowBase+tx]
+				if b.Min.X != g.sliceColMinX[colOff+tx] || b.Max.X != g.sliceColMaxX[colOff+tx] ||
+					b.Min.Y != g.sliceRowMinY[rowOff+ty] || b.Max.Y != g.sliceRowMaxY[rowOff+ty] ||
+					sp.center.X != g.sliceColCenterX[colOff+tx] || sp.center.Y != g.sliceRowCenterY[rowOff+ty] ||
+					sp.center.Z != g.sliceCenterZ[s] {
+					separable = false
+					break
 				}
 			}
 		}
 	}
 
+	g.separable = separable
 	g.hasGrid = true
 	g.cachedProj = proj
 	g.cachedNear = near
@@ -759,7 +819,6 @@ func (g *ClusterGrid) AssignLights(view, proj math3d.Mat4, near, far float32, li
 	stats := ClusterStats{InputLights: len(lights)}
 	g.activeLights = g.activeLights[:0]
 	clear(g.clusterCounts)
-	clear(g.clusterTrunc)
 	g.lightIndices = g.lightIndices[:0]
 
 	numClusters := len(g.aabbs)
@@ -775,6 +834,19 @@ func (g *ClusterGrid) AssignLights(view, proj math3d.Mat4, near, far float32, li
 	slicesZ := g.cfg.SlicesZ
 	maxPerCluster := g.cfg.MaxLightsPerCluster
 	isPersp := proj[11] != 0
+	separable := g.separable
+	dxSqBuf := g.dxSqScratch
+	colMinXAll := g.sliceColMinX
+	colMaxXAll := g.sliceColMaxX
+	rowMinYAll := g.sliceRowMinY
+	rowMaxYAll := g.sliceRowMaxY
+	colCenterXAll := g.sliceColCenterX
+	rowCenterYAll := g.sliceRowCenterY
+	radiiAll := g.sphereRadii
+	aabbs := g.aabbs
+	spheres := g.spheres
+	counts := g.clusterCounts
+	scratch := g.scratchIndices
 
 	for i := range lights {
 		l := lights[i]
@@ -848,59 +920,190 @@ func (g *ClusterGrid) AssignLights(view, proj math3d.Mat4, near, far float32, li
 		sinOuterSq := sinOuter * sinOuter
 		checkCone := isSpot && cosOuter > 0
 		scX, scY, scZ := sphereCenter.X, sphereCenter.Y, sphereCenter.Z
-		aabbs := g.aabbs
-		spheres := g.spheres
-		counts := g.clusterCounts
-		trunc := g.clusterTrunc
-		scratch := g.scratchIndices
 		anyCell := false
-		for s := sliceMin; s <= sliceMax; s++ {
-			// Every cell in depth slice s shares exact Z bounds [-sliceDepths[s+1], -sliceDepths[s]].
-			minZ := -g.sliceDepths[s+1]
-			maxZ := -g.sliceDepths[s]
-			var dz float32
-			if scZ < minZ {
-				dz = scZ - minZ
-			} else if scZ > maxZ {
-				dz = scZ - maxZ
-			}
-			dzSq := dz * dz
-			if dzSq > rSq {
-				continue
-			}
-			sliceBase := s * tilesY * tilesX
-			for ty := tyMin; ty <= tyMax; ty++ {
-				rowBase := sliceBase + ty*tilesX
+
+		if separable {
+			for s := sliceMin; s <= sliceMax; s++ {
+				minZ := -g.sliceDepths[s+1]
+				maxZ := -g.sliceDepths[s]
+				var dz float32
+				if scZ < minZ {
+					dz = scZ - minZ
+				} else if scZ > maxZ {
+					dz = scZ - maxZ
+				}
+				dzSq := dz * dz
+				if dzSq > rSq {
+					continue
+				}
+
+				colOff := s * tilesX
+				colMinX := colMinXAll[colOff : colOff+tilesX]
+				colMaxX := colMaxXAll[colOff : colOff+tilesX]
+				sTxMin := tilesX
+				sTxMax := -1
 				for tx := txMin; tx <= txMax; tx++ {
-					cIdx := rowBase + tx
-					box := aabbs[cIdx]
-					var dx, dy float32
-					if scX < box.Min.X {
-						dx = scX - box.Min.X
-					} else if scX > box.Max.X {
-						dx = scX - box.Max.X
+					var dx float32
+					if scX < colMinX[tx] {
+						dx = scX - colMinX[tx]
+					} else if scX > colMaxX[tx] {
+						dx = scX - colMaxX[tx]
 					}
-					if scY < box.Min.Y {
-						dy = scY - box.Min.Y
-					} else if scY > box.Max.Y {
-						dy = scY - box.Max.Y
+					d2 := dx * dx
+					dxSqBuf[tx] = d2
+					if d2+dzSq <= rSq {
+						if tx < sTxMin {
+							sTxMin = tx
+						}
+						sTxMax = tx
 					}
-					if dx*dx+dy*dy+dzSq > rSq {
-						continue
-					}
-					if checkCone {
-						sp := spheres[cIdx]
-						if !spotConeIntersectsSpherePre(posV, dirV, l.Range, cosOuter, sinOuter, cosOuterSq, sinOuterSq, sp.center, sp.radius) {
+				}
+				if sTxMax < sTxMin {
+					continue
+				}
+
+				rowOff := s * tilesY
+				rowMinY := rowMinYAll[rowOff : rowOff+tilesY]
+				rowMaxY := rowMaxYAll[rowOff : rowOff+tilesY]
+				sliceBase := s * tilesY * tilesX
+
+				if !checkCone {
+					for ty := tyMin; ty <= tyMax; ty++ {
+						var dy float32
+						if scY < rowMinY[ty] {
+							dy = scY - rowMinY[ty]
+						} else if scY > rowMaxY[ty] {
+							dy = scY - rowMaxY[ty]
+						}
+						dySq := dy * dy
+						if dySq+dzSq > rSq {
 							continue
 						}
+						rowBase := sliceBase + ty*tilesX
+						for tx := sTxMin; tx <= sTxMax; tx++ {
+							if dxSqBuf[tx]+dySq+dzSq > rSq {
+								continue
+							}
+							cIdx := rowBase + tx
+							anyCell = true
+							cnt := counts[cIdx]
+							if int(cnt) < maxPerCluster {
+								scratch[cIdx*maxPerCluster+int(cnt)] = lightIdx
+							}
+							counts[cIdx] = cnt + 1
+						}
 					}
-					anyCell = true
-					cnt := int(counts[cIdx])
-					if cnt < maxPerCluster {
-						scratch[cIdx*maxPerCluster+cnt] = lightIdx
-						counts[cIdx] = uint32(cnt + 1)
-					} else {
-						trunc[cIdx] = true
+				} else {
+					colCenterX := colCenterXAll[colOff : colOff+tilesX]
+					rowCenterY := rowCenterYAll[rowOff : rowOff+tilesY]
+					vz := g.sliceCenterZ[s] - posV.Z
+					vzSq := vz * vz
+					v1Z := vz * dirV.Z
+					lightRange := l.Range
+					for ty := tyMin; ty <= tyMax; ty++ {
+						var dy float32
+						if scY < rowMinY[ty] {
+							dy = scY - rowMinY[ty]
+						} else if scY > rowMaxY[ty] {
+							dy = scY - rowMaxY[ty]
+						}
+						dySq := dy * dy
+						if dySq+dzSq > rSq {
+							continue
+						}
+						vy := rowCenterY[ty] - posV.Y
+						vyzSq := vy*vy + vzSq
+						v1YZ := vy*dirV.Y + v1Z
+						rowBase := sliceBase + ty*tilesX
+						for tx := sTxMin; tx <= sTxMax; tx++ {
+							if dxSqBuf[tx]+dySq+dzSq > rSq {
+								continue
+							}
+							cIdx := rowBase + tx
+							radius := radiiAll[cIdx]
+							vx := colCenterX[tx] - posV.X
+							vLenSq := vx*vx + vyzSq
+							v1Len := vx*dirV.X + v1YZ
+							if v1Len < -radius || v1Len > lightRange+radius {
+								continue
+							}
+							if perpSq := vLenSq - v1Len*v1Len; perpSq > 0 {
+								if v1Len < 0 {
+									v1Cos := -v1Len * cosOuter
+									if perpSq*sinOuterSq <= v1Cos*v1Cos {
+										if vLenSq > radius*radius {
+											continue
+										}
+									} else {
+										rhs := radius + v1Len*sinOuter
+										if rhs < 0 || perpSq*cosOuterSq > rhs*rhs {
+											continue
+										}
+									}
+								} else {
+									rhs := radius + v1Len*sinOuter
+									if perpSq*cosOuterSq > rhs*rhs {
+										continue
+									}
+								}
+							}
+							anyCell = true
+							cnt := counts[cIdx]
+							if int(cnt) < maxPerCluster {
+								scratch[cIdx*maxPerCluster+int(cnt)] = lightIdx
+							}
+							counts[cIdx] = cnt + 1
+						}
+					}
+				}
+			}
+		} else {
+			for s := sliceMin; s <= sliceMax; s++ {
+				// Every cell in depth slice s shares exact Z bounds [-sliceDepths[s+1], -sliceDepths[s]].
+				minZ := -g.sliceDepths[s+1]
+				maxZ := -g.sliceDepths[s]
+				var dz float32
+				if scZ < minZ {
+					dz = scZ - minZ
+				} else if scZ > maxZ {
+					dz = scZ - maxZ
+				}
+				dzSq := dz * dz
+				if dzSq > rSq {
+					continue
+				}
+				sliceBase := s * tilesY * tilesX
+				for ty := tyMin; ty <= tyMax; ty++ {
+					rowBase := sliceBase + ty*tilesX
+					for tx := txMin; tx <= txMax; tx++ {
+						cIdx := rowBase + tx
+						box := aabbs[cIdx]
+						var dx, dy float32
+						if scX < box.Min.X {
+							dx = scX - box.Min.X
+						} else if scX > box.Max.X {
+							dx = scX - box.Max.X
+						}
+						if scY < box.Min.Y {
+							dy = scY - box.Min.Y
+						} else if scY > box.Max.Y {
+							dy = scY - box.Max.Y
+						}
+						if dx*dx+dy*dy+dzSq > rSq {
+							continue
+						}
+						if checkCone {
+							sp := spheres[cIdx]
+							if !spotConeIntersectsSpherePre(posV, dirV, l.Range, cosOuter, sinOuter, cosOuterSq, sinOuterSq, sp.center, sp.radius) {
+								continue
+							}
+						}
+						anyCell = true
+						cnt := counts[cIdx]
+						if int(cnt) < maxPerCluster {
+							scratch[cIdx*maxPerCluster+int(cnt)] = lightIdx
+						}
+						counts[cIdx] = cnt + 1
 					}
 				}
 			}
@@ -919,17 +1122,15 @@ func (g *ClusterGrid) AssignLights(view, proj math3d.Mat4, near, far float32, li
 	// Single-pass compaction into contiguous lightIndices + offsets table.
 	lightIndices := g.lightIndices[:0]
 	offsets := g.offsets
-	counts := g.clusterCounts
-	trunc := g.clusterTrunc
-	scratch := g.scratchIndices
 	for cIdx := range numClusters {
 		cnt := int(counts[cIdx])
-		if trunc[cIdx] {
-			stats.TruncatedClusters++
-		}
 		if cnt == 0 {
 			offsets[cIdx] = ClusterOffsetCount{}
 			continue
+		}
+		if cnt > maxPerCluster {
+			stats.TruncatedClusters++
+			cnt = maxPerCluster
 		}
 		stats.ActiveClusters++
 		if cnt > stats.MaxClusterLights {
@@ -1129,14 +1330,21 @@ type scoredClusterLight struct {
 
 // SelectFallbackLights chooses up to maxLights local lights for the uniform-buffer fallback path (mobile, WebGL 2, OpenGL ES 3.0) and appends them to dst[:0].
 //
-// Lights whose bounding sphere lies outside the view frustum of proj * view, or that fail [ClusterLight.Validate] or have no power, are dropped first, so off-screen lights never take a slot from visible ones. The rest are ranked deterministically by luminous power, range, and distance to the camera, breaking ties by input order. This allocates a scratch slice per call; [ClusteredLightSystem.Update] reuses one.
+// Lights whose bounding sphere lies outside the view frustum of proj * view, or that fail [ClusterLight.Validate] or have no power, are dropped first, so off-screen lights never take a slot from visible ones. The rest are ranked deterministically by luminous power, range, and distance to the camera, breaking ties by input order. Calls with up to 256 lights use stack scratch (zero allocations); [ClusteredLightSystem.Update] reuses a scratch slice for larger lists.
 func SelectFallbackLights(dst []ClusterLight, view, proj math3d.Mat4, lights []ClusterLight, maxLights int) []ClusterLight {
 	dst = dst[:0]
 	if maxLights <= 0 || len(lights) == 0 {
 		return dst
 	}
-	scored := make([]scoredClusterLight, 0, len(lights))
-	return selectFallbackLightsWithScratch(dst, &scored, view, proj, lights, maxLights)
+	var stackScored [256]scoredClusterLight
+	var scored []scoredClusterLight
+	if len(lights) <= len(stackScored) {
+		scored = stackScored[:0]
+	} else {
+		scored = make([]scoredClusterLight, 0, len(lights))
+	}
+	dst, _ = selectFallbackLightsBuf(dst, scored, view, proj, lights, maxLights)
+	return dst
 }
 
 // clusterLightBounds returns a world-space sphere enclosing everything l can light.
@@ -1151,15 +1359,21 @@ func clusterLightBounds(l ClusterLight) math3d.Sphere {
 }
 
 func selectFallbackLightsWithScratch(dst []ClusterLight, scratch *[]scoredClusterLight, view, proj math3d.Mat4, lights []ClusterLight, maxLights int) []ClusterLight {
+	var scored []scoredClusterLight
+	dst, scored = selectFallbackLightsBuf(dst, (*scratch)[:0], view, proj, lights, maxLights)
+	*scratch = scored
+	return dst
+}
+
+func selectFallbackLightsBuf(dst []ClusterLight, scored []scoredClusterLight, view, proj math3d.Mat4, lights []ClusterLight, maxLights int) ([]ClusterLight, []scoredClusterLight) {
 	dst = dst[:0]
-	*scratch = (*scratch)[:0]
+	scored = scored[:0]
 	if maxLights <= 0 || len(lights) == 0 {
-		return dst
+		return dst, scored
 	}
 	frustum := math3d.FrustumFromMat4(proj.Mul(view))
 	cameraPos, _ := cameraPoseFromView(view)
 
-	scored := (*scratch)[:0]
 	for i := range lights {
 		l := lights[i]
 		if !l.isActive() || !frustum.IntersectsSphere(clusterLightBounds(l)) {
@@ -1176,14 +1390,13 @@ func selectFallbackLightsWithScratch(dst []ClusterLight, scratch *[]scoredCluste
 		score := l.Intensity * lum * (effRange * effRange) / ((distSq + 0.25) * (1.0 + dist/max(effRange, minClusterLightRange)))
 		scored = append(scored, scoredClusterLight{index: i, score: score})
 	}
-	*scratch = scored
 
 	slices.SortFunc(scored, compareScoredClusterLights)
 	keep := min(len(scored), maxLights)
 	for i := range keep {
 		dst = append(dst, lights[scored[i].index])
 	}
-	return dst
+	return dst, scored
 }
 
 // compareScoredClusterLights orders by descending score, then ascending input index.

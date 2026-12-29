@@ -521,11 +521,11 @@ func (g *StaticDepthGrid) ForEachVisible(viewProj math3d.Mat4, frustumNO bool, f
 		frustum = math3d.FrustumFromMat4(viewProj)
 	}
 	for i := range g.cells {
-		c := g.cells[i]
-		if !shadowAABBInFrustum(frustum, c.WorldMin, c.WorldMax) {
+		c := &g.cells[i]
+		if !shadowAABBInFrustum(&frustum, c.WorldMin, c.WorldMax) {
 			continue
 		}
-		if fn(c) {
+		if fn(*c) {
 			draws++
 			tris += c.TriCount
 		}
@@ -618,17 +618,96 @@ func VisibleByScreenRatio(center math3d.Vec3, radius float32, eye math3d.Vec3, m
 	return center.Sub(eye).LenSq() <= maxDist*maxDist
 }
 
-func shadowAABBInFrustum(f math3d.Frustum, bmin, bmax math3d.Vec3) bool {
-	for _, p := range f.Planes {
-		px := bmin.X
+func shadowAABBInFrustum(f *math3d.Frustum, bmin, bmax math3d.Vec3) bool {
+	{
+		p := f.Planes[0]
+		px, py, pz := bmin.X, bmin.Y, bmin.Z
 		if p.Normal.X >= 0 {
 			px = bmax.X
 		}
-		py := bmin.Y
 		if p.Normal.Y >= 0 {
 			py = bmax.Y
 		}
-		pz := bmin.Z
+		if p.Normal.Z >= 0 {
+			pz = bmax.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < 0 {
+			return false
+		}
+	}
+	{
+		p := f.Planes[1]
+		px, py, pz := bmin.X, bmin.Y, bmin.Z
+		if p.Normal.X >= 0 {
+			px = bmax.X
+		}
+		if p.Normal.Y >= 0 {
+			py = bmax.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = bmax.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < 0 {
+			return false
+		}
+	}
+	{
+		p := f.Planes[2]
+		px, py, pz := bmin.X, bmin.Y, bmin.Z
+		if p.Normal.X >= 0 {
+			px = bmax.X
+		}
+		if p.Normal.Y >= 0 {
+			py = bmax.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = bmax.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < 0 {
+			return false
+		}
+	}
+	{
+		p := f.Planes[3]
+		px, py, pz := bmin.X, bmin.Y, bmin.Z
+		if p.Normal.X >= 0 {
+			px = bmax.X
+		}
+		if p.Normal.Y >= 0 {
+			py = bmax.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = bmax.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < 0 {
+			return false
+		}
+	}
+	{
+		p := f.Planes[4]
+		px, py, pz := bmin.X, bmin.Y, bmin.Z
+		if p.Normal.X >= 0 {
+			px = bmax.X
+		}
+		if p.Normal.Y >= 0 {
+			py = bmax.Y
+		}
+		if p.Normal.Z >= 0 {
+			pz = bmax.Z
+		}
+		if p.Normal.X*px+p.Normal.Y*py+p.Normal.Z*pz+p.D < 0 {
+			return false
+		}
+	}
+	{
+		p := f.Planes[5]
+		px, py, pz := bmin.X, bmin.Y, bmin.Z
+		if p.Normal.X >= 0 {
+			px = bmax.X
+		}
+		if p.Normal.Y >= 0 {
+			py = bmax.Y
+		}
 		if p.Normal.Z >= 0 {
 			pz = bmax.Z
 		}

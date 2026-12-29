@@ -6,7 +6,6 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -45,19 +44,20 @@ func (o CoplanarResolveOptions) normalized() CoplanarResolveOptions {
 }
 
 type coplanarMeshKey struct {
-	posPtr uintptr
+	posPtr *math3d.Vec3
 	posLen int
-	idxPtr uintptr
+	idxPtr *uint32
 	idxLen int
 }
 
 func makeCoplanarMeshKey(m Mesh) coplanarMeshKey {
-	var posPtr, idxPtr uintptr
+	var posPtr *math3d.Vec3
 	if len(m.Positions) > 0 {
-		posPtr = uintptr(unsafe.Pointer(unsafe.SliceData(m.Positions)))
+		posPtr = &m.Positions[0]
 	}
+	var idxPtr *uint32
 	if len(m.Indices) > 0 {
-		idxPtr = uintptr(unsafe.Pointer(unsafe.SliceData(m.Indices)))
+		idxPtr = &m.Indices[0]
 	}
 	return coplanarMeshKey{
 		posPtr: posPtr,
