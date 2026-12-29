@@ -1,0 +1,3 @@
+### Changed
+
+- `scenemodel`, `gltf`, `mesh3d`, `loopsubdiv`: eliminated redundant per-instance skin/mesh/image slice cloning during `scenemodel.Build` (including zero-copy normalized `PartSkin` reuse, shared read-only cached geometry/skin slices, cached rest-pose MikkTSpace tangents on morph-target primitives, and bounded read-only encoded image views), pre-sized bounded filesystem reads in `gltf` and `scenemodel.Assets`, replaced hash-map welding and intermediate copies with compact flat buffers in `mesh3d` MikkTSpace tangent generation, and fused the final Loop subdivision pass with output mesh assembly in `loopsubdiv` (#5252).

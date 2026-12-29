@@ -413,18 +413,48 @@ func readBoundedFS(fsys fs.FS, path string, limit uint64) ([]byte, error) {
 	}
 	defer f.Close()
 	const maxReadLimit uint64 = math.MaxInt64 - 1
-	readLimit := int64(maxReadLimit)
+	readLimit := maxReadLimit
 	if limit < maxReadLimit {
-		readLimit = int64(limit)
+		readLimit = limit
 	}
-	data, err := io.ReadAll(io.LimitReader(f, readLimit+1))
-	if err != nil {
-		return nil, err
+	initCap := 512
+	if info, err := f.Stat(); err == nil && info.Size() > 0 {
+		sz := uint64(info.Size())
+		if sz > readLimit {
+			sz = readLimit
+		}
+		if sz+1 <= 64<<20 && int(sz+1) > initCap {
+			initCap = int(sz + 1)
+		}
 	}
-	if uint64(len(data)) > limit {
-		return nil, fmt.Errorf("gltf: external file %q exceeds %d byte limit", path, limit)
+	buf := make([]byte, 0, initCap)
+	for {
+		if len(buf) == cap(buf) {
+			nextCap := cap(buf) * 2
+			if uint64(nextCap) > readLimit+1 || nextCap <= cap(buf) {
+				nextCap = int(readLimit + 1)
+			}
+			grown := make([]byte, len(buf), nextCap)
+			copy(grown, buf)
+			buf = grown
+		}
+		rem := readLimit + 1 - uint64(len(buf))
+		end := cap(buf)
+		if uint64(end-len(buf)) > rem {
+			end = len(buf) + int(rem)
+		}
+		n, err := f.Read(buf[len(buf):end])
+		buf = buf[:len(buf)+n]
+		if uint64(len(buf)) > limit {
+			return nil, fmt.Errorf("gltf: external file %q exceeds %d byte limit", path, limit)
+		}
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	return data, nil
 }
 
 // LoadFS loads a .gltf or .glb file at path from fsys, automatically resolving

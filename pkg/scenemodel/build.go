@@ -3573,7 +3573,13 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			} else if uvRef != nil || len(prim.Normals) == 0 || anyNonZero(primWeights) {
 				written = nil
 			}
-			if mesh, _, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
+			if !hasTangentDeltas(mm) && !anyNonZero(primWeights) && (needsTangents(&mat) || len(prim.Tangents) > 0) {
+				cachedMesh, _, _, err := g.cachedPrimitiveMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, uvSets, &mat)
+				if err != nil {
+					return nil, err
+				}
+				mesh.Tangents = cachedMesh.Tangents
+			} else if mesh, _, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 			}
 			part := Part{
@@ -3631,10 +3637,10 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 // tangent-augmented result across instances within the same Build and across Builds
 // sharing an *Assets.
 //
-// When backed by *Assets, every returned part receives its own mutable slices via
-// ownPrimitiveMesh so in-place edits before Built.GeometryChanged can never corrupt
-// the shared cache; for a build-local cache without *Assets, the first part keeps it
-// and every later one gets a copy.
+// Returned attribute slices are shared read-only across cached instances and with the
+// source *gltf.Document (matching Positions, Normals, UVs, and Indices). Callers editing
+// a Part's geometry before Built.GeometryChanged must replace slices rather than mutating
+// elements in place.
 func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, uvFrom int, uvSets gltfUVSets, mat *Material) (render3d.Mesh, []math3d.Vec4, bool, error) {
 	pmKey := gltfPrimMeshKey{
 		doc:          g.doc,
@@ -3647,7 +3653,6 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 	}
 	pmKey.secondUVTangents = pmKey.needTangents && tangentUVSet(mat) == 1
 	bakedUVs := uvRef != nil
-	hasLightmap := lmRef != nil
 
 	buildEntry := func(alt cachedGLTFPrimMesh, hasAlt bool) (cachedGLTFPrimMesh, bool, error) {
 		var (
@@ -3655,7 +3660,7 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 			err  error
 		)
 		if hasAlt {
-			mesh = ownPrimitiveMesh(alt.mesh, prim, bakedUVs, hasLightmap)
+			mesh = alt.mesh
 			mesh.Tangents = nil
 		} else {
 			g.primMeshBuilds++
@@ -3687,13 +3692,11 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 		if err != nil {
 			return render3d.Mesh{}, nil, false, err
 		}
-		mesh := ownPrimitiveMesh(c.mesh, prim, bakedUVs, hasLightmap)
-		return mesh, mesh.LinearColors, c.hasTangents, nil
+		return c.mesh, c.mesh.LinearColors, c.hasTangents, nil
 	}
 
 	if c, ok := g.gltfPrimMeshes[pmKey]; ok {
-		mesh := ownPrimitiveMesh(c.mesh, prim, bakedUVs, hasLightmap)
-		return mesh, mesh.LinearColors, c.hasTangents, nil
+		return c.mesh, c.mesh.LinearColors, c.hasTangents, nil
 	}
 	var (
 		alt    cachedGLTFPrimMesh
@@ -3716,51 +3719,7 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 	return entry.mesh, entry.mesh.LinearColors, entry.hasTangents, nil
 }
 
-// ownPrimitiveMesh returns the cached mesh m of prim with its own copy of every slice primitiveMesh and withPrimitiveTangents allocate, sharing with other parts only the slices of the glTF document that a part built from scratch shares too. bakedUVs tells that m's UVs come from a texture reference's UV set and transform rather than from the document's TEXCOORD_0, and hasLightmap tells that m's UV2s came from LightmapTexCoords.
-func ownPrimitiveMesh(m render3d.Mesh, prim *gltf.Primitive, bakedUVs, hasLightmap bool) render3d.Mesh {
-	m.LinearColors = slices.Clone(m.LinearColors)
-	m.Tangents = slices.Clone(m.Tangents)
-	// Without normals flatShaded expanded every attribute.
-	if len(prim.Normals) == 0 {
-		m.Positions = slices.Clone(m.Positions)
-		m.Normals = slices.Clone(m.Normals)
-		m.UVs = slices.Clone(m.UVs)
-		m.UV2s = slices.Clone(m.UV2s)
-		m.Indices = slices.Clone(m.Indices)
-		m.ExtraUVs = slices.Clone(m.ExtraUVs)
-		for i, uvs := range m.ExtraUVs {
-			m.ExtraUVs[i] = slices.Clone(uvs)
-		}
-		m.ExtraColors = slices.Clone(m.ExtraColors)
-		for i, colors := range m.ExtraColors {
-			m.ExtraColors[i] = slices.Clone(colors)
-		}
-		m.Custom = cloneCustom(m.Custom)
-		return m
-	}
-	if bakedUVs {
-		m.UVs = slices.Clone(m.UVs)
-	}
-	if hasLightmap {
-		m.UV2s = slices.Clone(m.UV2s)
-	}
-	if prim.Mode != gltf.ModeTriangles {
-		m.Indices = slices.Clone(m.Indices)
-	}
-	m.ExtraUVs = slices.Clone(m.ExtraUVs)
-	m.ExtraColors = slices.Clone(m.ExtraColors)
-	m.Custom = maps.Clone(m.Custom)
-	return m
-}
-
-func clonePartSkin(ps *PartSkin) *PartSkin {
-	if ps == nil {
-		return nil
-	}
-	return &PartSkin{Joints: slices.Clone(ps.Joints), Weights: slices.Clone(ps.Weights)}
-}
-
-// cachedPrimitiveSkin returns the PartSkin for (doc, mi, pi, skin, count), computing primitiveSkin at most once per unique key during a Build or across Builds sharing an *Assets. When backed by *Assets, every part receives its own cloned slices; otherwise the first part keeps the computed one and every later part gets its own copy.
+// cachedPrimitiveSkin returns the read-only PartSkin for (doc, mi, pi, skin, count), computing primitiveSkin at most once per unique key during a Build or across Builds sharing an *Assets. Returned Joints and Weights slices are shared read-only across instances; DropUploadedData replaces Part.Skin with a fresh empty &PartSkin{} rather than mutating elements.
 func (g *gltfObject) cachedPrimitiveSkin(mi, pi int, prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin, error) {
 	skKey := gltfPrimSkinKey{
 		doc:   g.doc,
@@ -3777,10 +3736,10 @@ func (g *gltfObject) cachedPrimitiveSkin(mi, pi int, prim *gltf.Primitive, skin 
 		if err != nil {
 			return nil, err
 		}
-		return clonePartSkin(ps), nil
+		return ps, nil
 	}
 	if ps, ok := g.gltfPrimSkins[skKey]; ok {
-		return clonePartSkin(ps), nil
+		return ps, nil
 	}
 	g.primSkinBuilds++
 	ps, err := primitiveSkin(prim, skin, count)
@@ -4144,7 +4103,7 @@ func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef,
 				return render3d.Mesh{}, nil, fmt.Errorf("COLOR_0 element %d is not finite", i)
 			}
 		}
-		colors = slices.Clone(prim.Colors0)
+		colors = prim.Colors0
 		m.LinearColors = colors
 	}
 	if len(m.Normals) == 0 {
@@ -4208,7 +4167,7 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 				return render3d.Mesh{}, nil, nil, fmt.Errorf("COLOR_0 element %d is not finite", i)
 			}
 		}
-		colors = slices.Clone(prim.Colors0)
+		colors = prim.Colors0
 		base.LinearColors = colors
 	}
 
@@ -4808,10 +4767,14 @@ func prepareGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, packed 
 // by prepareGLTFTexture into a *Texture.
 func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTexture) (*Texture, error) {
 	if prep.ktx2 {
-		// Copy out of doc.Buffers so the texture does not pin the whole GLB binary chunk.
+		raw := prep.raw
+		if cap(raw) > len(raw) {
+			// Copy out of a larger doc.Buffers chunk because DropUploadedData keeps KTX2Data.
+			raw = bytes.Clone(raw)
+		}
 		return &Texture{
 			Name:          prep.name,
-			KTX2:          &KTX2Data{Bytes: bytes.Clone(prep.raw)},
+			KTX2:          &KTX2Data{Bytes: raw},
 			Sampler:       prep.sampler,
 			Mipmaps:       prep.mipmaps,
 			key:           key,
@@ -4820,12 +4783,9 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 		}, nil
 	}
 	if prep.packed {
-		_, format, err := image.DecodeConfig(bytes.NewReader(prep.raw))
-		if err != nil {
-			return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
-		}
-		// A copy, so that a texture does not hold the whole model file.
-		raw := bytes.Clone(prep.raw)
+		// Cap capacity to length so the read-only payload cannot overwrite adjacent buffer bytes.
+		// DropUploadedData clears both Image and Encoded along with doc.Buffers, so no extra copy is needed.
+		raw := prep.raw[:len(prep.raw):len(prep.raw)]
 		img, err := render3d.NewEncodedImage(raw)
 		if err != nil {
 			return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
@@ -4840,7 +4800,7 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 			gltfImageName: prep.rawName,
 			maxDim:        prep.maxDim,
 		}
-		if mime := mimeTypeForImageFormat(format); mime != "" {
+		if mime := mimeTypeForImageBytes(raw); mime != "" {
 			tex.Encoded = &EncodedImage{Bytes: raw, MimeType: mime}
 		}
 		return tex, nil
@@ -4856,7 +4816,7 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 	}
 	if !scaled {
 		if mime := mimeTypeForImageFormat(format); mime != "" {
-			enc = &EncodedImage{Bytes: bytes.Clone(prep.raw), MimeType: mime}
+			enc = &EncodedImage{Bytes: prep.raw[:len(prep.raw):len(prep.raw)], MimeType: mime}
 		}
 	}
 	tex := &Texture{
@@ -4909,6 +4869,21 @@ func mimeTypeForImageFormat(format string) string {
 	case "jpeg":
 		return "image/jpeg"
 	case "webp":
+		return "image/webp"
+	default:
+		return ""
+	}
+}
+
+// mimeTypeForImageBytes returns the canonical glTF image MIME type for raw bytes
+// already validated by image.DecodeConfig, or "" for non-glTF image formats.
+func mimeTypeForImageBytes(raw []byte) string {
+	switch {
+	case len(raw) >= 8 && raw[0] == 0x89 && raw[1] == 'P' && raw[2] == 'N' && raw[3] == 'G' && raw[4] == '\r' && raw[5] == '\n' && raw[6] == 0x1a && raw[7] == '\n':
+		return "image/png"
+	case len(raw) >= 3 && raw[0] == 0xff && raw[1] == 0xd8 && raw[2] == 0xff:
+		return "image/jpeg"
+	case len(raw) >= 12 && raw[0] == 'R' && raw[1] == 'I' && raw[2] == 'F' && raw[3] == 'F' && raw[8] == 'W' && raw[9] == 'E' && raw[10] == 'B' && raw[11] == 'P':
 		return "image/webp"
 	default:
 		return ""

@@ -24,6 +24,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"sync"
 
@@ -63,35 +64,37 @@ func (m *Mesh) generateMikkTSpaceTangents(fallback *[]uint32) error {
 	}
 	sc := mikkScratchPool.Get().(*mikkScratch)
 	defer mikkScratchPool.Put(sc)
-	rawTris := sc.rawTris[:0]
-	rawInfos := sc.rawInfos[:0]
-	triIdx := int32(0)
-	m.eachTriangle(func(a, b, c uint32) {
-		rawTris = append(rawTris, a, b, c)
-		rawInfos = append(rawInfos, mikkTri{
-			origFace:   triIdx,
-			tspaceOffs: triIdx * 3,
+	var rawTris []uint32
+	var nTris int
+	if len(m.Indices) > 0 {
+		nTris = len(m.Indices) / 3
+		rawTris = m.Indices[:nTris*3]
+	} else {
+		nTris = len(m.Positions) / 3
+		rawTris = mikkResizeNoZero(&sc.rawTris, nTris*3)
+		for i := range rawTris {
+			rawTris[i] = uint32(i)
+		}
+	}
+	rawInfos := mikkResizeNoZero(&sc.rawInfos, nTris)
+	for triIdx := range nTris {
+		rawInfos[triIdx] = mikkTri{
+			origFace:   int32(triIdx),
+			tspaceOffs: int32(triIdx * 3),
 			vertNum:    [3]uint8{0, 1, 2},
-		})
-		triIdx++
-	})
-	sc.rawTris, sc.rawInfos = rawTris, rawInfos
-	spaces := sc.generate(m.Positions, m.Normals, m.UVs, rawTris, len(rawTris), mikkThresCos)
+		}
+	}
+	triSpaces := sc.generateTriangles(m.Positions, m.Normals, m.UVs, rawTris, rawInfos, mikkThresCos)
 
 	m.Tangents = make([]math3d.Vec4, len(m.Positions))
 	done := mikkResize(&sc.done, len(m.Positions))
 	for corner, v := range rawTris {
-		ts := spaces[corner]
-		if done[v] || ts.counter == 0 || !mikkVNotZero(ts.os) {
+		ts := triSpaces[corner]
+		if done[v] || ts.W == 0 {
 			continue
 		}
 		done[v] = true
-		// MikkTSpace's orientation is for V up the image; glTF's V runs down it, which mirrors the bitangent and leaves the tangent.
-		w := float32(1)
-		if ts.orient {
-			w = -1
-		}
-		m.Tangents[v] = math3d.Vec4{X: ts.os.X, Y: ts.os.Y, Z: ts.os.Z, W: w}
+		m.Tangents[v] = ts
 	}
 	for v, n := range m.Normals {
 		if !done[v] {
@@ -163,6 +166,7 @@ func generateMikkTSpaceCorners(faces [][]uint32, positions, normals []math3d.Vec
 	}
 
 	nCorners := 0
+	nTris := 0
 	for f, face := range faces {
 		if len(face) != 3 && len(face) != 4 {
 			return nil, fmt.Errorf("%w: face %d has %d corners; want 3 or 4", ErrInvalidMesh, f, len(face))
@@ -173,15 +177,16 @@ func generateMikkTSpaceCorners(faces [][]uint32, positions, normals []math3d.Vec
 			}
 		}
 		nCorners += len(face)
+		nTris += len(face) - 2
 	}
 
 	sc := mikkScratchPool.Get().(*mikkScratch)
 	defer mikkScratchPool.Put(sc)
 
 	// Build initial triangle list and corner mapping (GenerateInitialVerticesIndexList).
-	rawTris := sc.rawTris[:0]
-	rawInfos := sc.rawInfos[:0]
-	cornerVerts := sc.cornerVerts[:0]
+	rawTris := mikkResetCap(&sc.rawTris, nTris*3)
+	rawInfos := mikkResetCap(&sc.rawInfos, nTris)
+	cornerVerts := mikkResetCap(&sc.cornerVerts, nCorners)
 	tspaceOffs := int32(0)
 	for f, face := range faces {
 		cornerVerts = append(cornerVerts, face...)
@@ -225,7 +230,7 @@ func generateMikkTSpaceCorners(faces [][]uint32, positions, normals []math3d.Vec
 	sc.rawTris, sc.rawInfos, sc.cornerVerts = rawTris, rawInfos, cornerVerts
 
 	thresCos := float32(math.Cos(float64((angularThreshold * float32(math.Pi)) / 180)))
-	spaces := sc.generate(positions, normals, uvs, cornerVerts, nCorners, thresCos)
+	spaces := sc.generate(positions, normals, uvs, rawTris, rawInfos, cornerVerts, nCorners, thresCos)
 
 	out := make([]math3d.Vec4, nCorners)
 	for c := range nCorners {
@@ -283,8 +288,8 @@ type mikkTri struct {
 
 // mikkGroup's faces are buf[start:end] of the buffer buildGroups returns: a group is complete before the next one starts, so groups share one buffer as in mikktspace.c.
 type mikkGroup struct {
-	start   int
-	end     int
+	start   int32
+	end     int32
 	vertRep uint32
 	orient  bool
 }
@@ -293,7 +298,7 @@ type mikkGroup struct {
 type mikkSpace struct {
 	os, ot     math3d.Vec3
 	magS, magT float32
-	counter    int
+	counter    uint8
 	orient     bool
 }
 
@@ -335,17 +340,17 @@ func mikkAvgSpace(a, b mikkSpace) mikkSpace {
 
 // mikkScratch holds the buffers one MikkTSpace run needs. Runs reuse them through mikkScratchPool, since skinned and morphing normal-mapped parts regenerate tangents every frame their shape changes.
 type mikkScratch struct {
-	rawTris, cornerVerts, canon, welded, list, degenList []uint32
-	seen, done                                           []bool
-	weld                                                 map[mikkWeldKey]uint32
-	rawInfos, infos, degenInfos                          []mikkTri
-	faces, starts                                        []int32
-	pairs                                                []mikkEdgePair
-	groups                                               []mikkGroup
-	spaces, subSpaces                                    []mikkSpace
-	projOs, projOt                                       []math3d.Vec3
-	order, members, memberIdx, subBuf                    []int32
-	subEnds                                              []int
+	rawTris, cornerVerts, canon, welded, degenList, weldSlots []uint32
+	seen, done                                                []bool
+	rawInfos, degenInfos                                      []mikkTri
+	faces, starts, firstGood                                  []int32
+	pairs                                                     []mikkEdgePair
+	groups                                                    []mikkGroup
+	spaces, subSpaces                                         []mikkSpace
+	triSpaces                                                 []math3d.Vec4
+	projOs, projOt                                            []math3d.Vec3
+	order, members, memberIdx, subBuf                         []int32
+	subEnds                                                   []int
 }
 
 var mikkScratchPool = sync.Pool{New: func() any { return new(mikkScratch) }}
@@ -361,42 +366,98 @@ func mikkResize[T any](buf *[]T, n int) []T {
 	return *buf
 }
 
-// mikkWeldKey is a vertex's position, normal and UV as float bits.
-type mikkWeldKey [8]uint32
+// mikkResizeNoZero sets *buf to length n without zeroing, reusing storage when large enough.
+func mikkResizeNoZero[T any](buf *[]T, n int) []T {
+	if cap(*buf) < n {
+		*buf = make([]T, n)
+	} else {
+		*buf = (*buf)[:n]
+	}
+	return *buf
+}
 
-// generate runs MikkTSpace (genTangSpace) over sc.rawTris / sc.rawInfos and returns the frame of every output corner; the result lives in sc.
-func (sc *mikkScratch) generate(pos, nrm []math3d.Vec3, uv []math3d.Vec2, cornerVerts []uint32, nCorners int, thresCos float32) []mikkSpace {
-	rawTris := sc.rawTris
-	rawInfos := sc.rawInfos
-	nTris := len(rawInfos)
+// mikkResetCap resets *buf to length 0 with at least minCap capacity.
+func mikkResetCap[T any](buf *[]T, minCap int) []T {
+	if cap(*buf) < minCap {
+		*buf = make([]T, 0, minCap)
+	} else {
+		*buf = (*buf)[:0]
+	}
+	return *buf
+}
+
+func mikkNextPow2(n int) int {
+	if n <= 16 {
+		return 16
+	}
+	return 1 << bits.Len(uint(n-1))
+}
+
+func mikkFloatBits(f float32) uint32 {
+	if f == 0 {
+		return 0
+	}
+	return math.Float32bits(f)
+}
+
+func mikkHashVertex(p, n math3d.Vec3, uv math3d.Vec2) uint64 {
+	const k1 = 0x9e3779b97f4a7c15
+	const k2 = 0xbf58476d1ce4e5b9
+	const k3 = 0x94d049bb133111eb
+	h := uint64(mikkFloatBits(p.X)) | (uint64(mikkFloatBits(p.Y)) << 32)
+	h = (h ^ (uint64(mikkFloatBits(p.Z)) | (uint64(mikkFloatBits(n.X)) << 32))) * k1
+	h = (h ^ (uint64(mikkFloatBits(n.Y)) | (uint64(mikkFloatBits(n.Z)) << 32))) * k2
+	h = (h ^ (uint64(mikkFloatBits(uv.X)) | (uint64(mikkFloatBits(uv.Y)) << 32))) * k3
+	h ^= h >> 30
+	h *= k2
+	h ^= h >> 27
+	return h
+}
+
+// generateTriangles runs MikkTSpace over pure triangle corners (no quads) and writes compact Vec4 tangents
+// directly (W = +1 or -1 for glTF handedness, W = 0 for unassigned corners).
+func (sc *mikkScratch) generateTriangles(pos, nrm []math3d.Vec3, uv []math3d.Vec2, rawTris []uint32, rawInfos []mikkTri, thresCos float32) []math3d.Vec4 {
+	triSpaces := mikkResize(&sc.triSpaces, len(rawTris))
+	sc.generateCore(pos, nrm, uv, rawTris, rawInfos, nil, nil, triSpaces, thresCos)
+	return triSpaces
+}
+
+// generate runs MikkTSpace (genTangSpace) over rawTris / rawInfos and returns the frame of every output corner; the result lives in sc.
+func (sc *mikkScratch) generate(pos, nrm []math3d.Vec3, uv []math3d.Vec2, rawTris []uint32, rawInfos []mikkTri, cornerVerts []uint32, nCorners int, thresCos float32) []mikkSpace {
 	spaces := mikkResize(&sc.spaces, nCorners)
+	sc.generateCore(pos, nrm, uv, rawTris, rawInfos, cornerVerts, spaces, nil, thresCos)
+	return spaces
+}
 
-	// Weld vertices with identical positions, normals and UVs (GenerateSharedVerticesIndexList): the first vertex in corner order with a key stands for every vertex with it. Keys compare float bits with -0 folded into +0, so they match as C's == does on the finite values Validate admits, and each vertex is looked up once.
-	bits := func(f float32) uint32 {
-		if f == 0 {
-			return 0
-		}
-		return math.Float32bits(f)
-	}
-	if sc.weld == nil {
-		sc.weld = make(map[mikkWeldKey]uint32, len(pos))
-	}
-	weld := sc.weld
-	clear(weld)
-	canon := mikkResize(&sc.canon, len(pos))
+func (sc *mikkScratch) generateCore(pos, nrm []math3d.Vec3, uv []math3d.Vec2, rawTris []uint32, rawInfos []mikkTri, cornerVerts []uint32, spaces []mikkSpace, triSpaces []math3d.Vec4, thresCos float32) {
+	nTris := len(rawInfos)
+
+	// Weld vertices with identical positions, normals and UVs (GenerateSharedVerticesIndexList): the first vertex in corner order with a key stands for every vertex with it.
+	// Load factor <= 0.5 is guaranteed because len(pos) <= len(weldSlots)/2.
+	weldSlots := mikkResize(&sc.weldSlots, mikkNextPow2(len(pos)*2))
+	mask := uint64(len(weldSlots) - 1)
+	canon := mikkResizeNoZero(&sc.canon, len(pos))
 	seen := mikkResize(&sc.seen, len(pos))
-	welded := mikkResize(&sc.welded, len(rawTris))
+	welded := mikkResizeNoZero(&sc.welded, len(rawTris))
 	for i, v := range rawTris {
 		if !seen[v] {
 			seen[v] = true
 			p, n, t := pos[v], nrm[v], uv[v]
-			k := mikkWeldKey{bits(p.X), bits(p.Y), bits(p.Z), bits(n.X), bits(n.Y), bits(n.Z), bits(t.X), bits(t.Y)}
-			c, ok := weld[k]
-			if !ok {
-				c = v
-				weld[k] = v
+			h := mikkHashVertex(p, n, t) & mask
+			for {
+				entry := weldSlots[h]
+				if entry == 0 {
+					weldSlots[h] = v + 1
+					canon[v] = v
+					break
+				}
+				u := entry - 1
+				if pos[u] == p && nrm[u] == n && uv[u] == t {
+					canon[v] = u
+					break
+				}
+				h = (h + 1) & mask
 			}
-			canon[v] = c
 		}
 		welded[i] = canon[v]
 	}
@@ -411,22 +472,24 @@ func (sc *mikkScratch) generate(pos, nrm []math3d.Vec3, uv []math3d.Vec2, corner
 	}
 
 	// Mark quads with exactly one degenerate triangle (DegenPrologue).
-	for t := 0; t < nTris-1; {
-		if rawInfos[t].origFace == rawInfos[t+1].origFace {
-			degA := rawInfos[t].flag&mikkMarkDegenerate != 0
-			degB := rawInfos[t+1].flag&mikkMarkDegenerate != 0
-			if degA != degB {
-				rawInfos[t].flag |= mikkQuadOneDegenTri
-				rawInfos[t+1].flag |= mikkQuadOneDegenTri
+	if triSpaces == nil {
+		for t := 0; t < nTris-1; {
+			if rawInfos[t].origFace == rawInfos[t+1].origFace {
+				degA := rawInfos[t].flag&mikkMarkDegenerate != 0
+				degB := rawInfos[t+1].flag&mikkMarkDegenerate != 0
+				if degA != degB {
+					rawInfos[t].flag |= mikkQuadOneDegenTri
+					rawInfos[t+1].flag |= mikkQuadOneDegenTri
+				}
+				t += 2
+			} else {
+				t++
 			}
-			t += 2
-		} else {
-			t++
 		}
 	}
 
-	// Partition into good triangles (preserving relative order) and degenerate triangles (DegenPrologue).
-	infos, list := sc.infos[:0], sc.list[:0]
+	// Partition into good triangles (in-place in rawInfos/welded, preserving relative order) and degenerate triangles (DegenPrologue).
+	goodCount := 0
 	degenInfos, degenList := sc.degenInfos[:0], sc.degenList[:0]
 	for t := range nTris {
 		i0, i1, i2 := welded[3*t], welded[3*t+1], welded[3*t+2]
@@ -435,61 +498,74 @@ func (sc *mikkScratch) generate(pos, nrm []math3d.Vec3, uv []math3d.Vec2, corner
 			degenList = append(degenList, i0, i1, i2)
 			continue
 		}
-		infos = append(infos, rawInfos[t])
-		list = append(list, i0, i1, i2)
+		if goodCount != t {
+			rawInfos[goodCount] = rawInfos[t]
+			welded[3*goodCount] = i0
+			welded[3*goodCount+1] = i1
+			welded[3*goodCount+2] = i2
+		}
+		goodCount++
 	}
-	sc.infos, sc.list, sc.degenInfos, sc.degenList = infos, list, degenInfos, degenList
+	infos := rawInfos[:goodCount]
+	list := welded[:goodCount*3]
+	sc.degenInfos, sc.degenList = degenInfos, degenList
 
-	mikkInitTriInfo(infos, list, pos, uv)
+	mikkInitTriInfo(infos, list, pos, uv, triSpaces == nil)
 	sc.buildNeighbors(infos, list, len(pos))
-	groups, faces := sc.buildGroups(infos, list)
-	sc.generateSpaces(spaces, infos, groups, faces, list, pos, nrm, thresCos)
+	groups, faces := sc.buildGroups(infos, list, len(pos))
+	sc.generateSpaces(spaces, triSpaces, infos, groups, faces, list, pos, nrm, thresCos)
 
 	// Degenerate triangles and quads with one degenerate triangle (DegenEpilogue).
 	if len(degenInfos) > 0 {
-		firstGood := make(map[uint32]int, len(list))
+		firstGood := mikkResize(&sc.firstGood, len(pos))
 		for j := len(list) - 1; j >= 0; j-- {
-			firstGood[list[j]] = j
+			firstGood[list[j]] = int32(j) + 1
 		}
 		for d, di := range degenInfos {
 			if di.flag&mikkQuadOneDegenTri != 0 {
 				continue
 			}
 			for i := range 3 {
-				if j, ok := firstGood[degenList[3*d+i]]; ok {
+				if jp1 := firstGood[degenList[3*d+i]]; jp1 > 0 {
+					j := int(jp1 - 1)
 					srcTri, srcVert := j/3, j%3
 					srcSlot := int(infos[srcTri].tspaceOffs) + int(infos[srcTri].vertNum[srcVert])
 					dstSlot := int(di.tspaceOffs) + int(di.vertNum[i])
-					spaces[dstSlot] = spaces[srcSlot]
+					if triSpaces != nil {
+						triSpaces[dstSlot] = triSpaces[srcSlot]
+					} else {
+						spaces[dstSlot] = spaces[srcSlot]
+					}
 				}
 			}
 		}
-		for t := range infos {
-			if infos[t].flag&mikkQuadOneDegenTri == 0 {
-				continue
-			}
-			pv := infos[t].vertNum
-			mask := (1 << pv[0]) | (1 << pv[1]) | (1 << pv[2])
-			missingIdx := 0
-			if mask&2 == 0 {
-				missingIdx = 1
-			} else if mask&4 == 0 {
-				missingIdx = 2
-			} else if mask&8 == 0 {
-				missingIdx = 3
-			}
-			offs := int(infos[t].tspaceOffs)
-			dstPos := pos[cornerVerts[offs+missingIdx]]
-			for i := range 3 {
-				v := int(pv[i])
-				if pos[cornerVerts[offs+v]] == dstPos {
-					spaces[offs+missingIdx] = spaces[offs+v]
-					break
+		if triSpaces == nil {
+			for t := range infos {
+				if infos[t].flag&mikkQuadOneDegenTri == 0 {
+					continue
+				}
+				pv := infos[t].vertNum
+				mask := (1 << pv[0]) | (1 << pv[1]) | (1 << pv[2])
+				missingIdx := 0
+				if mask&2 == 0 {
+					missingIdx = 1
+				} else if mask&4 == 0 {
+					missingIdx = 2
+				} else if mask&8 == 0 {
+					missingIdx = 3
+				}
+				offs := int(infos[t].tspaceOffs)
+				dstPos := pos[cornerVerts[offs+missingIdx]]
+				for i := range 3 {
+					v := int(pv[i])
+					if pos[cornerVerts[offs+v]] == dstPos {
+						spaces[offs+missingIdx] = spaces[offs+v]
+						break
+					}
 				}
 			}
 		}
 	}
-	return spaces
 }
 
 // mikkCalcTexArea returns twice the unsigned UV-space area of a triangle (CalcTexArea).
@@ -503,7 +579,7 @@ func mikkCalcTexArea(uv []math3d.Vec2, idx []uint32) float32 {
 }
 
 // mikkInitTriInfo evaluates each good triangle's first-order derivatives and orientation, then forces healthy quads to a single orientation (InitTriInfo, up to its neighbors).
-func mikkInitTriInfo(infos []mikkTri, list []uint32, pos []math3d.Vec3, uv []math3d.Vec2) {
+func mikkInitTriInfo(infos []mikkTri, list []uint32, pos []math3d.Vec3, uv []math3d.Vec2, hasQuads bool) {
 	for f := range infos {
 		ti := &infos[f]
 		ti.neighbors = [3]int32{-1, -1, -1}
@@ -543,6 +619,9 @@ func mikkInitTriInfo(infos []mikkTri, list []uint32, pos []math3d.Vec3, uv []mat
 	}
 
 	// Force otherwise healthy quads to a fixed orientation.
+	if !hasQuads {
+		return
+	}
 	for t := 0; t < len(infos)-1; {
 		if infos[t].origFace == infos[t+1].origFace {
 			orientA := infos[t].flag&mikkOrientPreserve != 0
@@ -584,8 +663,9 @@ type mikkEdgePair struct{ hi, f uint32 }
 
 // buildNeighbors pairs each triangle edge with the edge of another triangle running the opposite way (BuildNeighborsFast). Edges sort by their lower vertex, then their higher one, then their triangle, as there: a counting sort on the lower vertex keeps triangle order, and a stable sort of each vertex's edges on the higher one finishes it in linear time for ordinary valences.
 func (sc *mikkScratch) buildNeighbors(infos []mikkTri, list []uint32, nVerts int) {
-	starts := mikkResize(&sc.starts, 2*nVerts+1)
-	starts, next := starts[:nVerts+1], starts[nVerts+1:]
+	allStarts := mikkResizeNoZero(&sc.starts, 2*nVerts+1)
+	starts, next := allStarts[:nVerts+1], allStarts[nVerts+1:]
+	clear(starts)
 	for f := range infos {
 		for i := range 3 {
 			starts[min(list[3*f+i], list[3*f+(i+1)%3])+1]++
@@ -594,7 +674,7 @@ func (sc *mikkScratch) buildNeighbors(infos []mikkTri, list []uint32, nVerts int
 	for v := range nVerts {
 		starts[v+1] += starts[v]
 	}
-	pairs := mikkResize(&sc.pairs, len(infos)*3)
+	pairs := mikkResizeNoZero(&sc.pairs, len(infos)*3)
 	copy(next, starts[:nVerts])
 	for f := range infos {
 		for i := range 3 {
@@ -637,15 +717,16 @@ func (sc *mikkScratch) buildNeighbors(infos []mikkTri, list []uint32, nVerts int
 }
 
 // buildGroups groups the corners around each welded vertex that are connected through neighbors of the same orientation (Build4RuleGroups), returning the groups and the buffer holding their faces.
-func (sc *mikkScratch) buildGroups(infos []mikkTri, list []uint32) ([]mikkGroup, []int32) {
-	groups, faces := sc.groups[:0], sc.faces[:0]
+func (sc *mikkScratch) buildGroups(infos []mikkTri, list []uint32, nVerts int) ([]mikkGroup, []int32) {
+	groups := mikkResetCap(&sc.groups, nVerts)
+	faces := mikkResetCap(&sc.faces, len(infos)*3)
 	for f := range infos {
 		for i := range 3 {
 			if infos[f].flag&mikkGroupWithAny != 0 || infos[f].group[i] != -1 {
 				continue
 			}
 			g := int32(len(groups))
-			groups = append(groups, mikkGroup{start: len(faces), vertRep: list[3*f+i], orient: infos[f].flag&mikkOrientPreserve != 0})
+			groups = append(groups, mikkGroup{start: int32(len(faces)), vertRep: list[3*f+i], orient: infos[f].flag&mikkOrientPreserve != 0})
 			infos[f].group[i] = g
 			faces = append(faces, int32(f))
 			l, r := infos[f].neighbors[i], infos[f].neighbors[(i+2)%3]
@@ -655,7 +736,7 @@ func (sc *mikkScratch) buildGroups(infos []mikkTri, list []uint32) ([]mikkGroup,
 			if r >= 0 {
 				faces = mikkAssign(infos, list, &groups[g], faces, r, g)
 			}
-			groups[g].end = len(faces)
+			groups[g].end = int32(len(faces))
 		}
 	}
 	sc.groups, sc.faces = groups, faces
@@ -701,7 +782,7 @@ func mikkAssign(infos []mikkTri, list []uint32, grp *mikkGroup, faces []int32, f
 }
 
 // generateSpaces splits each group into subgroups whose projected derivatives agree within the threshold and gives every corner its subgroup's frame (GenerateTSpaces). Each face's derivatives are projected once per group, and subgroups share one buffer.
-func (sc *mikkScratch) generateSpaces(spaces []mikkSpace, infos []mikkTri, groups []mikkGroup, faces []int32, list []uint32, pos, nrm []math3d.Vec3, thresCos float32) {
+func (sc *mikkScratch) generateSpaces(spaces []mikkSpace, triSpaces []math3d.Vec4, infos []mikkTri, groups []mikkGroup, faces []int32, list []uint32, pos, nrm []math3d.Vec3, thresCos float32) {
 	projOs, projOt, order, members, memberIdx, subBuf, subEnds, subSpaces := sc.projOs, sc.projOt, sc.order, sc.members, sc.memberIdx, sc.subBuf, sc.subEnds, sc.subSpaces
 	defer func() {
 		sc.projOs, sc.projOt, sc.order, sc.members, sc.memberIdx, sc.subBuf, sc.subEnds, sc.subSpaces = projOs, projOt, order, members, memberIdx, subBuf, subEnds, subSpaces
@@ -767,15 +848,28 @@ func (sc *mikkScratch) generateSpaces(spaces []mikkSpace, infos []mikkTri, group
 				subEnds = append(subEnds, len(subBuf))
 				subSpaces = append(subSpaces, mikkEvalSpace(members, memberIdx, projOs, projOt, infos, list, pos, n, grp.vertRep))
 			}
-			dst := &spaces[int(infos[f].tspaceOffs)+int(infos[f].vertNum[idx])]
-			if dst.counter == 1 {
-				*dst = mikkAvgSpace(*dst, subSpaces[l])
-				dst.counter = 2
-				dst.orient = grp.orient
+			slot := int(infos[f].tspaceOffs) + int(infos[f].vertNum[idx])
+			if triSpaces != nil {
+				s := subSpaces[l]
+				if mikkVNotZero(s.os) {
+					// MikkTSpace's orientation is for V up the image; glTF's V runs down it, which mirrors the bitangent and leaves the tangent.
+					w := float32(1)
+					if grp.orient {
+						w = -1
+					}
+					triSpaces[slot] = math3d.Vec4{X: s.os.X, Y: s.os.Y, Z: s.os.Z, W: w}
+				}
 			} else {
-				*dst = subSpaces[l]
-				dst.counter = 1
-				dst.orient = grp.orient
+				dst := &spaces[slot]
+				if dst.counter == 1 {
+					*dst = mikkAvgSpace(*dst, subSpaces[l])
+					dst.counter = 2
+					dst.orient = grp.orient
+				} else {
+					*dst = subSpaces[l]
+					dst.counter = 1
+					dst.orient = grp.orient
+				}
 			}
 		}
 	}

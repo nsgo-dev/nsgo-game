@@ -451,41 +451,72 @@ func TestGLTFPrimitiveCacheFlatShadedAndMorphSkin(t *testing.T) {
 	}
 }
 
-// overwritePart sets every element of the slices p owns: all of them when flat, and for a part with authored normals those that do not alias the glTF document, which its UVs do unless bakedUVs.
-func overwritePart(p *Part, flat, bakedUVs bool) {
-	fill := func(vs []math3d.Vec4) {
-		for i := range vs {
-			vs[i] = math3d.Vec4{X: 9, Y: 9, Z: 9, W: 9}
+// replacePartSlices replaces every slice and map on p with fresh edited copies,
+// matching the read-only slice sharing contract callers follow before calling Built.GeometryChanged.
+func replacePartSlices(p *Part, flat, bakedUVs bool) {
+	fillVec4 := func(src []math3d.Vec4) []math3d.Vec4 {
+		if len(src) == 0 {
+			return nil
 		}
+		out := make([]math3d.Vec4, len(src))
+		for i := range out {
+			out[i] = math3d.Vec4{X: 9, Y: 9, Z: 9, W: 9}
+		}
+		return out
 	}
-	fill(p.VertexColors)
-	fill(p.Mesh.Tangents)
+	p.VertexColors = fillVec4(p.VertexColors)
+	p.Mesh.LinearColors = p.VertexColors
+	p.Mesh.Tangents = fillVec4(p.Mesh.Tangents)
 	if p.Skin != nil {
-		fill(p.Skin.Weights)
-		for i := range p.Skin.Joints {
-			p.Skin.Joints[i] = [4]uint16{7, 7, 7, 7}
+		joints := make([][4]uint16, len(p.Skin.Joints))
+		for i := range joints {
+			joints[i] = [4]uint16{7, 7, 7, 7}
+		}
+		p.Skin = &PartSkin{
+			Joints:  joints,
+			Weights: fillVec4(p.Skin.Weights),
 		}
 	}
 	if flat || bakedUVs {
-		for i := range p.Mesh.UVs {
-			p.Mesh.UVs[i] = math3d.Vec2{X: 9, Y: 9}
+		uvs := make([]math3d.Vec2, len(p.Mesh.UVs))
+		for i := range uvs {
+			uvs[i] = math3d.Vec2{X: 9, Y: 9}
 		}
+		p.Mesh.UVs = uvs
 	}
-	p.Mesh.Custom["_EXTRA"] = render3d.VertexAttribute{Components: 1, Data: make([]float32, len(p.Mesh.Positions))}
+	custom := make(map[string]render3d.VertexAttribute, len(p.Mesh.Custom)+1)
+	for k, v := range p.Mesh.Custom {
+		custom[k] = v
+	}
+	custom["_EXTRA"] = render3d.VertexAttribute{Components: 1, Data: make([]float32, len(p.Mesh.Positions))}
+	p.Mesh.Custom = custom
 	if !flat {
 		return
 	}
-	for i := range p.Mesh.Positions {
-		p.Mesh.Positions[i] = math3d.Vec3{X: 9, Y: 9, Z: 9}
-		p.Mesh.Normals[i] = math3d.Vec3{X: 1}
-		p.Mesh.UV2s[i] = math3d.Vec2{X: 9, Y: 9}
-		p.Mesh.ExtraUVs[0][i] = math3d.Vec2{X: 9, Y: 9}
-		p.Mesh.ExtraColors[0][i] = math3d.Vec4{X: 9, Y: 9, Z: 9, W: 9}
-		p.Mesh.Custom["_MASK"].Data[i] = 9
+	n := len(p.Mesh.Positions)
+	pos := make([]math3d.Vec3, n)
+	nrm := make([]math3d.Vec3, n)
+	uv2 := make([]math3d.Vec2, n)
+	exUV := make([]math3d.Vec2, n)
+	exCol := make([]math3d.Vec4, n)
+	mask := make([]float32, n)
+	for i := range n {
+		pos[i] = math3d.Vec3{X: 9, Y: 9, Z: 9}
+		nrm[i] = math3d.Vec3{X: 1}
+		uv2[i] = math3d.Vec2{X: 9, Y: 9}
+		exUV[i] = math3d.Vec2{X: 9, Y: 9}
+		exCol[i] = math3d.Vec4{X: 9, Y: 9, Z: 9, W: 9}
+		mask[i] = 9
 	}
+	p.Mesh.Positions = pos
+	p.Mesh.Normals = nrm
+	p.Mesh.UV2s = uv2
+	p.Mesh.ExtraUVs = [][]math3d.Vec2{exUV}
+	p.Mesh.ExtraColors = [][]math3d.Vec4{exCol}
+	p.Mesh.Custom["_MASK"] = render3d.VertexAttribute{Components: 1, Data: mask}
 }
 
-// TestGLTFPrimitiveCacheInstancesOwnTheirData checks that editing one instance's part in place, as Built.GeometryChanged allows, leaves every other instance of the model as a build of its own gives it, whichever instance the cached mesh was built for and whether or not its material has tangents.
+// TestGLTFPrimitiveCacheInstancesOwnTheirData checks that replacing one instance's part slices, as Built.GeometryChanged allows, leaves every other instance of the model untouched, whichever instance the cached mesh was built for and whether or not its material has tangents.
 func TestGLTFPrimitiveCacheInstancesOwnTheirData(t *testing.T) {
 	for variant := range 16 {
 		flat, bakedUVs, edited := variant&1 != 0, variant&2 != 0, variant>>2
@@ -533,7 +564,7 @@ func TestGLTFPrimitiveCacheInstancesOwnTheirData(t *testing.T) {
 			if got := len(built.Drawables[0].Parts[0].Mesh.Tangents); got == 0 {
 				t.Fatal("instance 0 has no tangents")
 			}
-			overwritePart(&built.Drawables[edited].Parts[0], flat, bakedUVs && edited%2 == 0)
+			replacePartSlices(&built.Drawables[edited].Parts[0], flat, bakedUVs && edited%2 == 0)
 			for i, d := range built.Drawables {
 				if i == edited {
 					continue
@@ -767,13 +798,13 @@ func TestAssetsGLTFPrimitiveCacheInstanceIsolationAcrossBuilds(t *testing.T) {
 			assets := NewAssets(fstest.MapFS{})
 			assets.models["models/hero.glb"] = doc
 
-			// Build 1 populates the cache; mutating it in place and calling GeometryChanged
+			// Build 1 populates the cache; replacing its slices and calling GeometryChanged
 			// must not corrupt the cached entry on Assets.
 			b1, err := Build(scene, scene3d.NewScene().Root(), assets)
 			if err != nil {
 				t.Fatalf("first Build: %v", err)
 			}
-			overwritePart(&b1.Drawables[0].Parts[0], flat, bakedUVs)
+			replacePartSlices(&b1.Drawables[0].Parts[0], flat, bakedUVs)
 			b1.GeometryChanged(b1.Drawables[0])
 
 			// Build 2 reads from cache; it must match the untouched reference.
@@ -789,8 +820,8 @@ func TestAssetsGLTFPrimitiveCacheInstanceIsolationAcrossBuilds(t *testing.T) {
 				t.Fatal("build2 mesh was corrupted by mutating build1")
 			}
 
-			// Mutating Build 2 must likewise leave Build 3 untouched.
-			overwritePart(&b2.Drawables[0].Parts[0], flat, bakedUVs)
+			// Replacing Build 2 slices must likewise leave Build 3 untouched.
+			replacePartSlices(&b2.Drawables[0].Parts[0], flat, bakedUVs)
 			b2.GeometryChanged(b2.Drawables[0])
 			b3, err := Build(scene, scene3d.NewScene().Root(), assets)
 			if err != nil {

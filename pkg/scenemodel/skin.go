@@ -717,13 +717,40 @@ func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin,
 	if err := checkSkinJoints(prim.Joints0, 0, skin); err != nil {
 		return nil, err
 	}
+	hasExtraSets := false
 	for set := 1; set < len(prim.Joints) && set < len(prim.Weights); set++ {
 		// GLTFSkinInfluences reads only complete sets.
 		if len(prim.Joints[set]) == n && len(prim.Weights[set]) == n {
 			if err := checkSkinJoints(prim.Joints[set], set, skin); err != nil {
 				return nil, err
 			}
+			hasExtraSets = true
 		}
+	}
+	// Fast path: authored normals (no flat-shading expansion) and a single skinning set
+	// (JOINTS_0/WEIGHTS_0). Reuse prim.Joints0 read-only, and reuse prim.Weights0 read-only
+	// when all weights are already normalized (copy-on-first-diff otherwise).
+	if len(prim.Normals) > 0 && !hasExtraSets {
+		if count != n {
+			return nil, fmt.Errorf("%d skinned vertices for %d mesh vertices", n, count)
+		}
+		var weights []math3d.Vec4
+		for v, w := range prim.Weights0 {
+			nw := render3d.NormalizeSkinWeights(w)
+			if nw != w {
+				weights = make([]math3d.Vec4, count)
+				copy(weights[:v], prim.Weights0[:v])
+				weights[v] = nw
+				for i := v + 1; i < count; i++ {
+					weights[i] = render3d.NormalizeSkinWeights(prim.Weights0[i])
+				}
+				break
+			}
+		}
+		if weights == nil {
+			weights = prim.Weights0
+		}
+		return &PartSkin{Joints: prim.Joints0, Weights: weights}, nil
 	}
 	src := func(v int) int { return v }
 	// primitiveMesh flat-shades exactly the primitives without normals, through their triangle list, so the corner mapping follows that test and not the vertex counts, which can match by accident.

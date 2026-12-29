@@ -652,7 +652,8 @@ func cloneEncodedImage(enc *EncodedImage) *EncodedImage {
 	if enc == nil {
 		return nil
 	}
-	return &EncodedImage{Bytes: bytes.Clone(enc.Bytes), MimeType: enc.MimeType}
+	// Share the immutable encoded payload with capacity capped to length so append cannot alias.
+	return &EncodedImage{Bytes: enc.Bytes[:len(enc.Bytes):len(enc.Bytes)], MimeType: enc.MimeType}
 }
 
 // textureDataResolver is an internal fast path implemented by *Assets so Build can detect KTX2 textures by magic bytes regardless of file extension and preserve encoded image bytes while keeping ImageResolver and KTX2Resolver simple for custom resolvers.
@@ -737,14 +738,44 @@ func readBoundedFS(fsys fs.FS, path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
+	initCap := 512
+	if info, err := f.Stat(); err == nil && info.Size() > 0 {
+		sz := info.Size()
+		if sz > limit {
+			sz = limit
+		}
+		if sz+1 <= 64<<20 && int(sz+1) > initCap {
+			initCap = int(sz + 1)
+		}
 	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("exceeds %d byte limit", limit)
+	buf := make([]byte, 0, initCap)
+	for {
+		if len(buf) == cap(buf) {
+			nextCap := cap(buf) * 2
+			if int64(nextCap) > limit+1 || nextCap <= cap(buf) {
+				nextCap = int(limit + 1)
+			}
+			grown := make([]byte, len(buf), nextCap)
+			copy(grown, buf)
+			buf = grown
+		}
+		rem := limit + 1 - int64(len(buf))
+		end := cap(buf)
+		if int64(end-len(buf)) > rem {
+			end = len(buf) + int(rem)
+		}
+		n, err := f.Read(buf[len(buf):end])
+		buf = buf[:len(buf)+n]
+		if int64(len(buf)) > limit {
+			return nil, fmt.Errorf("exceeds %d byte limit", limit)
+		}
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	return data, nil
 }
 
 func validateKTX2Container(raw []byte) error {
@@ -1126,8 +1157,8 @@ func (a *Assets) simplifiedMeshStats() (hits, misses uint64) {
 // gltfPrimMesh returns the immutable cached primitive mesh and tangent presence
 // for key across Build, BuildObject, and BuildPrefab calls sharing a.
 // Concurrent misses for the same key deduplicate through gltfPrimInflight so
-// expensive MikkTSpace tangent generation runs once outside primMu. Callers
-// must clone mutable slices via ownPrimitiveMesh before exposing the mesh on a Part.
+// expensive MikkTSpace tangent generation runs once outside primMu. Returned
+// slices are shared read-only across callers.
 func (a *Assets) gltfPrimMesh(key gltfPrimMeshKey, compute func(alt cachedGLTFPrimMesh, hasAlt bool) (cachedGLTFPrimMesh, bool, error)) (cachedGLTFPrimMesh, bool, error) {
 	a.primMu.RLock()
 	if c, ok := a.gltfPrimMeshes[key]; ok {
@@ -1210,7 +1241,7 @@ func (a *Assets) gltfPrimMesh(key gltfPrimMeshKey, compute func(alt cachedGLTFPr
 }
 
 // gltfPrimSkin returns the immutable cached PartSkin for key across builds
-// sharing a. Callers must clone its slices before exposing it on a Part.
+// sharing a. Returned slices are shared read-only across callers.
 func (a *Assets) gltfPrimSkin(key gltfPrimSkinKey, compute func() (*PartSkin, error)) (*PartSkin, bool, error) {
 	a.primMu.RLock()
 	if ps, ok := a.gltfPrimSkins[key]; ok {
@@ -1347,9 +1378,10 @@ func (a *Assets) lfsContentError(path string) error {
 		return nil
 	}
 	defer f.Close()
-	prefix, err := io.ReadAll(io.LimitReader(f, lfs.PointerPrefixSize))
-	if err != nil {
+	var buf [lfs.PointerPrefixSize]byte
+	n, err := io.ReadFull(f, buf[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil
 	}
-	return lfs.ContentErrorFile(path, prefix)
+	return lfs.ContentErrorFile(path, buf[:n])
 }
