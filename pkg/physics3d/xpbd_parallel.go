@@ -266,14 +266,16 @@ func buildConstraintColoring(numNodes, numConstraints int, skip []bool, vertices
 }
 
 type softColorCache struct {
-	valid    bool
-	sig      uint64
-	dist     ConstraintColoring
-	bend     ConstraintColoring
-	vol      ConstraintColoring
-	faceN    []vec3d
-	vertOff  []int
-	vertTris []int
+	valid      bool
+	sig        uint64
+	dist       ConstraintColoring
+	bend       ConstraintColoring
+	vol        ConstraintColoring
+	faceN      []vec3d
+	vertOff    []int
+	vertTris   []int
+	vertCursor []int
+	normRunner softTaskRunner
 }
 
 func (sw *SoftWorld) topologySignature(rigidAttachForParticle, attachToTracked []int, numTracked int) uint64 {
@@ -348,30 +350,235 @@ func softChunkRange(total, chunks, task int) (int, int) {
 	return lo, lo + base
 }
 
-type softFuncRunner struct {
-	fn func(task int)
+type softTaskKind uint8
+
+const (
+	softTaskPredict softTaskKind = iota
+	softTaskDist
+	softTaskBend
+	softTaskVol
+	softTaskCollide
+	softTaskVel
+	softTaskWrite
+	softTaskFaceNorm
+	softTaskVertNorm
+)
+
+const softMinParallelItems = 512
+
+type softTaskRunner struct {
+	kind   softTaskKind
+	total  int
+	chunks int
+
+	sw *SoftWorld
+
+	// Step slices and parameters shared read-only across tasks in one dispatch.
+	pos                    []vec3d
+	prev                   []vec3d
+	vel                    []vec3d
+	hits                   []collisionHit3D
+	preHitVel              []vec3d
+	anchorOf               []int
+	anchorPos              []vec3d
+	rigidAttachForParticle []int
+	attachToTracked        []int
+	attachedBodyOfParticle []*Body
+	tracked                []trackedBody3D
+	extAccel               vec3d
+	aero                   *aeroStep
+	dampFactor             float64
+	particleDamp           []float64
+	h                      float64
+	invH                   float64
+	invHSq                 float64
+
+	order      []int
+	batchStart int
+
+	worldBodies      []*Body
+	bodyShapes       []Shape
+	bodyBounds       []Box
+	dynBodies        []dynCollisionBody
+	dynRestHits      []dynRestitutionHit
+	hasDynamicBodies bool
+
+	// ComputeVertexNormals state.
+	triangles [][3]int
+	faceN     []vec3d
+	vertOff   []int
+	vertTris  []int
+	normDst   []Vec3
 }
 
-func (r *softFuncRunner) RunTask(task int) { r.fn(task) }
-
-func runSoftParallel(workers, total int, fn func(lo, hi int)) {
+func (r *softTaskRunner) run(workers, total int) {
 	if total <= 0 {
 		return
 	}
-	if workers <= 1 || runtime.GOARCH == "wasm" || total < 2 {
-		fn(0, total)
+	if workers <= 1 || runtime.GOARCH == "wasm" || total < softMinParallelItems {
+		r.execRange(0, total)
 		return
 	}
-	chunks := min(workers, total)
-	runner := softFuncRunner{
-		fn: func(task int) {
-			lo, hi := softChunkRange(total, chunks, task)
-			if lo < hi {
-				fn(lo, hi)
-			}
-		},
+	chunks := min(workers, total/softMinParallelItems)
+	if chunks <= 1 {
+		r.execRange(0, total)
+		return
 	}
-	workpool.Run(workers, chunks, &runner)
+	r.total = total
+	r.chunks = chunks
+	workpool.Run(workers, chunks, r)
+}
+
+func (r *softTaskRunner) RunTask(task int) {
+	lo, hi := softChunkRange(r.total, r.chunks, task)
+	if lo < hi {
+		r.execRange(lo, hi)
+	}
+}
+
+func (r *softTaskRunner) execRange(lo, hi int) {
+	sw := r.sw
+	switch r.kind {
+	case softTaskPredict:
+		pos, prev, vel := r.pos, r.prev, r.vel
+		hits, preHitVel := r.hits, r.preHitVel
+		anchorOf, anchorPos := r.anchorOf, r.anchorPos
+		rigidAttach, attachToTracked, tracked := r.rigidAttachForParticle, r.attachToTracked, r.tracked
+		extAccel, aero, dampFactor, particleDamp, h := r.extAccel, r.aero, r.dampFactor, r.particleDamp, r.h
+		for i := lo; i < hi; i++ {
+			p := &sw.Particles[i]
+			prev[i] = pos[i]
+			hits[i] = collisionHit3D{}
+
+			if p.IsPinned() {
+				vel[i] = vec3d{}
+				if anchorOf != nil && anchorOf[i] >= 0 {
+					pos[i] = anchorPos[anchorOf[i]]
+				}
+				continue
+			}
+			if ai := rigidAttach[i]; ai >= 0 {
+				ti := attachToTracked[ai]
+				anchor, _ := tracked[ti].worldAnchor(sw.Attachments[ai].LocalAnchor)
+				pos[i] = anchor
+				continue
+			}
+			w := p.effectiveInvMass()
+			accel := extAccel.add(toVec3d(p.Wind)).add(p.force.scale(w))
+			if aero != nil {
+				accel = accel.add(aero.accel[i])
+			}
+			damp := dampFactor
+			if particleDamp != nil {
+				damp = particleDamp[i]
+			}
+			vel[i] = vel[i].add(accel.scale(h)).scale(damp)
+			preHitVel[i] = vel[i]
+			pos[i] = pos[i].add(vel[i].scale(h))
+		}
+	case softTaskDist:
+		order, start := r.order, r.batchStart
+		pos, invHSq := r.pos, r.invHSq
+		rigidAttach, attachToTracked, tracked := r.rigidAttachForParticle, r.attachToTracked, r.tracked
+		for k := lo; k < hi; k++ {
+			di := order[start+k]
+			sw.solveDistance3D(&sw.Distances[di], pos, invHSq, rigidAttach, attachToTracked, tracked)
+		}
+	case softTaskBend:
+		order, start := r.order, r.batchStart
+		pos, invHSq := r.pos, r.invHSq
+		for k := lo; k < hi; k++ {
+			bi := order[start+k]
+			sw.solveBending3D(&sw.Bendings[bi], pos, invHSq)
+		}
+	case softTaskVol:
+		order, start := r.order, r.batchStart
+		pos, invHSq := r.pos, r.invHSq
+		for k := lo; k < hi; k++ {
+			vi := order[start+k]
+			sw.solveVolume3D(&sw.Volumes[vi], pos, invHSq)
+		}
+	case softTaskCollide:
+		rigidAttach, attachedBody := r.rigidAttachForParticle, r.attachedBodyOfParticle
+		hasDyn := r.hasDynamicBodies
+		pos, prev, preHitVel, h := r.pos, r.prev, r.preHitVel, r.h
+		worldBodies, bodyShapes, bodyBounds := r.worldBodies, r.bodyShapes, r.bodyBounds
+		dynBodies, tracked, hits, dynRestHits := r.dynBodies, r.tracked, r.hits, r.dynRestHits
+		for i := lo; i < hi; i++ {
+			if rigidAttach[i] >= 0 {
+				continue
+			}
+			if sw.Particles[i].IsPinned() && !hasDyn {
+				continue
+			}
+			sw.resolveParticleCollisions3D(i, pos, prev, preHitVel[i], h, worldBodies, bodyShapes, bodyBounds, dynBodies, tracked, attachedBody[i], &hits[i], dynRestHits)
+		}
+	case softTaskVel:
+		pos, prev, vel := r.pos, r.prev, r.vel
+		hits, preHitVel := r.hits, r.preHitVel
+		extAccel, h, invH := r.extAccel, r.h, r.invH
+		for i := lo; i < hi; i++ {
+			p := &sw.Particles[i]
+			if p.IsPinned() {
+				vel[i] = vec3d{}
+				continue
+			}
+			vel[i] = pos[i].sub(prev[i]).scale(invH)
+
+			if hits[i].hit && hits[i].rest > 0 {
+				restThresh := max(0.5, 2.0*extAccel.add(toVec3d(p.Wind)).len()*h)
+				preVN := preHitVel[i].dot(hits[i].normal)
+				if -preVN > restThresh {
+					curVN := vel[i].dot(hits[i].normal)
+					targetVN := float64(-hits[i].rest * preVN)
+					if targetVN > curVN {
+						vel[i] = vel[i].add(hits[i].normal.scale(targetVN - curVN))
+					}
+				}
+			}
+		}
+	case softTaskWrite:
+		pos, prev, vel := r.pos, r.prev, r.vel
+		for i := lo; i < hi; i++ {
+			p := &sw.Particles[i]
+			p.PrevPos = prev[i].toVec3()
+			p.Pos = pos[i].toVec3()
+			p.Vel = vel[i].toVec3()
+			p.force = vec3d{}
+		}
+	case softTaskFaceNorm:
+		triangles, faceN := r.triangles, r.faceN
+		for t := lo; t < hi; t++ {
+			tri := triangles[t]
+			a, b, c := tri[0], tri[1], tri[2]
+			if !sw.validParticle(a) || !sw.validParticle(b) || !sw.validParticle(c) {
+				faceN[t] = vec3d{}
+				continue
+			}
+			pa := toVec3d(sw.Particles[a].Pos)
+			pb := toVec3d(sw.Particles[b].Pos)
+			pc := toVec3d(sw.Particles[c].Pos)
+			faceN[t] = pb.sub(pa).cross(pc.sub(pa))
+		}
+	case softTaskVertNorm:
+		vertOff, vertTris, faceN, dst := r.vertOff, r.vertTris, r.faceN, r.normDst
+		for v := lo; v < hi; v++ {
+			var sum vec3d
+			for p := vertOff[v]; p < vertOff[v+1]; p++ {
+				sum = sum.add(faceN[vertTris[p]])
+			}
+			l := sum.len()
+			if l > 1e-12 {
+				dst[v] = sum.scale(1.0 / l).toVec3()
+			} else {
+				dst[v] = Vec3{Y: 1}
+			}
+		}
+	}
+}
+
+func (r *softTaskRunner) clearPointers() {
+	*r = softTaskRunner{}
 }
 
 // Checksum returns a deterministic 64-bit FNV-1a digest of sw's particle state
@@ -453,20 +660,12 @@ func (sw *SoftWorld) ComputeVertexNormals(triangles [][3]int, dst []Vec3) []Vec3
 	faceN := sw.colorCache.faceN[:nTris]
 
 	workers := sw.Workers
-	runSoftParallel(workers, nTris, func(lo, hi int) {
-		for t := lo; t < hi; t++ {
-			tri := triangles[t]
-			a, b, c := tri[0], tri[1], tri[2]
-			if !sw.validParticle(a) || !sw.validParticle(b) || !sw.validParticle(c) {
-				faceN[t] = vec3d{}
-				continue
-			}
-			pa := toVec3d(sw.Particles[a].Pos)
-			pb := toVec3d(sw.Particles[b].Pos)
-			pc := toVec3d(sw.Particles[c].Pos)
-			faceN[t] = pb.sub(pa).cross(pc.sub(pa))
-		}
-	})
+	nr := &sw.colorCache.normRunner
+	nr.sw = sw
+	nr.triangles = triangles
+	nr.faceN = faceN
+	nr.kind = softTaskFaceNorm
+	nr.run(workers, nTris)
 
 	// Build CSR vertex -> incident triangle list in canonical ascending triangle order.
 	if cap(sw.colorCache.vertOff) < nVerts+1 {
@@ -491,7 +690,10 @@ func (sw *SoftWorld) ComputeVertexNormals(triangles [][3]int, dst []Vec3) []Vec3
 		sw.colorCache.vertTris = make([]int, totalRefs)
 	}
 	vertTris := sw.colorCache.vertTris[:totalRefs]
-	cursor := make([]int, nVerts)
+	if cap(sw.colorCache.vertCursor) < nVerts {
+		sw.colorCache.vertCursor = make([]int, nVerts)
+	}
+	cursor := sw.colorCache.vertCursor[:nVerts]
 	copy(cursor, vertOff[:nVerts])
 	for t := range nTris {
 		tri := triangles[t]
@@ -504,19 +706,11 @@ func (sw *SoftWorld) ComputeVertexNormals(triangles [][3]int, dst []Vec3) []Vec3
 		}
 	}
 
-	runSoftParallel(workers, nVerts, func(lo, hi int) {
-		for v := lo; v < hi; v++ {
-			var sum vec3d
-			for p := vertOff[v]; p < vertOff[v+1]; p++ {
-				sum = sum.add(faceN[vertTris[p]])
-			}
-			l := sum.len()
-			if l > 1e-12 {
-				dst[v] = sum.scale(1.0 / l).toVec3()
-			} else {
-				dst[v] = Vec3{Y: 1}
-			}
-		}
-	})
+	nr.vertOff = vertOff
+	nr.vertTris = vertTris
+	nr.normDst = dst
+	nr.kind = softTaskVertNorm
+	nr.run(workers, nVerts)
+	nr.clearPointers()
 	return dst
 }

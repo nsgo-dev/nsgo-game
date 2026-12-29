@@ -21,8 +21,10 @@ type cue struct {
 
 // Timeline coordinates multiple tweens and timed callback cues along a single deterministic clock, supporting seeking, forward and reverse playback, and looping. Its zero value is ready to use.
 type Timeline struct {
-	tracks []track
-	cues   []cue
+	tracks      []track
+	cues        []cue
+	sortedIdx   []int
+	tracksDirty bool
 
 	pos       time.Duration
 	playing   bool
@@ -51,6 +53,7 @@ func (tl *Timeline) Add(at time.Duration, tw *Tween) *Timeline {
 		tw:    tw,
 		order: len(tl.tracks),
 	})
+	tl.tracksDirty = true
 	return tl
 }
 
@@ -322,20 +325,34 @@ func (tl *Timeline) Update(dt time.Duration) {
 	}
 }
 
-func (tl *Timeline) applyAt(at time.Duration) {
-	if len(tl.tracks) == 0 {
-		return
+func (tl *Timeline) sortedTrackIndices() []int {
+	n := len(tl.tracks)
+	if !tl.tracksDirty && len(tl.sortedIdx) == n {
+		return tl.sortedIdx
 	}
-	idx := make([]int, len(tl.tracks))
-	for i := range idx {
-		idx[i] = i
+	if cap(tl.sortedIdx) < n {
+		tl.sortedIdx = make([]int, n)
+	} else {
+		tl.sortedIdx = tl.sortedIdx[:n]
 	}
-	slices.SortFunc(idx, func(a, b int) int {
+	for i := range tl.sortedIdx {
+		tl.sortedIdx[i] = i
+	}
+	slices.SortFunc(tl.sortedIdx, func(a, b int) int {
 		if c := cmp.Compare(tl.tracks[a].start, tl.tracks[b].start); c != 0 {
 			return c
 		}
 		return cmp.Compare(tl.tracks[a].order, tl.tracks[b].order)
 	})
+	tl.tracksDirty = false
+	return tl.sortedIdx
+}
+
+func (tl *Timeline) applyAt(at time.Duration) {
+	if len(tl.tracks) == 0 {
+		return
+	}
+	idx := tl.sortedTrackIndices()
 
 	// 1. Future tracks (at < start) in reverse start order so earlier tracks take precedence when sharing a target.
 	for i := len(idx) - 1; i >= 0; i-- {
@@ -382,7 +399,8 @@ func (tl *Timeline) fireForwardEvents(prev, next time.Duration, includeStart boo
 		return at > prev && at <= next
 	}
 
-	var events []timedEvent
+	var eventBuf [8]timedEvent
+	events := eventBuf[:0]
 	for _, tr := range tl.tracks {
 		if tr.tw.infinite() || len(tr.tw.onComplete) == 0 {
 			continue
@@ -436,7 +454,8 @@ func (tl *Timeline) fireCuesReverse(next, prev time.Duration, includeStart bool,
 		return at >= next && at < prev
 	}
 
-	var matched []cue
+	var matchBuf [8]cue
+	matched := matchBuf[:0]
 	for _, c := range tl.cues {
 		if inRange(c.at) {
 			matched = append(matched, c)

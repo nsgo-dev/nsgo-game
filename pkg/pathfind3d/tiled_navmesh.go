@@ -2919,11 +2919,23 @@ func (tm *TiledNavMesh) FindPath(start, goal math3d.Vec3) ([]math3d.Vec3, bool) 
 
 // FindPathWithFilter computes the minimum-cost 3D path across tm restricted to filter.
 func (tm *TiledNavMesh) FindPathWithFilter(start, goal math3d.Vec3, filter NavFilter) ([]math3d.Vec3, bool) {
-	res := tm.FindPathWithFilterAndOptions(start, goal, filter, pathfind.PathOptions{})
-	if !res.Found || res.Partial {
+	if tm == nil {
 		return nil, false
 	}
-	return res.Path, true
+	q := tiledQueryPool3D.Get().(*TiledNavMeshQuery)
+	q.SetMesh(tm)
+	res, _, _ := tm.findPathCore(q, q.pathOutBuf[:0], nil, start, goal, filter, pathfind.PathOptions{}, true)
+	q.pathOutBuf = res.Path[:0]
+	var out []math3d.Vec3
+	ok := res.Found && !res.Partial
+	if ok && len(res.Path) > 0 {
+		out = slices.Clone(res.Path)
+	}
+	clear(q.polyPtrs)
+	q.polyPtrs = q.polyPtrs[:0]
+	q.SetMesh(nil)
+	tiledQueryPool3D.Put(q)
+	return out, ok
 }
 
 // FindPathWithOptions computes a 3D path under DefaultNavFilter and opts, returning the full
@@ -2939,11 +2951,22 @@ func (tm *TiledNavMesh) FindCorridor(start, goal math3d.Vec3) ([]NavPolyRef, boo
 
 // FindCorridorWithFilter computes the sequence of 3D NavPolyRefs from start to goal restricted to filter.
 func (tm *TiledNavMesh) FindCorridorWithFilter(start, goal math3d.Vec3, filter NavFilter) ([]NavPolyRef, bool) {
-	res := tm.FindPathWithFilterAndOptions(start, goal, filter, pathfind.PathOptions{})
-	if !res.Found || res.Partial {
+	if tm == nil {
 		return nil, false
 	}
-	return res.Corridor, true
+	q := tiledQueryPool3D.Get().(*TiledNavMeshQuery)
+	q.SetMesh(tm)
+	res, _, _ := tm.findPathCore(q, nil, nil, start, goal, filter, pathfind.PathOptions{}, false)
+	var out []NavPolyRef
+	ok := res.Found && !res.Partial
+	if ok && len(res.Corridor) > 0 {
+		out = slices.Clone(res.Corridor)
+	}
+	clear(q.polyPtrs)
+	q.polyPtrs = q.polyPtrs[:0]
+	q.SetMesh(nil)
+	tiledQueryPool3D.Put(q)
+	return out, ok
 }
 
 type tiledAStarNode3D struct {
@@ -3041,8 +3064,44 @@ func tiledSiftDown3D(s []tiledAStarNode3D, heapPos []int, i int) {
 // Sparse portal-graph A* touches only visited portals and runs 3D XZ-funnel smoothing with exact
 // plane-transition crossings so paths across tile borders match an untiled NavMesh.
 func (tm *TiledNavMesh) FindPathWithFilterAndOptions(start, goal math3d.Vec3, filter NavFilter, opts pathfind.PathOptions) TiledNavPathResult {
-	res, _, _ := tm.findPathRaw(start, goal, filter, opts, true)
+	if tm == nil {
+		return TiledNavPathResult{}
+	}
+	q := tiledQueryPool3D.Get().(*TiledNavMeshQuery)
+	q.SetMesh(tm)
+	res, _, _ := tm.findPathCore(q, q.pathOutBuf[:0], nil, start, goal, filter, opts, true)
+	q.pathOutBuf = res.Path[:0]
+	if len(res.Path) > 0 {
+		res.Path = slices.Clone(res.Path)
+	} else {
+		res.Path = nil
+	}
+	if len(res.Corridor) > 0 {
+		res.Corridor = slices.Clone(res.Corridor)
+	} else {
+		res.Corridor = nil
+	}
+	if len(res.Tiles) > 0 {
+		res.Tiles = slices.Clone(res.Tiles)
+	} else {
+		res.Tiles = nil
+	}
+	if len(res.Links) > 0 {
+		res.Links = slices.Clone(res.Links)
+	} else {
+		res.Links = nil
+	}
+	clear(q.polyPtrs)
+	q.polyPtrs = q.polyPtrs[:0]
+	q.SetMesh(nil)
+	tiledQueryPool3D.Put(q)
 	return res
+}
+
+var tiledQueryPool3D = sync.Pool{
+	New: func() any {
+		return NewTiledNavMeshQuery(nil)
+	},
 }
 
 type visitedLink3D struct {

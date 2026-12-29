@@ -15,15 +15,26 @@ type surfaceFeature struct {
 type surfaceContacts struct {
 	start    []vec3d
 	features []surfaceFeature
+	edges    map[[2]int]struct{}
 }
 
-func newSurfaceContacts(sw *SoftWorld) surfaceContacts {
-	var c surfaceContacts
+func (c *surfaceContacts) prepare(sw *SoftWorld) {
+	c.features = c.features[:0]
 	if len(sw.ContactTriangles) == 0 {
-		return c
+		c.start = c.start[:0]
+		return
 	}
-	c.start = make([]vec3d, len(sw.Particles))
-	edges := make(map[[2]int]bool)
+	n := len(sw.Particles)
+	if cap(c.start) < n {
+		c.start = make([]vec3d, n)
+	} else {
+		c.start = c.start[:n]
+	}
+	if c.edges == nil {
+		c.edges = make(map[[2]int]struct{}, len(sw.ContactTriangles)*2)
+	} else {
+		clear(c.edges)
+	}
 	add := func(size int, ids [3]int) {
 		c.features = append(c.features, surfaceFeature{size: size, ids: ids, order: len(c.features)})
 	}
@@ -39,13 +50,12 @@ func newSurfaceContacts(sw *SoftWorld) surfaceContacts {
 		for i, u := range face {
 			v := face[(i+1)%3]
 			edge := [2]int{min(u, v), max(u, v)}
-			if !edges[edge] {
+			if _, ok := c.edges[edge]; !ok {
 				add(2, [3]int{edge[0], edge[1]})
-				edges[edge] = true
+				c.edges[edge] = struct{}{}
 			}
 		}
 	}
-	return c
 }
 
 func (c *surfaceContacts) solve(sw *SoftWorld, pos []vec3d, rigid []int) bool {

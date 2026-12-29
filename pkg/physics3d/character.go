@@ -177,6 +177,21 @@ type CharacterController struct {
 	weightBody  *Body
 	weightPoint Vec3
 	weightLoad  float32
+
+	// Reusable per-Move query scratch slices.
+	sweepRawCands   []charOrderedCand
+	sweepCandidates []bodyShapeCandidate
+	sweepMeshTris   []Triangle
+	sweepHFTris     []Triangle
+	sweepVoxelCols  []*VoxelCollider
+	overlapRawCands []charOrderedCand
+	overlapOut      []overlapContact
+}
+
+type charOrderedCand struct {
+	kind  bpKind
+	order int32
+	proxy *bpProxy
 }
 
 type kinematicPose struct {
@@ -1466,12 +1481,7 @@ func (c *CharacterController) sweepCapsuleHit(world *World, startPos, delta Vec3
 
 	mask := c.effectiveMask()
 	world.bp.ensureInit(world)
-	type orderedCand struct {
-		kind  bpKind
-		order int32
-		proxy *bpProxy
-	}
-	var rawCands []orderedCand
+	rawCands := c.sweepRawCands[:0]
 	world.bp.queryAABB(sweptBounds, func(p *bpProxy) bool {
 		switch p.kind {
 		case bpKindBody:
@@ -1483,34 +1493,34 @@ func (c *CharacterController) sweepCapsuleHit(world *World, startPos, delta Vec3
 				return true
 			}
 			if aabbOverlap(sweptBounds, p.worldBounds) {
-				rawCands = append(rawCands, orderedCand{kind: bpKindBody, order: p.order, proxy: p})
+				rawCands = append(rawCands, charOrderedCand{kind: bpKindBody, order: p.order, proxy: p})
 			}
 		case bpKindTriMesh:
 			tm := p.triMesh
 			if (effectiveLayer(tm.Layer)&mask) == 0 || !aabbOverlap(sweptBounds, tm.Bounds) {
 				return true
 			}
-			rawCands = append(rawCands, orderedCand{kind: bpKindTriMesh, order: p.order, proxy: p})
+			rawCands = append(rawCands, charOrderedCand{kind: bpKindTriMesh, order: p.order, proxy: p})
 		case bpKindHeightfield:
 			hf := p.heightfield
 			if (effectiveLayer(hf.Layer)&mask) == 0 || !aabbOverlap(sweptBounds, hf.Bounds) {
 				return true
 			}
-			rawCands = append(rawCands, orderedCand{kind: bpKindHeightfield, order: p.order, proxy: p})
+			rawCands = append(rawCands, charOrderedCand{kind: bpKindHeightfield, order: p.order, proxy: p})
 		}
 		return true
 	})
 	if len(rawCands) > 1 {
-		slices.SortFunc(rawCands, func(a, b orderedCand) int {
+		slices.SortFunc(rawCands, func(a, b charOrderedCand) int {
 			if a.kind != b.kind {
 				return cmp.Compare(a.kind, b.kind)
 			}
 			return cmp.Compare(a.order, b.order)
 		})
 	}
-	var candidates []bodyShapeCandidate
-	var meshTris []Triangle
-	var hfTris []Triangle
+	candidates := c.sweepCandidates[:0]
+	meshTris := c.sweepMeshTris[:0]
+	hfTris := c.sweepHFTris[:0]
 	for _, rc := range rawCands {
 		switch rc.kind {
 		case bpKindBody:
@@ -1543,13 +1553,24 @@ func (c *CharacterController) sweepCapsuleHit(world *World, startPos, delta Vec3
 			})
 		}
 	}
-	var voxelCols []*VoxelCollider
+	clear(rawCands)
+	c.sweepRawCands = rawCands[:0]
+
+	voxelCols := c.sweepVoxelCols[:0]
 	for _, vc := range world.voxels {
 		if (effectiveLayer(vc.Layer) & mask) == 0 {
 			continue
 		}
 		voxelCols = append(voxelCols, vc)
 	}
+	defer func() {
+		clear(candidates)
+		c.sweepCandidates = candidates[:0]
+		c.sweepMeshTris = meshTris[:0]
+		c.sweepHFTris = hfTris[:0]
+		clear(voxelCols)
+		c.sweepVoxelCols = voxelCols[:0]
+	}()
 	if len(candidates) == 0 && len(meshTris) == 0 && len(hfTris) == 0 && len(voxelCols) == 0 {
 		return sweepHit{pos: startPos.Add(delta)}
 	}
@@ -1744,12 +1765,7 @@ func (c *CharacterController) collectOverlaps(world *World, pos, up Vec3, skipWa
 	mask := c.effectiveMask()
 	world.bp.ensureInit(world)
 
-	type orderedCand struct {
-		kind  bpKind
-		order int32
-		proxy *bpProxy
-	}
-	var rawCands []orderedCand
+	rawCands := c.overlapRawCands[:0]
 	world.bp.queryAABB(capBounds, func(p *bpProxy) bool {
 		switch p.kind {
 		case bpKindBody:
@@ -1763,24 +1779,24 @@ func (c *CharacterController) collectOverlaps(world *World, pos, up Vec3, skipWa
 			if b.Shape.Kind != ShapeCompound && (effectiveLayer(b.Layer)&mask) == 0 {
 				return true
 			}
-			rawCands = append(rawCands, orderedCand{kind: bpKindBody, order: p.order, proxy: p})
+			rawCands = append(rawCands, charOrderedCand{kind: bpKindBody, order: p.order, proxy: p})
 		case bpKindTriMesh:
 			tm := p.triMesh
 			if (effectiveLayer(tm.Layer)&mask) == 0 || !aabbOverlap(capBounds, tm.Bounds) {
 				return true
 			}
-			rawCands = append(rawCands, orderedCand{kind: bpKindTriMesh, order: p.order, proxy: p})
+			rawCands = append(rawCands, charOrderedCand{kind: bpKindTriMesh, order: p.order, proxy: p})
 		case bpKindHeightfield:
 			hf := p.heightfield
 			if (effectiveLayer(hf.Layer)&mask) == 0 || !aabbOverlap(capBounds, hf.Bounds) {
 				return true
 			}
-			rawCands = append(rawCands, orderedCand{kind: bpKindHeightfield, order: p.order, proxy: p})
+			rawCands = append(rawCands, charOrderedCand{kind: bpKindHeightfield, order: p.order, proxy: p})
 		}
 		return true
 	})
 	if len(rawCands) > 1 {
-		slices.SortFunc(rawCands, func(a, b orderedCand) int {
+		slices.SortFunc(rawCands, func(a, b charOrderedCand) int {
 			if a.kind != b.kind {
 				return cmp.Compare(a.kind, b.kind)
 			}
@@ -1788,7 +1804,7 @@ func (c *CharacterController) collectOverlaps(world *World, pos, up Vec3, skipWa
 		})
 	}
 
-	var out []overlapContact
+	out := c.overlapOut[:0]
 	for _, rc := range rawCands {
 		switch rc.kind {
 		case bpKindBody:
@@ -1828,6 +1844,8 @@ func (c *CharacterController) collectOverlaps(world *World, pos, up Vec3, skipWa
 			}
 		}
 	}
+	clear(rawCands)
+	c.overlapRawCands = rawCands[:0]
 	for _, vc := range world.voxels {
 		if (effectiveLayer(vc.Layer) & mask) == 0 {
 			continue
@@ -1836,6 +1854,7 @@ func (c *CharacterController) collectOverlaps(world *World, pos, up Vec3, skipWa
 			out = append(out, overlapContact{contact: ct})
 		}
 	}
+	c.overlapOut = out
 	return out
 }
 

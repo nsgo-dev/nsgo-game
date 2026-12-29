@@ -8,16 +8,128 @@ import (
 
 type softCell struct{ x, y, z int64 }
 
-// Rebuild topology once per Step because callers can edit Distances and radii directly.
+func softCellHash(x, y, z int64) uint64 {
+	h := uint64(x)*73856093 ^ uint64(y)*19349663 ^ uint64(z)*83492791
+	h ^= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ^= h >> 33
+	return h
+}
+
+// Rebuild topology when Distances or radii change, reusing scratch storage across Steps.
 type softContacts struct {
-	diameter  float64
-	bounds    []softSweep
-	heads     map[softCell]int
-	next      []int
-	neighbors map[[2]int]struct{}
+	diameter float64
+	bounds   []softSweep
+	heads    []int32
+	stamps   []uint32
+	epoch    uint32
+	next     []int32
+	cells    []softCell
+
+	// Cached bilateral neighbor adjacency (stores j < i per particle i) keyed by distance topology signature.
+	distSig  uint64
+	nbrBuilt bool
+	nbrOff   []int32
+	nbrIdx   []int32
+	nbrDeg   []int32
+}
+
+func (c *softContacts) distanceSig(sw *SoftWorld) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mix := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	mix(uint64(len(sw.Particles)))
+	mix(uint64(len(sw.Distances)))
+	for i := range sw.Distances {
+		d := &sw.Distances[i]
+		if d.MaxOnly || d.Broken {
+			continue
+		}
+		mix(uint64(d.A))
+		mix(uint64(d.B))
+	}
+	return h
+}
+
+func (c *softContacts) ensureNeighbors(sw *SoftWorld) {
+	sig := c.distanceSig(sw)
+	if c.nbrBuilt && c.distSig == sig {
+		return
+	}
+	n := len(sw.Particles)
+	if cap(c.nbrDeg) < n {
+		c.nbrDeg = make([]int32, n)
+	} else {
+		c.nbrDeg = c.nbrDeg[:n]
+		clear(c.nbrDeg)
+	}
+	for i := range sw.Distances {
+		d := &sw.Distances[i]
+		if d.MaxOnly || d.Broken {
+			continue
+		}
+		hi := max(d.A, d.B)
+		lo := min(d.A, d.B)
+		if lo >= 0 && hi < n && lo != hi {
+			c.nbrDeg[hi]++
+		}
+	}
+	if cap(c.nbrOff) < n+1 {
+		c.nbrOff = make([]int32, n+1)
+	} else {
+		c.nbrOff = c.nbrOff[:n+1]
+	}
+	var total int32
+	for i := range n {
+		c.nbrOff[i] = total
+		total += c.nbrDeg[i]
+		c.nbrDeg[i] = c.nbrOff[i]
+	}
+	c.nbrOff[n] = total
+	if cap(c.nbrIdx) < int(total) {
+		c.nbrIdx = make([]int32, total)
+	} else {
+		c.nbrIdx = c.nbrIdx[:total]
+	}
+	for i := range sw.Distances {
+		d := &sw.Distances[i]
+		if d.MaxOnly || d.Broken {
+			continue
+		}
+		hi := max(d.A, d.B)
+		lo := min(d.A, d.B)
+		if lo >= 0 && hi < n && lo != hi {
+			pos := c.nbrDeg[hi]
+			c.nbrIdx[pos] = int32(lo)
+			c.nbrDeg[hi] = pos + 1
+		}
+	}
+	c.distSig = sig
+	c.nbrBuilt = true
+}
+
+func (c *softContacts) isNeighbor(j, i int) bool {
+	if i < 0 || i+1 >= len(c.nbrOff) {
+		return false
+	}
+	lo, hi := c.nbrOff[i], c.nbrOff[i+1]
+	target := int32(j)
+	for p := lo; p < hi; p++ {
+		if c.nbrIdx[p] == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *softContacts) prepare(sw *SoftWorld) {
+	c.diameter = 0
 	for i := range sw.Particles {
 		r := float64(sw.Particles[i].Radius)
 		if r > 0 && !math.IsInf(r, 0) {
@@ -27,18 +139,29 @@ func (c *softContacts) prepare(sw *SoftWorld) {
 	if c.diameter == 0 {
 		return
 	}
+	n := len(sw.Particles)
 	if sw.SweptSelfContact {
-		c.bounds = make([]softSweep, 0, len(sw.Particles))
+		if cap(c.bounds) < n {
+			c.bounds = make([]softSweep, 0, n)
+		} else {
+			c.bounds = c.bounds[:0]
+		}
 	} else {
-		c.heads = make(map[softCell]int, len(sw.Particles))
-		c.next = make([]int, len(sw.Particles))
-	}
-	c.neighbors = make(map[[2]int]struct{}, len(sw.Distances))
-	for _, d := range sw.Distances {
-		if !d.MaxOnly && !d.Broken {
-			c.neighbors[[2]int{min(d.A, d.B), max(d.A, d.B)}] = struct{}{}
+		tableSize := 64
+		for tableSize < n*2 {
+			tableSize <<= 1
+		}
+		if len(c.heads) < tableSize {
+			c.heads = make([]int32, tableSize)
+			c.stamps = make([]uint32, tableSize)
+			c.epoch = 0
+		}
+		if len(c.next) < n {
+			c.next = make([]int32, n)
+			c.cells = make([]softCell, n)
 		}
 	}
+	c.ensureNeighbors(sw)
 }
 
 // Insert in particle order and visit only earlier indices. One-based linked lists keep map iteration and bucket allocations out of the solver.
@@ -47,30 +170,59 @@ func (c *softContacts) solve(sw *SoftWorld, pos, prev []vec3d, rigid []int) {
 		c.sweep(sw, pos, prev, rigid)
 		return
 	}
-	clear(c.heads)
-	cell := func(x float64) int64 { return int64(math.Floor(x / c.diameter)) }
+	c.epoch++
+	if c.epoch == 0 {
+		clear(c.stamps)
+		c.epoch = 1
+	}
+	epoch := c.epoch
+	mask := uint64(len(c.heads) - 1)
+	heads := c.heads
+	stamps := c.stamps
+	next := c.next
+	cells := c.cells
+	diam := c.diameter
 	for i, p := range pos {
 		a := &sw.Particles[i]
 		if !(a.Radius > 0) || math.IsInf(float64(a.Radius), 0) {
 			continue
 		}
-		key := softCell{cell(p.x), cell(p.y), cell(p.z)}
+		kx := int64(math.Floor(p.x / diam))
+		ky := int64(math.Floor(p.y / diam))
+		kz := int64(math.Floor(p.z / diam))
+		key := softCell{kx, ky, kz}
 		wa := a.effectiveInvMass()
 		if rigid[i] >= 0 {
 			wa = 0
 		}
 		for dx := int64(-1); dx <= 1; dx++ {
+			bx := kx + dx
 			for dy := int64(-1); dy <= 1; dy++ {
+				by := ky + dy
 				for dz := int64(-1); dz <= 1; dz++ {
-					bucket := softCell{key.x + dx, key.y + dy, key.z + dz}
-					for k := c.heads[bucket]; k != 0; k = c.next[k-1] {
-						c.separate(sw, pos, prev, rigid, i, k-1, wa)
+					bz := kz + dz
+					h := softCellHash(bx, by, bz) & mask
+					if stamps[h] != epoch {
+						continue
+					}
+					bucket := softCell{bx, by, bz}
+					for k := heads[h]; k != 0; k = next[k-1] {
+						if cells[k-1] == bucket {
+							c.separate(sw, pos, prev, rigid, i, int(k-1), wa)
+						}
 					}
 				}
 			}
 		}
-		c.next[i] = c.heads[key]
-		c.heads[key] = i + 1
+		cells[i] = key
+		kh := softCellHash(kx, ky, kz) & mask
+		if stamps[kh] != epoch {
+			stamps[kh] = epoch
+			next[i] = 0
+		} else {
+			next[i] = heads[kh]
+		}
+		heads[kh] = int32(i + 1)
 	}
 }
 
@@ -88,7 +240,7 @@ func (c *softContacts) separate(sw *SoftWorld, pos, prev []vec3d, rigid []int, i
 	if !swept && d2 >= r*r {
 		return
 	}
-	if _, neighbor := c.neighbors[[2]int{j, i}]; neighbor || !canCollideMasks(a.Layer, a.Mask, b.Layer, b.Mask) {
+	if c.isNeighbor(j, i) || !canCollideMasks(a.Layer, a.Mask, b.Layer, b.Mask) {
 		return
 	}
 	wb := b.effectiveInvMass()

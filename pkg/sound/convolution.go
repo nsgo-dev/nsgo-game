@@ -511,13 +511,38 @@ func (s *convolutionInstance) convolve(ch *convolutionChannel) {
 	accRe, accIm := s.accRe[:bins], s.accIm[:bins]
 	clear(accRe)
 	clear(accIm)
+	_ = accRe[bins-1]
+	_ = accIm[bins-1]
 	slot := ch.head
+	fdlRe, fdlIm := ch.fdl.re, ch.fdl.im
+	kerRe, kerIm := ch.kernel.re, ch.kernel.im
 	for p := range s.parts {
-		xr := ch.fdl.re[slot*bins : (slot+1)*bins]
-		xi := ch.fdl.im[slot*bins : (slot+1)*bins]
-		hr := ch.kernel.re[p*bins : (p+1)*bins]
-		hi := ch.kernel.im[p*bins : (p+1)*bins]
-		for k := range accRe {
+		fBase := slot * bins
+		kBase := p * bins
+		xr := fdlRe[fBase : fBase+bins]
+		xi := fdlIm[fBase : fBase+bins]
+		hr := kerRe[kBase : kBase+bins]
+		hi := kerIm[kBase : kBase+bins]
+		_ = xr[bins-1]
+		_ = xi[bins-1]
+		_ = hr[bins-1]
+		_ = hi[bins-1]
+		k := 0
+		for ; k+3 < bins; k += 4 {
+			a0, b0, c0, d0 := xr[k], xi[k], hr[k], hi[k]
+			a1, b1, c1, d1 := xr[k+1], xi[k+1], hr[k+1], hi[k+1]
+			a2, b2, c2, d2 := xr[k+2], xi[k+2], hr[k+2], hi[k+2]
+			a3, b3, c3, d3 := xr[k+3], xi[k+3], hr[k+3], hi[k+3]
+			accRe[k] += float64(a0*c0 - b0*d0)
+			accIm[k] += float64(a0*d0 + b0*c0)
+			accRe[k+1] += float64(a1*c1 - b1*d1)
+			accIm[k+1] += float64(a1*d1 + b1*c1)
+			accRe[k+2] += float64(a2*c2 - b2*d2)
+			accIm[k+2] += float64(a2*d2 + b2*c2)
+			accRe[k+3] += float64(a3*c3 - b3*d3)
+			accIm[k+3] += float64(a3*d3 + b3*c3)
+		}
+		for ; k < bins; k++ {
 			a, bb, c, d := xr[k], xi[k], hr[k], hi[k]
 			accRe[k] += float64(a*c - bb*d)
 			accIm[k] += float64(a*d + bb*c)

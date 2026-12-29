@@ -145,19 +145,23 @@ func SampleImpulse(profile ImpulseProfile, seed uint64, elapsed, power, scale fl
 	if seed == 0 {
 		seed = 1
 	}
-	nx := noise1D(seed^0x9e3779b97f4a7c15, phase)
-	ny := noise1D(seed^0xbf58476d1ce4e5b9, phase+31.7)
-	nz := noise1D(seed^0x94d049bb133111eb, phase+67.3)
-	rx := noise1D(seed^0xd6e8feb86659fd93, phase+103.1)
-	ry := noise1D(seed^0xa5a3564e27f8862d, phase+149.9)
-	rz := noise1D(seed^0x517cc1b727220a95, phase+191.3)
-	return math3d.Vec3{
-		X: float32(nx * amp * float64(profile.PositionAmplitude.X)),
-		Y: float32(ny * amp * float64(profile.PositionAmplitude.Y)),
-		Z: float32(nz * amp * float64(profile.PositionAmplitude.Z)),
-	}, math3d.Vec3{
-		X: float32(rx * amp * float64(profile.RotationAmplitude.X)),
-		Y: float32(ry * amp * float64(profile.RotationAmplitude.Y)),
-		Z: float32(rz * amp * float64(profile.RotationAmplitude.Z)),
+	if ax := float64(profile.PositionAmplitude.X); ax != 0 {
+		pos.X = float32(noise1D(seed^0x9e3779b97f4a7c15, phase) * amp * ax)
 	}
+	if ay := float64(profile.PositionAmplitude.Y); ay != 0 {
+		pos.Y = float32(noise1D(seed^0xbf58476d1ce4e5b9, phase+31.7) * amp * ay)
+	}
+	if az := float64(profile.PositionAmplitude.Z); az != 0 {
+		pos.Z = float32(noise1D(seed^0x94d049bb133111eb, phase+67.3) * amp * az)
+	}
+	if rx := float64(profile.RotationAmplitude.X); rx != 0 {
+		rot.X = float32(noise1D(seed^0xd6e8feb86659fd93, phase+103.1) * amp * rx)
+	}
+	if ry := float64(profile.RotationAmplitude.Y); ry != 0 {
+		rot.Y = float32(noise1D(seed^0xa5a3564e27f8862d, phase+149.9) * amp * ry)
+	}
+	if rz := float64(profile.RotationAmplitude.Z); rz != 0 {
+		rot.Z = float32(noise1D(seed^0x517cc1b727220a95, phase+191.3) * amp * rz)
+	}
+	return pos, rot
 }

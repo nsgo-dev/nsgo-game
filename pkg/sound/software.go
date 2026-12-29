@@ -807,18 +807,44 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 
 	if v.filterOn {
 		a1, a2, a3 := v.svf.a1, v.svf.a2, v.svf.a3
-		for f := range frames {
-			base := f * v.channels
-			for ch := range v.channels {
-				x := float64(sanitizeSample32(block[base+ch]))
-				ic1 := v.ic1eq[ch]
-				ic2 := v.ic2eq[ch]
-				v3 := x - ic2
-				v1 := a1*ic1 + a2*v3
-				v2 := ic2 + a2*ic1 + a3*v3
-				v.ic1eq[ch] = flushDenormal(2*v1 - ic1)
-				v.ic2eq[ch] = flushDenormal(2*v2 - ic2)
-				block[base+ch] = float32(v2)
+		if v.channels == 2 {
+			ic1L, ic2L := v.ic1eq[0], v.ic2eq[0]
+			ic1R, ic2R := v.ic1eq[1], v.ic2eq[1]
+			n := frames * 2
+			_ = block[n-1]
+			for i := 0; i < n; i += 2 {
+				xL := float64(sanitizeSample32(block[i]))
+				v3L := xL - ic2L
+				v1L := a1*ic1L + a2*v3L
+				v2L := ic2L + a2*ic1L + a3*v3L
+				ic1L = flushDenormal(2*v1L - ic1L)
+				ic2L = flushDenormal(2*v2L - ic2L)
+				block[i] = float32(v2L)
+
+				xR := float64(sanitizeSample32(block[i+1]))
+				v3R := xR - ic2R
+				v1R := a1*ic1R + a2*v3R
+				v2R := ic2R + a2*ic1R + a3*v3R
+				ic1R = flushDenormal(2*v1R - ic1R)
+				ic2R = flushDenormal(2*v2R - ic2R)
+				block[i+1] = float32(v2R)
+			}
+			v.ic1eq[0], v.ic2eq[0] = ic1L, ic2L
+			v.ic1eq[1], v.ic2eq[1] = ic1R, ic2R
+		} else {
+			for f := range frames {
+				base := f * v.channels
+				for ch := range v.channels {
+					x := float64(sanitizeSample32(block[base+ch]))
+					ic1 := v.ic1eq[ch]
+					ic2 := v.ic2eq[ch]
+					v3 := x - ic2
+					v1 := a1*ic1 + a2*v3
+					v2 := ic2 + a2*ic1 + a3*v3
+					v.ic1eq[ch] = flushDenormal(2*v1 - ic1)
+					v.ic2eq[ch] = flushDenormal(2*v2 - ic2)
+					block[base+ch] = float32(v2)
+				}
 			}
 		}
 	}
@@ -841,9 +867,9 @@ func (m *SoftwareMixer) MixVoice(dst, src []float32, bus string, voice *Software
 		m.Mix(dst, src, bus)
 		return
 	}
-	m.voiceScratch = append(m.voiceScratch[:0], src...)
-	voice.process(m.voiceScratch, m.mono)
-	m.Mix(dst, m.voiceScratch, bus)
+	m.scratch = append(m.scratch[:0], src...)
+	voice.process(m.scratch, m.mono)
+	m.mixScratch(dst, bus)
 }
 
 // SetBusEffects replaces a bus's effects with one instance per effect of chain that implements StatefulBusEffect (including every built-in effect).
@@ -877,6 +903,10 @@ func (m *SoftwareMixer) Mix(dst, src []float32, bus string) {
 		return
 	}
 	m.scratch = append(m.scratch[:0], src...)
+	m.mixScratch(dst, bus)
+}
+
+func (m *SoftwareMixer) mixScratch(dst []float32, bus string) {
 	for _, fx := range m.buses[bus] {
 		if fx == nil {
 			continue

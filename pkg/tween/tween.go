@@ -253,6 +253,11 @@ type Group struct {
 	paused    bool
 	speed     float64
 	speedSet  bool
+	gen       uint64
+
+	timelineScratch []*Timeline
+	tweenScratch    []*Tween
+	springScratch   []SpringStepper
 }
 
 // Add registers one or more non-nil tweens to be stepped by Update.
@@ -260,6 +265,7 @@ func (g *Group) Add(tweens ...*Tween) {
 	for _, tw := range tweens {
 		if tw != nil {
 			g.tweens = append(g.tweens, tw)
+			g.gen++
 		}
 	}
 }
@@ -269,6 +275,7 @@ func (g *Group) AddTimeline(tls ...*Timeline) {
 	for _, tl := range tls {
 		if tl != nil {
 			g.timelines = append(g.timelines, tl)
+			g.gen++
 		}
 	}
 }
@@ -284,6 +291,7 @@ func (g *Group) AddSpring(springs ...SpringStepper) {
 			continue
 		}
 		g.springs = append(g.springs, sp)
+		g.gen++
 	}
 }
 
@@ -307,6 +315,7 @@ func (g *Group) Remove(tw *Tween) {
 			copy(g.tweens[i:], g.tweens[i+1:])
 			g.tweens[len(g.tweens)-1] = nil
 			g.tweens = g.tweens[:len(g.tweens)-1]
+			g.gen++
 			return
 		}
 	}
@@ -319,6 +328,7 @@ func (g *Group) RemoveSpring(sp SpringStepper) {
 			copy(g.springs[i:], g.springs[i+1:])
 			g.springs[len(g.springs)-1] = nil
 			g.springs = g.springs[:len(g.springs)-1]
+			g.gen++
 			return
 		}
 	}
@@ -332,6 +342,7 @@ func (g *Group) Clear() {
 	g.timelines = g.timelines[:0]
 	clear(g.springs)
 	g.springs = g.springs[:0]
+	g.gen++
 }
 
 // Len returns the number of active tweens currently in the group.
@@ -386,10 +397,11 @@ func (g *Group) Update(dt time.Duration) {
 		return
 	}
 	if len(g.timelines) != 0 {
-		batch := make([]*Timeline, len(g.timelines))
-		copy(batch, g.timelines)
+		batch := append(g.timelineScratch[:0], g.timelines...)
+		g.timelineScratch = nil
+		gen := g.gen
 		for _, tl := range batch {
-			if !g.containsTimeline(tl) {
+			if g.gen != gen && !g.containsTimeline(tl) {
 				continue
 			}
 			tl.Update(dt)
@@ -397,34 +409,36 @@ func (g *Group) Update(dt time.Duration) {
 				g.removeTimeline(tl)
 			}
 		}
+		clear(batch)
+		g.timelineScratch = batch[:0]
 	}
 	if len(g.tweens) != 0 {
-		batch := make([]*Tween, len(g.tweens))
-		copy(batch, g.tweens)
+		batch := append(g.tweenScratch[:0], g.tweens...)
+		g.tweenScratch = nil
+		gen := g.gen
 		for _, tw := range batch {
-			if !g.contains(tw) {
+			if g.gen != gen && !g.contains(tw) {
 				continue
 			}
 			if tw.Update(dt) {
 				g.Remove(tw)
 			}
 		}
+		clear(batch)
+		g.tweenScratch = batch[:0]
 	}
 	if len(g.springs) != 0 {
-		var stackBuf [8]SpringStepper
-		var batch []SpringStepper
-		if len(g.springs) <= len(stackBuf) {
-			batch = stackBuf[:len(g.springs)]
-		} else {
-			batch = make([]SpringStepper, len(g.springs))
-		}
-		copy(batch, g.springs)
+		batch := append(g.springScratch[:0], g.springs...)
+		g.springScratch = nil
+		gen := g.gen
 		for _, sp := range batch {
-			if !g.containsSpring(sp) {
+			if g.gen != gen && !g.containsSpring(sp) {
 				continue
 			}
 			sp.Update(dt)
 		}
+		clear(batch)
+		g.springScratch = batch[:0]
 	}
 }
 
@@ -452,6 +466,7 @@ func (g *Group) removeTimeline(tl *Timeline) {
 			copy(g.timelines[i:], g.timelines[i+1:])
 			g.timelines[len(g.timelines)-1] = nil
 			g.timelines = g.timelines[:len(g.timelines)-1]
+			g.gen++
 			return
 		}
 	}

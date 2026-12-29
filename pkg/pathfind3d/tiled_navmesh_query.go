@@ -61,6 +61,7 @@ type TiledNavMeshQuery struct {
 	coordsBuf     []world3d.ChunkCoord
 	extraTilesBuf []world3d.ChunkCoord
 	tilesBuf      []NavTileVersion
+	pathOutBuf    []math3d.Vec3
 
 	rayStarts      []polyLoc3D
 	rayVisited     []polyLoc3D
