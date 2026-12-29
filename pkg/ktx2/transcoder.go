@@ -55,6 +55,16 @@ func validateTargetFormat(target Format) (Format, error) {
 	}
 }
 
+func transcodeUASTCWorker(src, dst []byte, target Format, start, end int, srgb, hasAlpha bool, wg *sync.WaitGroup) {
+	defer wg.Done()
+	transcodeUASTCBlocksRange(src, dst, target, start, end, srgb, hasAlpha)
+}
+
+func transcodeETC1SWorker(lb *etc1sLevelBlocks, dst []byte, target Format, start, end int, wg *sync.WaitGroup) {
+	defer wg.Done()
+	transcodeETC1SBlocksRange(lb, dst, target, start, end)
+}
+
 // transcodeLevelDirect transcodes every layer of level block by block: the layers' blocks lie back to back in the source and the target alike, so one run over all of them converts the whole level.
 func (t *Texture) transcodeLevelDirect(level int, target Format) (Level, error) {
 	lvl := t.Levels[level]
@@ -71,15 +81,13 @@ func (t *Texture) transcodeLevelDirect(level int, target Format) (Level, error) 
 			return Level{}, fmt.Errorf("ktx2: transcode level %d: ktx2: level truncated (%d bytes, need %d for %dx%d %s)", level, len(lvl.Data), wantLen, lvl.Width, lvl.Height, FormatUASTC)
 		}
 		if workers := parallelBlockWorkers(totalBlocks); workers > 1 {
+			ensureUASTCTables()
 			var wg sync.WaitGroup
 			wg.Add(workers)
 			for wi := range workers {
 				start := (wi * totalBlocks) / workers
 				end := ((wi + 1) * totalBlocks) / workers
-				go func(s, e int) {
-					defer wg.Done()
-					transcodeUASTCBlocksRange(lvl.Data, dst, target, s, e, t.SRGB, t.HasAlpha)
-				}(start, end)
+				go transcodeUASTCWorker(lvl.Data, dst, target, start, end, t.SRGB, t.HasAlpha, &wg)
 			}
 			wg.Wait()
 		} else {
@@ -92,15 +100,13 @@ func (t *Texture) transcodeLevelDirect(level int, target Format) (Level, error) 
 			return Level{}, fmt.Errorf("ktx2: transcode level %d: %w", level, err)
 		}
 		if workers := parallelBlockWorkers(totalBlocks); workers > 1 {
+			ensureETC1STables()
 			var wg sync.WaitGroup
 			wg.Add(workers)
 			for wi := range workers {
 				start := (wi * totalBlocks) / workers
 				end := ((wi + 1) * totalBlocks) / workers
-				go func(s, e int) {
-					defer wg.Done()
-					transcodeETC1SBlocksRange(lb, dst, target, s, e)
-				}(start, end)
+				go transcodeETC1SWorker(lb, dst, target, start, end, &wg)
 			}
 			wg.Wait()
 		} else {

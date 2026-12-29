@@ -60,8 +60,7 @@ func (v vec3f64) len() float64 {
 }
 
 func isFinite32(v float32) bool {
-	f := float64(v)
-	return !math.IsNaN(f) && !math.IsInf(f, 0)
+	return math.Float32bits(v)&0x7f800000 != 0x7f800000
 }
 
 func isFinite64(f float64) bool {
@@ -304,20 +303,20 @@ func obbIntersectsOBB64(cA vec3f64, eA [3]float64, uA [3]vec3f64, cB vec3f64, eB
 	// with length |L| = hypot(r[i1][j], r[i2][j]) = sin(angle(uA[i], uB[j])).
 	// When edges are parallel (|L| <= 1e-6), any separating plane parallel to
 	// both edges is already covered by the 6 face normals above.
-	const parallelEps = 1e-6
+	const parallelEpsSq = 1e-12
 	next := [3]int{1, 2, 0}
 	prev := [3]int{2, 0, 1}
 	for i := range 3 {
 		i1, i2 := next[i], prev[i]
 		for j := range 3 {
-			lLen := math.Hypot(r[i1][j], r[i2][j])
-			if lLen <= parallelEps {
+			r1, r2 := r[i1][j], r[i2][j]
+			if r1*r1+r2*r2 <= parallelEpsSq {
 				continue
 			}
 			j1, j2 := next[j], prev[j]
 			ra := eA[i1]*absR[i2][j] + eA[i2]*absR[i1][j]
 			rb := eB[j1]*absR[i][j2] + eB[j2]*absR[i][j1]
-			dist := math.Abs(t[i2]*r[i1][j] - t[i1]*r[i2][j])
+			dist := math.Abs(t[i2]*r1 - t[i1]*r2)
 			tol := 1e-12 * (ra + rb + math.Abs(t[i2])*absR[i1][j] + math.Abs(t[i1])*absR[i2][j])
 			if dist > ra+rb+tol {
 				return false

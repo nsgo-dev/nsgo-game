@@ -158,13 +158,19 @@ func (m ColorMatrix) Uniforms() core.Uniforms {
 
 // UniformsWithAmount packs m for ColorMatrixEffect blended with the input by amount in [0, 1].
 func (m ColorMatrix) UniformsWithAmount(amount float32) core.Uniforms {
-	s := func(i int) float32 { return finiteFloat32(m[i]) }
+	buf := &[20]float32{
+		finiteFloat32(m[0]), finiteFloat32(m[1]), finiteFloat32(m[2]), finiteFloat32(m[3]),
+		finiteFloat32(m[5]), finiteFloat32(m[6]), finiteFloat32(m[7]), finiteFloat32(m[8]),
+		finiteFloat32(m[10]), finiteFloat32(m[11]), finiteFloat32(m[12]), finiteFloat32(m[13]),
+		finiteFloat32(m[15]), finiteFloat32(m[16]), finiteFloat32(m[17]), finiteFloat32(m[18]),
+		finiteFloat32(m[4]), finiteFloat32(m[9]), finiteFloat32(m[14]), finiteFloat32(m[19]),
+	}
 	return core.Uniforms{
-		"Row0":   []float32{s(0), s(1), s(2), s(3)},
-		"Row1":   []float32{s(5), s(6), s(7), s(8)},
-		"Row2":   []float32{s(10), s(11), s(12), s(13)},
-		"Row3":   []float32{s(15), s(16), s(17), s(18)},
-		"Offset": []float32{s(4), s(9), s(14), s(19)},
+		"Row0":   buf[0:4:4],
+		"Row1":   buf[4:8:8],
+		"Row2":   buf[8:12:12],
+		"Row3":   buf[12:16:16],
+		"Offset": buf[16:20:20],
 		"Amount": float32(saturate(float64(amount))),
 	}
 }

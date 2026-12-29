@@ -43,18 +43,20 @@ type pipelineStage struct {
 // and avoiding cycle conflicts in platforms that guard recursive OffscreenCanvas
 // evaluation by ID. Call Dispose when the pipeline is no longer needed.
 type Pipeline struct {
-	effects     []Effect
-	stages      []pipelineStage
-	uniforms    []map[string]bool
-	hasTex      []bool
-	slotIDs     []uint64
-	version     uint64
-	lastW       int
-	lastH       int
-	resizeCount int
-	cpuFallback *image.RGBA
-	cpuVersion  uint64
-	disposed    bool
+	effects       []Effect
+	stages        []pipelineStage
+	uniforms      []map[string]bool
+	hasTex        []bool
+	slotIDs       []uint64
+	stageSources  []core.ImageSource
+	auxTexScratch []core.ImageSource
+	version       uint64
+	lastW         int
+	lastH         int
+	resizeCount   int
+	cpuFallback   *image.RGBA
+	cpuVersion    uint64
+	disposed      bool
 }
 
 // CompilePipeline compiles effects into a reusable multi-pass Pipeline.
@@ -239,6 +241,8 @@ func (p *Pipeline) Dispose() {
 	}
 	p.disposed = true
 	p.slotIDs = nil
+	p.stageSources = nil
+	p.auxTexScratch = nil
 	p.cpuFallback = nil
 	p.lastW = 0
 	p.lastH = 0
@@ -346,7 +350,13 @@ func (p *Pipeline) Draw(d *core.Drawing, src core.ImageSource, bounds core.Bound
 	p.version++
 	ver := p.version
 
-	stageSources := make([]core.ImageSource, len(p.stages))
+	if cap(p.stageSources) < len(p.stages) {
+		p.stageSources = make([]core.ImageSource, len(p.stages))
+	} else {
+		p.stageSources = p.stageSources[:len(p.stages)]
+	}
+	stageSources := p.stageSources
+	defer clear(stageSources)
 	lastIdx := len(p.stages) - 1
 
 	for i, st := range p.stages {
@@ -362,10 +372,13 @@ func (p *Pipeline) Draw(d *core.Drawing, src core.ImageSource, bounds core.Bound
 			if st.auxStage >= 0 {
 				auxSrc = stageSources[st.auxStage]
 			}
-			stex = bindStageAuxTexture(st.chain, stex, auxSrc)
+			stex = p.bindStageAuxTextureScratch(st.chain, stex, auxSrc)
 		}
 		u := st.chain.Uniforms(su)
 		paint := st.chain.program.Paint(u, st.chain.Images(inSrc, stex)...)
+		if st.auxStage != -1 {
+			clear(stex)
+		}
 
 		if i == lastIdx && st.scale == 1 {
 			d.DrawShader(paint, float32(bx), float32(by), float32(bw), float32(bh))
@@ -415,6 +428,24 @@ func (p *Pipeline) drawFallback(d *core.Drawing, src core.ImageSource, bounds co
 		}
 	}
 	d.DrawImageIn(src, bx, by, bw, bh)
+}
+
+func (p *Pipeline) bindStageAuxTextureScratch(sc *Chain, existing []core.ImageSource, aux core.ImageSource) []core.ImageSource {
+	n := len(sc.effects)
+	if cap(p.auxTexScratch) < n {
+		p.auxTexScratch = make([]core.ImageSource, n)
+	} else {
+		p.auxTexScratch = p.auxTexScratch[:n]
+		clear(p.auxTexScratch)
+	}
+	copy(p.auxTexScratch, existing)
+	for j := range sc.effects {
+		if sc.HasTexture(j) && isZeroImageSource(p.auxTexScratch[j]) {
+			p.auxTexScratch[j] = aux
+			break
+		}
+	}
+	return p.auxTexScratch
 }
 
 func bindStageAuxTexture(sc *Chain, existing []core.ImageSource, aux core.ImageSource) []core.ImageSource {

@@ -499,6 +499,171 @@ func RaycastCollider3D(fn func(from, to math3d.Vec3, radius float32) (hit bool, 
 	}
 }
 
+// preppedCollider3D caches frame-invariant collider parameters (normalized plane normal,
+// pre-validated sphere radius^2, box rotation/inverse matrices) across all particles in one Step.
+type preppedCollider3D struct {
+	orig    *Collider3D
+	kind    Collider3DKind
+	valid   bool
+	pos     math3d.Vec3
+	normal  math3d.Vec3
+	radius  float32
+	rSum    float32
+	rSumSq  float32
+	hx      float32
+	hy      float32
+	hz      float32
+	rotM    math3d.Mat3
+	invRotM math3d.Mat3
+	hasRot  bool
+}
+
+func prepCollider3D(c *Collider3D, radius float32) preppedCollider3D {
+	p := preppedCollider3D{orig: c, kind: c.Kind}
+	if isBadFloat(radius) {
+		return p
+	}
+	if radius < 0 {
+		radius = 0
+	}
+	p.radius = radius
+	switch c.Kind {
+	case Collider3DPlane:
+		if !c.Position.IsFinite() {
+			return p
+		}
+		n, ok := unitVec3(c.Normal)
+		if !ok {
+			n = math3d.Vec3Up()
+		}
+		p.pos = c.Position
+		p.normal = n
+		p.valid = true
+	case Collider3DSphere:
+		if !c.Position.IsFinite() || !(c.Radius > 0) || isBadFloat(c.Radius) {
+			return p
+		}
+		r := c.Radius + radius
+		rSq := r * r
+		if isBadFloat(rSq) {
+			return p
+		}
+		p.pos = c.Position
+		p.rSum = r
+		p.rSumSq = rSq
+		p.valid = true
+	case Collider3DBox:
+		if !c.Position.IsFinite() || !c.Size.IsFinite() {
+			return p
+		}
+		hx, hy, hz := c.Size.X*0.5, c.Size.Y*0.5, c.Size.Z*0.5
+		if !(hx > 0 && hy > 0 && hz > 0) {
+			return p
+		}
+		p.pos = c.Position
+		p.hx, p.hy, p.hz = hx, hy, hz
+		p.rotM, p.hasRot = quatRotationMatrix(c.Rotation)
+		if p.hasRot {
+			p.invRotM = p.rotM.Transpose()
+		}
+		p.valid = true
+	default:
+		p.valid = true
+	}
+	return p
+}
+
+func (p *preppedCollider3D) resolve(prev, cur math3d.Vec3) (bool, math3d.Vec3, math3d.Vec3) {
+	if !p.valid || !prev.IsFinite() || !cur.IsFinite() {
+		return false, cur, math3d.Vec3{}
+	}
+	switch p.kind {
+	case Collider3DPlane:
+		n := p.normal
+		dCur := (cur.X-p.pos.X)*n.X + (cur.Y-p.pos.Y)*n.Y + (cur.Z-p.pos.Z)*n.Z - p.radius
+		if dCur > 0 {
+			return false, cur, math3d.Vec3{}
+		}
+		dPrev := (prev.X-p.pos.X)*n.X + (prev.Y-p.pos.Y)*n.Y + (prev.Z-p.pos.Z)*n.Z - p.radius
+		if dPrev >= 0 && dPrev > dCur {
+			denom := dPrev - dCur
+			t := float32(0)
+			if denom > 1e-12 {
+				t = clamp01(dPrev / denom)
+			}
+			hp := math3d.Vec3{
+				X: prev.X + (cur.X-prev.X)*t,
+				Y: prev.Y + (cur.Y-prev.Y)*t,
+				Z: prev.Z + (cur.Z-prev.Z)*t,
+			}
+			corr := p.radius - ((hp.X-p.pos.X)*n.X + (hp.Y-p.pos.Y)*n.Y + (hp.Z-p.pos.Z)*n.Z)
+			hp.X += n.X * corr
+			hp.Y += n.Y * corr
+			hp.Z += n.Z * corr
+			return true, hp, n
+		}
+		return true, math3d.Vec3{X: cur.X - n.X*dCur, Y: cur.Y - n.Y*dCur, Z: cur.Z - n.Z*dCur}, n
+	case Collider3DSphere:
+		dx, dy, dz := cur.X-p.pos.X, cur.Y-p.pos.Y, cur.Z-p.pos.Z
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq <= p.rSumSq {
+			if n, ok := unitVec3(math3d.Vec3{X: dx, Y: dy, Z: dz}); ok {
+				return true, p.pos.Add(n.Scale(p.rSum)), n
+			}
+			if n, ok := unitVec3(prev.Sub(cur)); ok {
+				return true, p.pos.Add(n.Scale(p.rSum)), n
+			}
+			n := math3d.Vec3Up()
+			return true, p.pos.Add(n.Scale(p.rSum)), n
+		}
+		seg := cur.Sub(prev)
+		a := seg.LenSq()
+		if a > degenerateVec3LenSq {
+			f := prev.Sub(p.pos)
+			cc := f.LenSq() - p.rSumSq
+			if cc > 0 {
+				b := 2 * f.Dot(seg)
+				disc := b*b - 4*a*cc
+				if disc >= 0 {
+					t := (-b - float32(math.Sqrt(float64(disc)))) / (2 * a)
+					if t >= 0 && t <= 1 {
+						hp := prev.Add(seg.Scale(t))
+						n, ok := unitVec3(hp.Sub(p.pos))
+						if !ok {
+							n = math3d.Vec3Up()
+						}
+						return true, p.pos.Add(n.Scale(p.rSum)), n
+					}
+				}
+			}
+		}
+		return false, cur, math3d.Vec3{}
+	case Collider3DBox:
+		lPrev := prev.Sub(p.pos)
+		lCur := cur.Sub(p.pos)
+		if p.hasRot {
+			lPrev = p.invRotM.MulVec3(lPrev)
+			lCur = p.invRotM.MulVec3(lCur)
+		}
+		hit, lHit, lNorm := resolveAABB3D(p.hx, p.hy, p.hz, lPrev, lCur, p.radius)
+		if !hit {
+			return false, cur, math3d.Vec3{}
+		}
+		if p.hasRot {
+			lHit = p.rotM.MulVec3(lHit)
+			lNorm = p.rotM.MulVec3(lNorm)
+		}
+		if u, ok := unitVec3(lNorm); ok {
+			lNorm = u
+		} else {
+			lNorm = math3d.Vec3Up()
+		}
+		return true, p.pos.Add(lHit), lNorm
+	default:
+		return p.orig.resolve(prev, cur, p.radius)
+	}
+}
+
 // resolve tests and resolves a particle moving from prev to cur with particle radius.
 func (c *Collider3D) resolve(prev, cur math3d.Vec3, radius float32) (hit bool, hitPos, normal math3d.Vec3) {
 	if !prev.IsFinite() || !cur.IsFinite() || isBadFloat(radius) {
@@ -1113,6 +1278,153 @@ func VectorFieldAttractor3D(pos, size math3d.Vec3, field *VectorField3D, strengt
 	}
 }
 
+// preppedAttractor3D caches frame-invariant attractor state across all particles in one Step.
+type preppedAttractor3D struct {
+	orig       *Attractor3D
+	kind       Attractor3DKind
+	active     bool
+	pos        math3d.Vec3
+	strength   float32
+	attExp     float32
+	dirWeight  float32
+	oneMinusDW float32
+	dirAxis    math3d.Vec3
+	rotM       math3d.Mat3
+	invRotM    math3d.Mat3
+	hasRot     bool
+	radiusSq   float32
+	invRadius  float32
+	hx, hy, hz float32
+	invHX      float32
+	invHY      float32
+	invHZ      float32
+}
+
+func prepAttractor3D(a *Attractor3D) preppedAttractor3D {
+	p := preppedAttractor3D{orig: a, kind: a.Kind}
+	if a.Strength == 0 || isBadFloat(a.Strength) || !a.Position.IsFinite() {
+		return p
+	}
+	attExp := a.Attenuation
+	if isBadFloat(attExp) || attExp < 0 {
+		attExp = 0
+	}
+	dirWeight := clamp01(a.Directionality)
+	if isBadFloat(a.Directionality) {
+		dirWeight = 0
+	}
+	rotM, hasRot := quatRotationMatrix(a.Rotation)
+	dirAxis, okDir := unitVec3(a.Direction)
+	if !okDir {
+		dirAxis = math3d.Vec3Forward()
+	}
+	if hasRot {
+		dirAxis = rotM.MulVec3(dirAxis)
+	}
+	p.pos = a.Position
+	p.strength = a.Strength
+	p.attExp = attExp
+	p.dirWeight = dirWeight
+	p.oneMinusDW = 1 - dirWeight
+	p.dirAxis = dirAxis
+	p.rotM = rotM
+	p.hasRot = hasRot
+	if hasRot {
+		p.invRotM = rotM.Transpose()
+	}
+
+	switch a.Kind {
+	case Attractor3DSphere:
+		if !(a.Radius > 0) || isBadFloat(a.Radius) {
+			return p
+		}
+		p.radiusSq = a.Radius * a.Radius
+		p.invRadius = 1 / a.Radius
+		p.active = true
+	case Attractor3DBox:
+		if !a.Size.IsFinite() {
+			return p
+		}
+		hx, hy, hz := a.Size.X*0.5, a.Size.Y*0.5, a.Size.Z*0.5
+		if !(hx > 0 && hy > 0 && hz > 0) {
+			return p
+		}
+		p.hx, p.hy, p.hz = hx, hy, hz
+		p.invHX, p.invHY, p.invHZ = 1/hx, 1/hy, 1/hz
+		p.active = true
+	case Attractor3DVectorField:
+		if !a.tight() {
+			p.active = true
+		}
+	}
+	return p
+}
+
+func (p *preppedAttractor3D) accel(worldPos math3d.Vec3) math3d.Vec3 {
+	if !p.active || !worldPos.IsFinite() {
+		return math3d.Vec3{}
+	}
+	switch p.kind {
+	case Attractor3DSphere:
+		dx := p.pos.X - worldPos.X
+		dy := p.pos.Y - worldPos.Y
+		dz := p.pos.Z - worldPos.Z
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq >= p.radiusSq {
+			return math3d.Vec3{}
+		}
+		dist := float32(math.Sqrt(float64(distSq)))
+		var rx, ry, rz float32
+		if dist > 1e-6 {
+			invD := 1 / dist
+			rx, ry, rz = dx*invD, dy*invD, dz*invD
+		}
+		s := p.strength * attractorFalloff(dist*p.invRadius, p.attExp)
+		if p.dirWeight == 0 {
+			return math3d.Vec3{X: rx * s, Y: ry * s, Z: rz * s}
+		}
+		return math3d.Vec3{
+			X: (rx*p.oneMinusDW + p.dirAxis.X*p.dirWeight) * s,
+			Y: (ry*p.oneMinusDW + p.dirAxis.Y*p.dirWeight) * s,
+			Z: (rz*p.oneMinusDW + p.dirAxis.Z*p.dirWeight) * s,
+		}
+	case Attractor3DBox:
+		rel := worldPos.Sub(p.pos)
+		local := rel
+		if p.hasRot {
+			local = p.invRotM.MulVec3(rel)
+		}
+		ax := float32(math.Abs(float64(local.X)))
+		ay := float32(math.Abs(float64(local.Y)))
+		az := float32(math.Abs(float64(local.Z)))
+		if ax > p.hx || ay > p.hy || az > p.hz {
+			return math3d.Vec3{}
+		}
+		normDist := max(ax*p.invHX, max(ay*p.invHY, az*p.invHZ))
+		var rDir math3d.Vec3
+		if u, ok := unitVec3(math3d.Vec3{X: -rel.X, Y: -rel.Y, Z: -rel.Z}); ok {
+			rDir = u
+		}
+		s := p.strength * attractorFalloff(normDist, p.attExp)
+		if p.dirWeight == 0 {
+			return math3d.Vec3{X: rDir.X * s, Y: rDir.Y * s, Z: rDir.Z * s}
+		}
+		return math3d.Vec3{
+			X: (rDir.X*p.oneMinusDW + p.dirAxis.X*p.dirWeight) * s,
+			Y: (rDir.Y*p.oneMinusDW + p.dirAxis.Y*p.dirWeight) * s,
+			Z: (rDir.Z*p.oneMinusDW + p.dirAxis.Z*p.dirWeight) * s,
+		}
+	case Attractor3DVectorField:
+		fv, att, ok := p.orig.sampleField(worldPos, p.rotM, p.hasRot, p.attExp)
+		if !ok {
+			return math3d.Vec3{}
+		}
+		return fv.Scale(p.strength * att)
+	default:
+		return math3d.Vec3{}
+	}
+}
+
 func (a *Attractor3D) accel(worldPos math3d.Vec3) math3d.Vec3 {
 	if a.Strength == 0 || isBadFloat(a.Strength) || !worldPos.IsFinite() || !a.Position.IsFinite() {
 		return math3d.Vec3{}
@@ -1411,17 +1723,219 @@ func (t Turbulence3D) accel(p math3d.Vec3, elapsed float32, emitterSeed uint64) 
 	return sum.Scale(t.Strength)
 }
 
+type preppedTurbulence3D struct {
+	active     bool
+	singleOct  bool
+	hasScroll  bool
+	strength   float32
+	scale      float32
+	octaves    int
+	octScale   float32
+	octMult    float32
+	phaseX     float32
+	phaseY     float32
+	phaseZ     float32
+	scrollOffX float32
+	scrollOffY float32
+	scrollOffZ float32
+	seed       uint64
+}
+
+func prepTurbulence3D(t Turbulence3D, elapsed float32, emitterSeed uint64) preppedTurbulence3D {
+	if !t.active() || isBadFloat(elapsed) {
+		return preppedTurbulence3D{}
+	}
+	scale := t.Scale
+	if !(scale > 0) {
+		scale = 1
+	}
+	octaves := t.Octaves
+	if octaves <= 1 {
+		octaves = 1
+	} else if octaves > 8 {
+		octaves = 8
+	}
+	hasScroll := t.Scroll != (math3d.Vec3{})
+	octScale := t.OctaveScale
+	if !(octScale > 0) {
+		octScale = 2
+	}
+	octMult := t.OctaveMultiplier
+	if !(octMult > 0) {
+		octMult = 0.5
+	}
+	phase := elapsed * t.Speed
+	return preppedTurbulence3D{
+		active:     true,
+		singleOct:  octaves == 1 && !hasScroll,
+		hasScroll:  hasScroll,
+		strength:   t.Strength,
+		scale:      scale,
+		octaves:    octaves,
+		octScale:   octScale,
+		octMult:    octMult,
+		phaseX:     phase,
+		phaseY:     phase * 0.73,
+		phaseZ:     -phase * 0.59,
+		scrollOffX: t.Scroll.X * elapsed,
+		scrollOffY: t.Scroll.Y * elapsed,
+		scrollOffZ: t.Scroll.Z * elapsed,
+		seed:       emitterSeed ^ t.Seed ^ 0x9e3779b97f4a7c15,
+	}
+}
+
+func (pt *preppedTurbulence3D) accel(p math3d.Vec3) math3d.Vec3 {
+	if !pt.active || !p.IsFinite() {
+		return math3d.Vec3{}
+	}
+	if pt.singleOct {
+		x := p.X*pt.scale + pt.phaseX
+		y := p.Y*pt.scale + pt.phaseY
+		z := p.Z*pt.scale + pt.phaseZ
+		if isBadFloat(x) || isBadFloat(y) || isBadFloat(z) {
+			return math3d.Vec3{}
+		}
+		c := curlValueNoise3D(x, y, z, pt.seed)
+		return math3d.Vec3{X: c.X * pt.strength, Y: c.Y * pt.strength, Z: c.Z * pt.strength}
+	}
+	var x, y, z float32
+	if pt.hasScroll {
+		x = (p.X + pt.scrollOffX) * pt.scale
+		y = (p.Y + pt.scrollOffY) * pt.scale
+		z = (p.Z + pt.scrollOffZ) * pt.scale
+	} else {
+		x = p.X*pt.scale + pt.phaseX
+		y = p.Y*pt.scale + pt.phaseY
+		z = p.Z*pt.scale + pt.phaseZ
+	}
+	if isBadFloat(x) || isBadFloat(y) || isBadFloat(z) {
+		return math3d.Vec3{}
+	}
+	var sum math3d.Vec3
+	freq := float32(1)
+	amp := float32(1)
+	for o := range pt.octaves {
+		octSeed := pt.seed
+		if o > 0 {
+			octSeed = pt.seed ^ (uint64(o) * 0x9e3779b97f4a7c15)
+		}
+		c := curlValueNoise3D(x*freq, y*freq, z*freq, octSeed)
+		sum.X += c.X * amp
+		sum.Y += c.Y * amp
+		sum.Z += c.Z * amp
+		freq *= pt.octScale
+		amp *= pt.octMult
+	}
+	return math3d.Vec3{X: sum.X * pt.strength, Y: sum.Y * pt.strength, Z: sum.Z * pt.strength}
+}
+
 // curlValueNoise3D computes a divergence-free 3D curl vector field from three seeded quintic value-noise potentials.
-// Each potential evaluates its exact analytical gradient in a single 8-corner lattice lookup.
+// Each potential evaluates only the two exact analytical gradient components needed by the curl.
 func curlValueNoise3D(x, y, z float32, seed uint64) math3d.Vec3 {
-	_, _, dXdy, dXdz := valueNoise3DGrad(x, y, z, seed)
-	_, dYdx, _, dYdz := valueNoise3DGrad(x+31.416, y-47.853, z+12.793, seed^0xbf58476d1ce4e5b9)
-	_, dZdx, dZdy, _ := valueNoise3DGrad(x-23.191, y+19.627, z-37.319, seed^0x94d049bb133111eb)
+	dXdy, dXdz := valueNoise3DGradYZ(x, y, z, seed)
+	dYdx, dYdz := valueNoise3DGradXZ(x+31.416, y-47.853, z+12.793, seed^0xbf58476d1ce4e5b9)
+	dZdx, dZdy := valueNoise3DGradXY(x-23.191, y+19.627, z-37.319, seed^0x94d049bb133111eb)
 	return math3d.Vec3{
 		X: dZdy - dYdz,
 		Y: dXdz - dZdx,
 		Z: dYdx - dXdy,
 	}
+}
+
+func valueNoise3DGradYZ(x, y, z float32, seed uint64) (gy, gz float32) {
+	ix, fx := noiseFloor(x)
+	iy, fy := noiseFloor(y)
+	iz, fz := noiseFloor(z)
+
+	u := fx * fx * fx * (fx*(fx*6-15) + 10)
+	v := fy * fy * fy * (fy*(fy*6-15) + 10)
+	w := fz * fz * fz * (fz*(fz*6-15) + 10)
+	dv := 30 * fy * fy * (fy - 1) * (fy - 1)
+	dw := 30 * fz * fz * (fz - 1) * (fz - 1)
+
+	a := hashLattice3D(ix, iy, iz, seed)
+	b := hashLattice3D(ix+1, iy, iz, seed)
+	c := hashLattice3D(ix, iy+1, iz, seed)
+	d := hashLattice3D(ix+1, iy+1, iz, seed)
+	e := hashLattice3D(ix, iy, iz+1, seed)
+	f := hashLattice3D(ix+1, iy, iz+1, seed)
+	g := hashLattice3D(ix, iy+1, iz+1, seed)
+	h := hashLattice3D(ix+1, iy+1, iz+1, seed)
+
+	k2 := c - a
+	k3 := e - a
+	k4 := a - b - c + d
+	k5 := a - c - e + g
+	k6 := a - b - e + f
+	k7 := -a + b + c - d + e - f - g + h
+
+	gy = dv * (k2 + k5*w + k4*u + k7*w*u)
+	gz = dw * (k3 + k6*u + k5*v + k7*u*v)
+	return gy, gz
+}
+
+func valueNoise3DGradXZ(x, y, z float32, seed uint64) (gx, gz float32) {
+	ix, fx := noiseFloor(x)
+	iy, fy := noiseFloor(y)
+	iz, fz := noiseFloor(z)
+
+	u := fx * fx * fx * (fx*(fx*6-15) + 10)
+	v := fy * fy * fy * (fy*(fy*6-15) + 10)
+	w := fz * fz * fz * (fz*(fz*6-15) + 10)
+	du := 30 * fx * fx * (fx - 1) * (fx - 1)
+	dw := 30 * fz * fz * (fz - 1) * (fz - 1)
+
+	a := hashLattice3D(ix, iy, iz, seed)
+	b := hashLattice3D(ix+1, iy, iz, seed)
+	c := hashLattice3D(ix, iy+1, iz, seed)
+	d := hashLattice3D(ix+1, iy+1, iz, seed)
+	e := hashLattice3D(ix, iy, iz+1, seed)
+	f := hashLattice3D(ix+1, iy, iz+1, seed)
+	g := hashLattice3D(ix, iy+1, iz+1, seed)
+	h := hashLattice3D(ix+1, iy+1, iz+1, seed)
+
+	k1 := b - a
+	k3 := e - a
+	k4 := a - b - c + d
+	k5 := a - c - e + g
+	k6 := a - b - e + f
+	k7 := -a + b + c - d + e - f - g + h
+
+	gx = du * (k1 + k4*v + k6*w + k7*v*w)
+	gz = dw * (k3 + k6*u + k5*v + k7*u*v)
+	return gx, gz
+}
+
+func valueNoise3DGradXY(x, y, z float32, seed uint64) (gx, gy float32) {
+	ix, fx := noiseFloor(x)
+	iy, fy := noiseFloor(y)
+	iz, fz := noiseFloor(z)
+
+	u := fx * fx * fx * (fx*(fx*6-15) + 10)
+	v := fy * fy * fy * (fy*(fy*6-15) + 10)
+	w := fz * fz * fz * (fz*(fz*6-15) + 10)
+	du := 30 * fx * fx * (fx - 1) * (fx - 1)
+	dv := 30 * fy * fy * (fy - 1) * (fy - 1)
+
+	a := hashLattice3D(ix, iy, iz, seed)
+	b := hashLattice3D(ix+1, iy, iz, seed)
+	c := hashLattice3D(ix, iy+1, iz, seed)
+	d := hashLattice3D(ix+1, iy+1, iz, seed)
+	e := hashLattice3D(ix, iy, iz+1, seed)
+	f := hashLattice3D(ix+1, iy, iz+1, seed)
+	g := hashLattice3D(ix, iy+1, iz+1, seed)
+	h := hashLattice3D(ix+1, iy+1, iz+1, seed)
+
+	k1 := b - a
+	k2 := c - a
+	k4 := a - b - c + d
+	k5 := a - c - e + g
+	k6 := a - b - e + f
+	k7 := -a + b + c - d + e - f - g + h
+
+	gx = du * (k1 + k4*v + k6*w + k7*v*w)
+	gy = dv * (k2 + k5*w + k4*u + k7*w*u)
+	return gx, gy
 }
 
 func noiseFloor(v float32) (int, float32) {

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -49,13 +50,14 @@ type chainStage struct {
 
 // Chain is effects compiled into one fused program (when no pass barrier or downscale is requested) or into a sequence of offscreen-separated pass stages. View, Over and OverScreen draw single-pass chains directly, while Pipeline executes multi-pass chains via chained core.OffscreenCanvas passes.
 type Chain struct {
-	program  *core.ShaderProgram
-	source   string
-	effects  []Effect
-	uniforms []map[string]bool
-	texSlots []int
-	texCount int
-	stages   []chainStage
+	program      *core.ShaderProgram
+	source       string
+	effects      []Effect
+	uniforms     []map[string]bool
+	uniformNames []map[string]string
+	texSlots     []int
+	texCount     int
+	stages       []chainStage
 }
 
 // The names an effect's source declares or reads that the chain gives meaning to.
@@ -166,10 +168,11 @@ func Compile(effects ...Effect) (*Chain, error) {
 	ranges = append(ranges, rangeSpec{start: curStart, end: len(effects), scale: curScale})
 
 	c := &Chain{
-		effects:  slices.Clone(effects),
-		uniforms: make([]map[string]bool, len(effects)),
-		texSlots: make([]int, len(effects)),
-		stages:   make([]chainStage, 0, len(ranges)),
+		effects:      slices.Clone(effects),
+		uniforms:     make([]map[string]bool, len(effects)),
+		uniformNames: make([]map[string]string, len(effects)),
+		texSlots:     make([]int, len(effects)),
+		stages:       make([]chainStage, 0, len(ranges)),
 	}
 	var combined strings.Builder
 	for stageIdx, r := range ranges {
@@ -185,6 +188,14 @@ func Compile(effects ...Effect) (*Chain, error) {
 		})
 		for j := r.start; j < r.end; j++ {
 			c.uniforms[j] = sc.uniforms[j-r.start]
+			if len(c.uniforms[j]) > 0 {
+				pfx := uniformPrefix(j)
+				m := make(map[string]string, len(c.uniforms[j]))
+				for name := range c.uniforms[j] {
+					m[name] = pfx + name
+				}
+				c.uniformNames[j] = m
+			}
 			if sc.texSlots[j-r.start] > 0 {
 				c.texCount++
 				c.texSlots[j] = c.texCount
@@ -202,9 +213,10 @@ func Compile(effects ...Effect) (*Chain, error) {
 // compileFused fuses effects into a single Kage program. indexBase offsets effect indices in error messages.
 func compileFused(effects []Effect, indexBase int) (*Chain, error) {
 	c := &Chain{
-		effects:  slices.Clone(effects),
-		uniforms: make([]map[string]bool, len(effects)),
-		texSlots: make([]int, len(effects)),
+		effects:      slices.Clone(effects),
+		uniforms:     make([]map[string]bool, len(effects)),
+		uniformNames: make([]map[string]string, len(effects)),
+		texSlots:     make([]int, len(effects)),
 	}
 	var fused strings.Builder
 	fused.WriteString("package main\n")
@@ -245,6 +257,14 @@ func compileFused(effects []Effect, indexBase int) (*Chain, error) {
 			}
 		}
 		c.uniforms[i] = tmpl.uniformMap()
+		if len(tmpl.uniforms) > 0 {
+			pfx := uniformPrefix(i)
+			m := make(map[string]string, len(tmpl.uniforms))
+			for _, name := range tmpl.uniforms {
+				m[name] = pfx + name
+			}
+			c.uniformNames[i] = m
+		}
 		fmt.Fprintf(&fused, "\n// Effect %d.\n%s\n", i, tmpl.render(i, slot, params))
 	}
 	last := inputOf(len(effects))
@@ -412,10 +432,29 @@ func (c *Chain) EffectImages(perEffect []core.ImageSource) []core.ImageSource {
 
 // Images returns the shader's Images slice for frame (image0) and each textured effect's image (image1 through image3 in chain order). A non-zero entry in perEffect[i] replaces effect i's own Texture. It panics when perEffect has more entries than the chain has effects, or when a non-zero entry targets an effect that reads no texture.
 func (c *Chain) Images(frame core.ImageSource, perEffect []core.ImageSource) []core.ImageSource {
-	aux := c.EffectImages(perEffect)
-	out := make([]core.ImageSource, 1+len(aux))
+	if len(perEffect) > len(c.effects) {
+		panic(fmt.Sprintf("postfx: textures for %d effects, but the chain has %d", len(perEffect), len(c.effects)))
+	}
+	for i, src := range perEffect {
+		if !isZeroImageSource(src) && c.texSlots[i] == 0 {
+			panic(fmt.Sprintf("postfx: %s reads no texture", c.effects[i].label(i)))
+		}
+	}
+	out := make([]core.ImageSource, 1+c.texCount)
 	out[0] = frame
-	copy(out[1:], aux)
+	if c.texCount == 0 {
+		return out
+	}
+	for i, slot := range c.texSlots {
+		if slot == 0 {
+			continue
+		}
+		src := c.effects[i].Texture
+		if i < len(perEffect) && !isZeroImageSource(perEffect[i]) {
+			src = perEffect[i]
+		}
+		out[slot] = src
+	}
 	return out
 }
 
@@ -438,11 +477,16 @@ func (c *Chain) Uniforms(perEffect []core.Uniforms) core.Uniforms {
 	}
 	out := make(core.Uniforms, n)
 	for i, u := range perEffect {
+		if len(u) == 0 {
+			continue
+		}
+		mapped := c.uniformNames[i]
 		for name, v := range u {
-			if !c.uniforms[i][name] {
+			prefixed, ok := mapped[name]
+			if !ok {
 				panic(fmt.Sprintf("postfx: %s has no uniform %s", c.effects[i].label(i), name))
 			}
-			out[uniformPrefix(i)+name] = v
+			out[prefixed] = v
 		}
 	}
 	return out
@@ -516,8 +560,8 @@ func (e Effect) label(i int) string {
 }
 
 // uniformPrefix and declPrefix start the names the chain gives effect i's uniforms and other declarations: a uniform's stays exported, as Kage's uniforms are.
-func uniformPrefix(i int) string { return fmt.Sprintf("P%d_", i) }
-func declPrefix(i int) string    { return fmt.Sprintf("p%d_", i) }
+func uniformPrefix(i int) string { return "P" + strconv.Itoa(i) + "_" }
+func declPrefix(i int) string    { return "p" + strconv.Itoa(i) + "_" }
 
 // inputOf returns what effect i reads as its input: the frame for the first, else the effect before it.
 func inputOf(i int) string {

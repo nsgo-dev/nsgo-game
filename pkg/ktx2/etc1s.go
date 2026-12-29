@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"sync"
 )
 
 // Pure-Go Khronos BasisLZ / ETC1S supercompression and slice decoder
@@ -85,6 +86,10 @@ type basisLZGlobalData struct {
 	selectorModel          *basisHuffTable
 	selectorHistoryRLE     *basisHuffTable
 	selectorHistoryBufSize int
+
+	transcodeCacheOnce sync.Once
+	selMeta            []etc1sSelectorMeta
+	etc1EpHdr          []uint64
 }
 
 type basisBitReader struct {
@@ -550,14 +555,17 @@ func parseBasisLZSGD(sgd []byte, levelCount int, hasAlpha bool) (*basisLZGlobalD
 
 type basisApproxMTF struct {
 	vals  []int
+	buf   [64]int
 	rover int
 }
 
-func newBasisApproxMTF(n int) basisApproxMTF {
-	return basisApproxMTF{
-		vals:  make([]int, n),
-		rover: n / 2,
+func (m *basisApproxMTF) init(n int) {
+	if n <= len(m.buf) {
+		m.vals = m.buf[:n]
+	} else {
+		m.vals = make([]int, n)
 	}
+	m.rover = n / 2
 }
 
 func (m *basisApproxMTF) add(v int) {
@@ -588,12 +596,20 @@ func (gd *basisLZGlobalData) decodeSliceBlocks(sliceData []byte, bw, bh int) ([]
 		endpointIdx uint16
 		predBits    uint8
 	}
+	var predStack [256]predState
+	var predBuf []predState
+	if bw*2 <= len(predStack) {
+		predBuf = predStack[:bw*2]
+	} else {
+		predBuf = make([]predState, bw*2)
+	}
 	predRows := [2][]predState{
-		make([]predState, bw),
-		make([]predState, bw),
+		predBuf[:bw],
+		predBuf[bw : bw*2],
 	}
 
-	historyBuf := newBasisApproxMTF(gd.selectorHistoryBufSize)
+	var historyBuf basisApproxMTF
+	historyBuf.init(gd.selectorHistoryBufSize)
 	numEndpoints := len(gd.endpoints)
 	numSelectors := len(gd.selectors)
 	selectorHistoryFirstSym := numSelectors

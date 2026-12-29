@@ -2,7 +2,6 @@ package ktx2
 
 import (
 	"bytes"
-	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -316,15 +315,11 @@ func assembleContainer(spec containerSpec, raw [][]byte) ([]byte, error) {
 	for i, data := range raw {
 		uncompressedLens[i] = uint64(len(data))
 		if spec.supercompression == SupercompressionZLIB {
-			var zbuf bytes.Buffer
-			zw := zlib.NewWriter(&zbuf)
-			if _, err := zw.Write(data); err != nil {
+			comp, err := compressZLIB(data)
+			if err != nil {
 				return nil, fmt.Errorf("ktx2: zlib compress level %d: %w", i, err)
 			}
-			if err := zw.Close(); err != nil {
-				return nil, fmt.Errorf("ktx2: zlib close level %d: %w", i, err)
-			}
-			encodedLevels[i] = zbuf.Bytes()
+			encodedLevels[i] = comp
 		} else {
 			encodedLevels[i] = data
 		}

@@ -290,8 +290,15 @@ func decodeUASTCBlock(block []byte, srgb bool, out *[16][4]uint8) {
 	p.decodePixels(srgb, out)
 }
 
+func decodeUASTCRowsWorker(raw []byte, dst *image.NRGBA, width, height, bw, byStart, byEnd int, srgb bool, wg *sync.WaitGroup) {
+	defer wg.Done()
+	decodeUASTCRows(raw, dst, width, height, bw, byStart, byEnd, srgb)
+}
+
 func decodeUASTCRows(raw []byte, dst *image.NRGBA, width, height, bw, byStart, byEnd int, srgb bool) {
+	ensureUASTCTables()
 	var blockPix [16][4]uint8
+	var parsed uastcParsed
 	pix := dst.Pix
 	stride := dst.Stride
 	fullWidthBlocks := width / 4
@@ -304,7 +311,11 @@ func decodeUASTCRows(raw []byte, dst *image.NRGBA, width, height, bw, byStart, b
 			if off+16 > len(raw) {
 				break
 			}
-			decodeUASTCBlock(raw[off:off+16], srgb, &blockPix)
+			if !parseUASTCBlockReady(raw[off:off+16], &parsed) {
+				fillUASTCError(&blockPix)
+			} else {
+				parsed.decodePixels(srgb, &blockPix)
+			}
 			if fullRow && bx < fullWidthBlocks {
 				pxOff := bx * 16
 				r0 := pyBase*stride + pxOff
@@ -344,6 +355,7 @@ func decodeUASTCRows(raw []byte, dst *image.NRGBA, width, height, bw, byStart, b
 }
 
 func decodeUASTC(raw []byte, width, height int, srgb bool) *image.NRGBA {
+	ensureUASTCTables()
 	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
 	bw := (width + 3) / 4
 	bh := (height + 3) / 4
@@ -353,10 +365,7 @@ func decodeUASTC(raw []byte, width, height int, srgb bool) *image.NRGBA {
 		for wi := range workers {
 			y0 := (wi * bh) / workers
 			y1 := ((wi + 1) * bh) / workers
-			go func(s, e int) {
-				defer wg.Done()
-				decodeUASTCRows(raw, dst, width, height, bw, s, e, srgb)
-			}(y0, y1)
+			go decodeUASTCRowsWorker(raw, dst, width, height, bw, y0, y1, srgb, &wg)
 		}
 		wg.Wait()
 	} else {

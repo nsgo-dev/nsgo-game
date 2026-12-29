@@ -387,6 +387,41 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 		volSin, volCos = float32(s), float32(c)
 	}
 
+	hasSizeCurve := len(e.SizeCurve) > 0
+	hasSizeCurveMax := len(e.SizeCurveMax) > 0
+	hasAlphaCurve := len(e.AlphaCurve) > 0
+	hasAlphaCurveMax := len(e.AlphaCurveMax) > 0
+	hasColorCurve := len(e.ColorCurve) > 0
+	hasRotCurve := len(e.RotationCurve) > 0
+	hasRotCurveMax := len(e.RotationCurveMax) > 0
+	sizeC := prepFloatCurve(e.SizeCurve)
+	sizeCMax := prepFloatCurve(e.SizeCurveMax)
+	alphaC := prepFloatCurve(e.AlphaCurve)
+	alphaCMax := prepFloatCurve(e.AlphaCurveMax)
+	colorC := prepColorCurve(e.ColorCurve)
+	rotC := prepFloatCurve(e.RotationCurve)
+	rotCMax := prepFloatCurve(e.RotationCurveMax)
+	reduceFlashes := e.ReduceFlashes != nil && e.ReduceFlashes()
+	hasStretch := e.VelocityStretch > 0 && !isBadFloat(e.VelocityStretch)
+	stretchLo, stretchHi := e.StretchMin, e.StretchMax
+	hasStretchLo := stretchLo > 0 && !isBadFloat(stretchLo)
+	hasStretchHi := stretchHi > 0 && !isBadFloat(stretchHi)
+	if hasStretchHi && hasStretchLo && stretchHi < stretchLo {
+		stretchHi = stretchLo
+	}
+	hasFlipbook := e.Flipbook.Active()
+	var flipGrid bool
+	var flipTotal int
+	var flipSeq []sprite.Frame
+	if hasFlipbook {
+		flipGrid = e.Flipbook.IsGrid()
+		if flipGrid {
+			flipTotal = e.Flipbook.GridFrames()
+		} else {
+			flipSeq = e.flipbookFrames()
+		}
+	}
+
 	var eventBuf [16]ParticleEvent
 	var events []ParticleEvent
 	if hasEvents {
@@ -395,7 +430,7 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 
 	write := 0
 	for i := range e.particles {
-		p := e.particles[i]
+		p := &e.particles[i]
 		var tr *Trail
 		if hasTrails && i < len(e.particleTrails) {
 			tr = e.particleTrails[i]
@@ -412,7 +447,7 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 				}
 			}
 			if hasEvents || hasSubs {
-				wx, wy := e.particleLocalToWorld(p, p.X, p.Y)
+				wx, wy := e.particleLocalToWorld(*p, p.X, p.Y)
 				wvx, wvy := e.localVelToWorld(p.VX, p.VY)
 				if hasEvents {
 					events = append(events, ParticleEvent{Kind: ParticleEventDeath, X: wx, Y: wy, VX: wvx, VY: wvy})
@@ -450,7 +485,8 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 					}
 				}
 				if damp > 0 {
-					speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+					vx64, vy64 := float64(p.VX), float64(p.VY)
+					speed := float32(math.Sqrt(vx64*vx64 + vy64*vy64))
 					if speed > 0 {
 						factor := float32(math.Max(0, float64(speed-damp*dtSec)) / float64(speed))
 						p.VX *= factor
@@ -468,7 +504,8 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 					}
 				}
 				if k > 0 {
-					speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+					vx64, vy64 := float64(p.VX), float64(p.VY)
+					speed := float32(math.Sqrt(vx64*vx64 + vy64*vy64))
 					if speed > 0 {
 						factor := 1 / (1 + k*speed*dtSec)
 						p.VX *= factor
@@ -501,7 +538,8 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 					if !isLocal {
 						dx, dy = p.X-e.X, p.Y-e.Y
 					}
-					if dist := float32(math.Hypot(float64(dx), float64(dy))); dist > 0 {
+					dx64, dy64 := float64(dx), float64(dy)
+					if dist := float32(math.Sqrt(dx64*dx64 + dy64*dy64)); dist > 0 {
 						nx, ny := dx/dist, dy/dist
 						p.VX += (nx*ra - ny*ta) * dtSec
 						p.VY += (ny*ra + nx*ta) * dtSec
@@ -511,7 +549,7 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 			if hasAttractors || hasTurbulence {
 				wx, wy := p.X, p.Y
 				if isLocal {
-					wx, wy = e.particleLocalToWorld(p, p.X, p.Y)
+					wx, wy = e.particleLocalToWorld(*p, p.X, p.Y)
 				}
 				var extAX, extAY float32
 				if hasAttractors {
@@ -537,7 +575,8 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 			if hasLimitVel {
 				limit := e.LimitVelocity.Speed.At(lifeT)
 				if limit >= 0 && !isBadFloat(limit) {
-					speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+					vx64, vy64 := float64(p.VX), float64(p.VY)
+					speed := float32(math.Sqrt(vx64*vx64 + vy64*vy64))
 					if speed > limit {
 						d := clamp01(e.LimitVelocity.Dampen)
 						newSpeed := speed - (speed-limit)*d
@@ -617,8 +656,8 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 				wPrevX, wPrevY := prevPX, prevPY
 				wx, wy := p.X, p.Y
 				if isLocal {
-					wPrevX, wPrevY = e.particleLocalToWorld(p, prevPX, prevPY)
-					wx, wy = e.particleLocalToWorld(p, p.X, p.Y)
+					wPrevX, wPrevY = e.particleLocalToWorld(*p, prevPX, prevPY)
+					wx, wy = e.particleLocalToWorld(*p, p.X, p.Y)
 				}
 				hit, hitX, hitY, nx, ny := e.Collision.Collider.ResolveParticle(wPrevX, wPrevY, wx, wy, e.Collision.Radius)
 				if hit {
@@ -640,14 +679,14 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 						killed = true
 					case CollideStop:
 						if isLocal {
-							p.X, p.Y = e.particleWorldToLocal(p, hitX, hitY)
+							p.X, p.Y = e.particleWorldToLocal(*p, hitX, hitY)
 						} else {
 							p.X, p.Y = hitX, hitY
 						}
 						p.VX, p.VY = 0, 0
 					case CollideStick:
 						if isLocal {
-							p.X, p.Y = e.particleWorldToLocal(p, hitX, hitY)
+							p.X, p.Y = e.particleWorldToLocal(*p, hitX, hitY)
 						} else {
 							p.X, p.Y = hitX, hitY
 						}
@@ -656,7 +695,7 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 					case CollideBounce:
 						lnx, lny := nx, ny
 						if isLocal {
-							p.X, p.Y = e.particleWorldToLocal(p, hitX, hitY)
+							p.X, p.Y = e.particleWorldToLocal(*p, hitX, hitY)
 							lnx, lny = e.worldDirToLocal(nx, ny)
 						} else {
 							p.X, p.Y = hitX, hitY
@@ -721,8 +760,103 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 			}
 		}
 
-		e.evalCurves(&p)
-		e.particles[write] = p
+		var t float32
+		if p.Lifetime > 0 {
+			t = clamp01(float32(p.Age) / float32(p.Lifetime))
+		}
+		sz := float32(1)
+		if hasSizeCurve {
+			sz = sizeC.eval(t)
+		}
+		if hasSizeCurveMax {
+			szMax := sizeCMax.eval(t)
+			sz += (szMax - sz) * p.curveFactor
+		}
+		if p.scale != 1 {
+			sz *= p.scale
+		}
+		p.Size = sz
+
+		al := float32(1)
+		if hasAlphaCurve {
+			al = alphaC.eval(t)
+		}
+		if hasAlphaCurveMax {
+			alMax := alphaCMax.eval(t)
+			al += (alMax - al) * p.curveFactor
+		}
+		color := core.RGB(0xffffff)
+		if p.overrideColor {
+			color = p.startColor
+			al *= float32(color&0xff) / 255
+		} else if hasColorCurve {
+			color = colorC.eval(t)
+			if p.hasStartColor {
+				color = multiplyColorRGBA(color, p.startColor)
+			}
+			al *= float32(color&0xff) / 255
+		} else if p.hasStartColor {
+			color = p.startColor
+			al *= float32(color&0xff) / 255
+		}
+		if reduceFlashes {
+			color = flashcolor.DesaturateRed(color)
+			al = min(al, ReducedFlashAlpha)
+		}
+		p.Color = color
+		p.Alpha = clamp01(al)
+
+		var rot float32
+		if e.AlignToVelocity {
+			if p.VX != 0 || p.VY != 0 {
+				p.velAngle = float32(math.Atan2(float64(p.VY), float64(p.VX)))
+			}
+			rot = p.velAngle + p.initialRotation
+		} else {
+			rot = p.initialRotation + p.rotationSpeed*float32(p.Age.Seconds())
+		}
+		if hasRotCurve || hasRotCurveMax {
+			var rLo float32
+			if hasRotCurve {
+				rLo = rotC.eval(t)
+			}
+			if hasRotCurveMax {
+				rHi := rotCMax.eval(t)
+				rot += rLo + (rHi-rLo)*p.curveFactor
+			} else {
+				rot += rLo
+			}
+		}
+		p.Rotation = rot
+
+		stretch := float32(1)
+		if hasStretch {
+			vx64, vy64 := float64(p.VX), float64(p.VY)
+			speed := float32(math.Sqrt(vx64*vx64 + vy64*vy64))
+			stretch = 1 + speed*e.VelocityStretch
+			if hasStretchLo && stretch < stretchLo {
+				stretch = stretchLo
+			}
+			if hasStretchHi && stretch > stretchHi {
+				stretch = stretchHi
+			}
+		}
+		p.Stretch = stretch
+
+		if hasFlipbook {
+			ageSec := float32(p.Age.Seconds())
+			if flipGrid {
+				idx := e.Flipbook.FrameIndex(ageSec, t, p.flipbookStart, flipTotal)
+				p.Frame = e.Flipbook.gridCell(p.baseFrame, idx)
+			} else if len(flipSeq) > 0 {
+				idx := e.Flipbook.FrameIndex(ageSec, t, p.flipbookStart, len(flipSeq))
+				p.Frame = flipSeq[idx]
+			}
+		}
+
+		if write != i {
+			e.particles[write] = *p
+		}
 		if hasTrails {
 			if tr == nil && e.Trail != nil {
 				tr = e.acquireTrail(*e.Trail)
@@ -1269,7 +1403,19 @@ func (e *Emitter) Draw(d *core.Drawing) {
 			tr := core.CanvasVertex{Position: core.Point{X: core.Points(trX), Y: core.Points(trY)}, TexCoord: core.Point{X: core.Points(trU), Y: core.Points(trV)}, Color: vColor}
 			br := core.CanvasVertex{Position: core.Point{X: core.Points(brX), Y: core.Points(brY)}, TexCoord: core.Point{X: core.Points(brU), Y: core.Points(brV)}, Color: vColor}
 			bl := core.CanvasVertex{Position: core.Point{X: core.Points(blX), Y: core.Points(blY)}, TexCoord: core.Point{X: core.Points(blU), Y: core.Points(blV)}, Color: vColor}
-			e.vertices = append(e.vertices, tl, tr, br, tl, br, bl)
+			vStart := len(e.vertices)
+			if vStart+6 <= cap(e.vertices) {
+				vSlice := e.vertices[:vStart+6]
+				vSlice[vStart+0] = tl
+				vSlice[vStart+1] = tr
+				vSlice[vStart+2] = br
+				vSlice[vStart+3] = tl
+				vSlice[vStart+4] = br
+				vSlice[vStart+5] = bl
+				e.vertices = vSlice
+			} else {
+				e.vertices = append(e.vertices, tl, tr, br, tl, br, bl)
+			}
 			visibleCount++
 		}
 
@@ -1894,7 +2040,8 @@ func (e *Emitter) evalCurves(p *Particle) {
 
 	stretch := float32(1)
 	if e.VelocityStretch > 0 && !isBadFloat(e.VelocityStretch) {
-		speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+		vx64, vy64 := float64(p.VX), float64(p.VY)
+		speed := float32(math.Sqrt(vx64*vx64 + vy64*vy64))
 		stretch = 1 + speed*e.VelocityStretch
 		lo, hi := e.StretchMin, e.StretchMax
 		if lo > 0 && !isBadFloat(lo) && stretch < lo {

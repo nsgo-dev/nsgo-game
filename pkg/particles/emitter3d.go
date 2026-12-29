@@ -37,6 +37,7 @@ func particleWorkers(n, minPerWorker int) int {
 }
 
 type fastFloatCurve struct {
+	constant bool
 	linear01 bool
 	v0, v1   float32
 	dv       float32
@@ -44,6 +45,13 @@ type fastFloatCurve struct {
 }
 
 func prepFloatCurve(c FloatCurve) fastFloatCurve {
+	if len(c) == 1 {
+		return fastFloatCurve{
+			constant: true,
+			v0:       c[0].Value,
+			curve:    c,
+		}
+	}
 	if len(c) == 2 && c[0].T == 0 && c[1].T == 1 && c[0].Ease == EaseLinear && !isBadFloat(c[0].Value) && !isBadFloat(c[1].Value) {
 		return fastFloatCurve{
 			linear01: true,
@@ -57,6 +65,9 @@ func prepFloatCurve(c FloatCurve) fastFloatCurve {
 }
 
 func (f fastFloatCurve) eval(t float32) float32 {
+	if f.constant {
+		return f.v0
+	}
 	if f.linear01 {
 		if t <= 0 {
 			return f.v0
@@ -170,6 +181,17 @@ type step3DParams struct {
 	colorC                fastColorCurve
 	rotC                  fastFloatCurve
 	rotCMax               fastFloatCurve
+	radialC               fastFloatCurve
+	tangentialC           fastFloatCurve
+	dampingC              fastFloatCurve
+	orbitC                fastFloatCurve
+	speedModC             fastFloatCurve
+	limitSpeedC           fastFloatCurve
+	volXC                 fastFloatCurve
+	volYC                 fastFloatCurve
+	volZC                 fastFloatCurve
+	attractors            []preppedAttractor3D
+	turbulence            preppedTurbulence3D
 	hasSizeScale          bool
 	stretched             bool
 	stretchFactor         float32
@@ -453,7 +475,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 			off := p.Sub(sp.curveOrigin)
 			if sp.hasRadial {
 				if rDir, ok := unitVec3(off); ok {
-					ra := e.RadialAccel.At(t)
+					ra := sp.radialC.eval(t)
 					if !isBadFloat(ra) {
 						s := ra * dtSec
 						v.X += rDir.X * s
@@ -465,7 +487,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 			if sp.hasTangential {
 				perp := off.Sub(sp.curveAxis.Scale(off.Dot(sp.curveAxis)))
 				if tDir, ok := unitVec3(sp.curveAxis.Cross(perp)); ok {
-					ta := e.TangentialAccel.At(t)
+					ta := sp.tangentialC.eval(t)
 					if !isBadFloat(ta) {
 						s := ta * dtSec
 						v.X += tDir.X * s
@@ -484,12 +506,18 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 			}
 			var extAcc math3d.Vec3
 			if sp.hasAttractors {
-				for ai := range e.Attractors {
-					extAcc = extAcc.Add(e.Attractors[ai].accel(wp))
+				for ai := range sp.attractors {
+					a := sp.attractors[ai].accel(wp)
+					extAcc.X += a.X
+					extAcc.Y += a.Y
+					extAcc.Z += a.Z
 				}
 			}
 			if sp.hasTurbulence {
-				extAcc = extAcc.Add(e.Turbulence.accel(wp, e.simTime, e.Seed))
+				ta := sp.turbulence.accel(wp)
+				extAcc.X += ta.X
+				extAcc.Y += ta.Y
+				extAcc.Z += ta.Z
 			}
 			if sp.isLocal && sp.hasLocalRot {
 				extAcc = sp.invLocalMat.MulVec3(extAcc)
@@ -540,7 +568,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 		}
 
 		if sp.hasDamping {
-			dVal := e.Damping.At(t)
+			dVal := sp.dampingC.eval(t)
 			if sp.dragBySize {
 				sz := size[i]
 				if sz > 0 && !isBadFloat(sz) {
@@ -571,7 +599,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 		}
 
 		if sp.hasLimitVel {
-			limit := e.LimitVelocity.Speed.At(t)
+			limit := sp.limitSpeedC.eval(t)
 			if limit >= 0 && !isBadFloat(limit) {
 				spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
 				if spdSq > limit*limit && !isBadFloat(spdSq) {
@@ -593,17 +621,17 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 		if sp.hasVOL {
 			var vol math3d.Vec3
 			if len(e.VelocityOverLifetime.X) > 0 {
-				if val := e.VelocityOverLifetime.X.At(t); !isBadFloat(val) {
+				if val := sp.volXC.eval(t); !isBadFloat(val) {
 					vol.X = val
 				}
 			}
 			if len(e.VelocityOverLifetime.Y) > 0 {
-				if val := e.VelocityOverLifetime.Y.At(t); !isBadFloat(val) {
+				if val := sp.volYC.eval(t); !isBadFloat(val) {
 					vol.Y = val
 				}
 			}
 			if len(e.VelocityOverLifetime.Z) > 0 {
-				if val := e.VelocityOverLifetime.Z.At(t); !isBadFloat(val) {
+				if val := sp.volZC.eval(t); !isBadFloat(val) {
 					vol.Z = val
 				}
 			}
@@ -619,7 +647,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 			}
 		}
 		if sp.hasSpeedModifier {
-			if sm := e.SpeedModifier.At(t); !isBadFloat(sm) {
+			if sm := sp.speedModC.eval(t); !isBadFloat(sm) {
 				moveV.X *= sm
 				moveV.Y *= sm
 				moveV.Z *= sm
@@ -631,7 +659,7 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 		p.Z += moveV.Z * dtSec
 
 		if sp.hasOrbit {
-			omega := e.OrbitVelocity.At(t)
+			omega := sp.orbitC.eval(t)
 			angle := omega * dtSec
 			if angle != 0 && !isBadFloat(angle) {
 				off := p.Sub(sp.curveOrigin)
@@ -741,10 +769,15 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) math3d.AA
 					orient[i] = q.Norm()
 				}
 			} else if av := angVel[i]; av != (math3d.Vec3{}) {
-				if axis, ok := unitVec3(av); ok {
-					ang := av.Len() * dtSec
+				lenSq := av.X*av.X + av.Y*av.Y + av.Z*av.Z
+				if lenSq > degenerateVec3LenSq && !isBadFloat(lenSq) {
+					l := float32(math.Sqrt(float64(lenSq)))
+					ang := l * dtSec
 					if !isBadFloat(ang) {
-						orient[i] = math3d.QuatFromAxisAngle(axis, ang).Mul(orient[i]).Norm()
+						sn, cs := math.Sincos(float64(ang) * 0.5)
+						scale := float32(sn) / l
+						dq := math3d.Quat{X: av.X * scale, Y: av.Y * scale, Z: av.Z * scale, W: float32(cs)}
+						orient[i] = dq.Mul(orient[i]).Norm()
 					}
 				}
 			}
@@ -1900,6 +1933,13 @@ type Emitter3D struct {
 	sortTmpO  []int32
 	sorted    bool
 
+	// Reusable scratch for parallel workers and frame-invariant attractor/collider state.
+	workerBounds   []math3d.AABB
+	stepParams     step3DParams
+	packParams     packQuadParams
+	prepAttractors []preppedAttractor3D
+	prepColliders  []preppedCollider3D
+
 	paused        bool
 	speedScale    float64
 	speedScaleSet bool
@@ -2542,6 +2582,23 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 
 		// Phase 2: every surviving particle is independent; run fast specialized or parallel update.
 		if n > 0 {
+			var prepAtts []preppedAttractor3D
+			if hasAttractors {
+				if cap(e.prepAttractors) < len(e.Attractors) {
+					e.prepAttractors = make([]preppedAttractor3D, len(e.Attractors))
+				} else {
+					e.prepAttractors = e.prepAttractors[:len(e.Attractors)]
+				}
+				for ai := range e.Attractors {
+					e.prepAttractors[ai] = prepAttractor3D(&e.Attractors[ai])
+				}
+				prepAtts = e.prepAttractors
+			}
+			var prepTurb preppedTurbulence3D
+			if hasTurbulence {
+				prepTurb = prepTurbulence3D(e.Turbulence, e.simTime, e.Seed)
+			}
+
 			sp := step3DParams{
 				dtSec:                 dtSec,
 				gx:                    gx,
@@ -2598,6 +2655,17 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				colorC:                prepColorCurve(e.ColorCurve),
 				rotC:                  prepFloatCurve(e.RotationCurve),
 				rotCMax:               prepFloatCurve(e.RotationCurveMax),
+				radialC:               prepFloatCurve(e.RadialAccel),
+				tangentialC:           prepFloatCurve(e.TangentialAccel),
+				dampingC:              prepFloatCurve(e.Damping),
+				orbitC:                prepFloatCurve(e.OrbitVelocity),
+				speedModC:             prepFloatCurve(e.SpeedModifier),
+				limitSpeedC:           prepFloatCurve(e.LimitVelocity.Speed),
+				volXC:                 prepFloatCurve(e.VelocityOverLifetime.X),
+				volYC:                 prepFloatCurve(e.VelocityOverLifetime.Y),
+				volZC:                 prepFloatCurve(e.VelocityOverLifetime.Z),
+				attractors:            prepAtts,
+				turbulence:            prepTurb,
 				hasSizeScale:          hasSizeScale,
 				stretched:             stretched,
 				stretchFactor:         stretchFactor,
@@ -2608,18 +2676,15 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			if !hasVelCurves && !hasAttractors && !hasTurbulence && !hasOrientTrack && !hasFlipbook && !reduceFlashes && !hasMaxCurves && !hasPerParticleColor &&
 				!hasGravityScaleCurve && !hasVOL && !hasSpeedModifier && !hasLimitVel && !hasDragQuad && !dragBySize {
 				if workers := particleWorkers(n, 16384); workers > 1 {
-					spHeap := sp
-					var wbBuf [64]math3d.AABB
-					var wb []math3d.AABB
-					if workers <= len(wbBuf) {
-						wb = wbBuf[:workers]
-					} else {
-						wb = make([]math3d.AABB, workers)
+					e.stepParams = sp
+					if cap(e.workerBounds) < workers {
+						e.workerBounds = make([]math3d.AABB, workers)
 					}
+					wb := e.workerBounds[:workers]
 					var wg sync.WaitGroup
 					wg.Add(workers)
 					for wi := range workers {
-						go stepFastWorker(e, (wi*n)/workers, ((wi+1)*n)/workers, &spHeap, &wb[wi], &wg)
+						go stepFastWorker(e, (wi*n)/workers, ((wi+1)*n)/workers, &e.stepParams, &wb[wi], &wg)
 					}
 					wg.Wait()
 					for wi := range workers {
@@ -2630,18 +2695,15 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				}
 			} else {
 				if workers := particleWorkers(n, 16384); workers > 1 {
-					spHeap := sp
-					var wbBuf [64]math3d.AABB
-					var wb []math3d.AABB
-					if workers <= len(wbBuf) {
-						wb = wbBuf[:workers]
-					} else {
-						wb = make([]math3d.AABB, workers)
+					e.stepParams = sp
+					if cap(e.workerBounds) < workers {
+						e.workerBounds = make([]math3d.AABB, workers)
 					}
+					wb := e.workerBounds[:workers]
 					var wg sync.WaitGroup
 					wg.Add(workers)
 					for wi := range workers {
-						go stepGeneralWorker(e, (wi*n)/workers, ((wi+1)*n)/workers, &spHeap, &wb[wi], &wg)
+						go stepGeneralWorker(e, (wi*n)/workers, ((wi+1)*n)/workers, &e.stepParams, &wb[wi], &wg)
 					}
 					wg.Wait()
 					for wi := range workers {
@@ -2653,6 +2715,34 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			}
 		}
 	} else {
+		var prepCols []preppedCollider3D
+		if hasColliders {
+			if cap(e.prepColliders) < len(e.Colliders) {
+				e.prepColliders = make([]preppedCollider3D, len(e.Colliders))
+			} else {
+				e.prepColliders = e.prepColliders[:len(e.Colliders)]
+			}
+			for ci := range e.Colliders {
+				e.prepColliders[ci] = prepCollider3D(&e.Colliders[ci], collRadius)
+			}
+			prepCols = e.prepColliders
+		}
+		var prepAtts []preppedAttractor3D
+		if hasAttractors {
+			if cap(e.prepAttractors) < len(e.Attractors) {
+				e.prepAttractors = make([]preppedAttractor3D, len(e.Attractors))
+			} else {
+				e.prepAttractors = e.prepAttractors[:len(e.Attractors)]
+			}
+			for ai := range e.Attractors {
+				e.prepAttractors[ai] = prepAttractor3D(&e.Attractors[ai])
+			}
+			prepAtts = e.prepAttractors
+		}
+		var prepTurb preppedTurbulence3D
+		if hasTurbulence {
+			prepTurb = prepTurbulence3D(e.Turbulence, e.simTime, e.Seed)
+		}
 		for i := 0; i < n; {
 			a := age[i] + dtSec
 			if a >= life[i] {
@@ -2739,12 +2829,18 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 					}
 					var extAcc math3d.Vec3
 					if hasAttractors {
-						for ai := range e.Attractors {
-							extAcc = extAcc.Add(e.Attractors[ai].accel(wp))
+						for ai := range prepAtts {
+							a := prepAtts[ai].accel(wp)
+							extAcc.X += a.X
+							extAcc.Y += a.Y
+							extAcc.Z += a.Z
 						}
 					}
 					if hasTurbulence {
-						extAcc = extAcc.Add(e.Turbulence.accel(wp, e.simTime, e.Seed))
+						ta := prepTurb.accel(wp)
+						extAcc.X += ta.X
+						extAcc.Y += ta.Y
+						extAcc.Z += ta.Z
 					}
 					if isLocal && hasLocalRot {
 						extAcc = invLocalMat.MulVec3(extAcc)
@@ -2915,8 +3011,8 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 					bestDistSq := float32(math.MaxFloat32)
 					var bestPos, bestNorm math3d.Vec3
 					var bestCol *Collider3D
-					for ci := range e.Colliders {
-						h, hp, hn := e.Colliders[ci].resolve(wPrev, wCur, collRadius)
+					for ci := range prepCols {
+						h, hp, hn := prepCols[ci].resolve(wPrev, wCur)
 						if !h {
 							continue
 						}
@@ -2926,7 +3022,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 							bestDistSq = dSq
 							bestPos = hp
 							bestNorm = hn
-							bestCol = &e.Colliders[ci]
+							bestCol = prepCols[ci].orig
 						}
 					}
 					if hitAny {
@@ -4410,13 +4506,7 @@ func (e *Emitter3D) appendQuadInstances(dst []byte, camRight, camUp math3d.Vec3,
 	}
 	need := n * stride
 	start := len(dst)
-	if cap(dst)-start < need {
-		next := make([]byte, start+need)
-		copy(next, dst)
-		dst = next
-	} else {
-		dst = dst[:start+need]
-	}
+	dst = slices.Grow(dst, need)[:start+need]
 	out := dst[start:]
 
 	cRight, cUp, cBack := orthonormalCameraAxes(camRight, camUp)
@@ -4502,11 +4592,11 @@ func (e *Emitter3D) appendQuadInstances(dst []byte, camRight, camUp math3d.Vec3,
 		hasIntensityCurve: hasIntenCurve,
 	}
 	if workers := particleWorkers(n, 16384); workers > 1 {
-		ppHeap := pp
+		e.packParams = pp
 		var wg sync.WaitGroup
 		wg.Add(workers)
 		for wi := range workers {
-			go packQuadWorker(e, out, (wi*n)/workers, ((wi+1)*n)/workers, &ppHeap, &wg)
+			go packQuadWorker(e, out, (wi*n)/workers, ((wi+1)*n)/workers, &e.packParams, &wg)
 		}
 		wg.Wait()
 	} else {
@@ -4698,13 +4788,7 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte, withHDR bool) []byte {
 	}
 	need := n * stride
 	start := len(dst)
-	if cap(dst)-start < need {
-		next := make([]byte, start+need)
-		copy(next, dst)
-		dst = next
-	} else {
-		dst = dst[:start+need]
-	}
+	dst = slices.Grow(dst, need)[:start+need]
 	out := dst[start:]
 
 	isLocal := e.Space == SpaceLocal
@@ -4722,6 +4806,17 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte, withHDR bool) []byte {
 	useOrder := e.sorted && len(e.sortOrder) >= n
 	order := e.sortOrder
 	hasFlipbook := e.Flipbook.Active()
+	var flipCols, flipTotal int
+	var flipUScale, flipVScale float32
+	if hasFlipbook {
+		flipCols = e.Flipbook.cols()
+		flipRows := e.Flipbook.rows()
+		flipTotal = e.Flipbook.TotalFrames()
+		flipUScale = 1 / float32(flipCols)
+		flipVScale = 1 / float32(flipRows)
+	}
+	useOrient := e.AlignToVelocity || e.hasAngularVelocity()
+	hasSizeScale := len(e.sizeScale) > 0
 	baseIntensity := e.EffectiveIntensity()
 	var intenCurve fastFloatCurve
 	hasIntenCurve := withHDR && len(e.IntensityCurve) > 0
@@ -4729,12 +4824,21 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte, withHDR bool) []byte {
 		intenCurve = prepFloatCurve(e.IntensityCurve)
 	}
 
+	posArr := e.pos
+	sizeArr := e.size
+	sizeScaleArr := e.sizeScale
+	orientArr := e.orient
+	rotArr := e.rot
+	colorArr := e.color
+	alphaArr := e.alpha
+	frameIdxArr := e.frameIdx
+
 	for k := range n {
 		idx := k
 		if useOrder {
 			idx = int(order[k])
 		}
-		p := e.pos[idx]
+		p := posArr[idx]
 		if isLocal {
 			if hasLocalRot {
 				p = localMat.MulVec3(p)
@@ -4747,44 +4851,78 @@ func (e *Emitter3D) appendOwnMeshInstances(dst []byte, withHDR bool) []byte {
 			p.Y += orig.Y
 			p.Z += orig.Z
 		}
-		sz := e.size[idx]
+		sz := sizeArr[idx]
 		if !(sz > 0) {
 			sz = 0
 		}
 		scaleVec := math3d.Vec3{X: sz, Y: sz, Z: sz}
-		if idx < len(e.sizeScale) {
-			ss := e.sizeScale[idx]
+		if hasSizeScale && idx < len(sizeScaleArr) {
+			ss := sizeScaleArr[idx]
 			scaleVec = math3d.Vec3{X: sz * ss.X, Y: sz * ss.Y, Z: sz * ss.Z}
 		}
-		q := e.particleOrientationAt(idx)
+		var q math3d.Quat
+		if useOrient {
+			q = orientArr[idx]
+			if q == (math3d.Quat{}) {
+				if r := rotArr[idx]; r != 0 {
+					q = math3d.QuatFromAxisAngle(math3d.Vec3Up(), r)
+				} else {
+					q = math3d.QuatIdentity()
+				}
+			}
+		} else if r := rotArr[idx]; r != 0 {
+			q = math3d.QuatFromAxisAngle(math3d.Vec3Up(), r)
+		} else {
+			q = math3d.QuatIdentity()
+		}
 		if isLocal && hasLocalRot {
 			q = localQuat.Mul(q).Norm()
 		}
-		m := math3d.Transform{
-			Pos:   p,
-			Rot:   q,
-			Scale: scaleVec,
-		}.ToMat4()
+		m := math3d.TRS(p, q, scaleVec)
 
-		c := e.color[idx]
-		aByte := byte(clampByte(e.alpha[idx] * 255))
-		uv := [4]float32{0, 0, 1, 1}
-		if hasFlipbook {
-			uv = e.Flipbook.UVRect(int(e.frameIdx[idx]))
+		c := colorArr[idx]
+		aByte := byte(clampByte(alphaArr[idx] * 255))
+		var u0, v0, uS, vS float32 = 0, 0, 1, 1
+		if hasFlipbook && flipTotal > 1 {
+			fi := int(frameIdxArr[idx])
+			if fi < 0 {
+				fi = 0
+			} else if fi >= flipTotal {
+				fi = flipTotal - 1
+			}
+			u0 = float32(fi%flipCols) * flipUScale
+			v0 = float32(fi/flipCols) * flipVScale
+			uS = flipUScale
+			vS = flipVScale
 		}
 
-		slot := out[k*stride : (k+1)*stride]
-		for j, f := range m {
-			binary.LittleEndian.PutUint32(slot[j*4:], math.Float32bits(f))
-		}
+		base := k * stride
+		slot := out[base : base+stride : base+stride]
+		_ = slot[83]
+		binary.LittleEndian.PutUint32(slot[0:], math.Float32bits(m[0]))
+		binary.LittleEndian.PutUint32(slot[4:], math.Float32bits(m[1]))
+		binary.LittleEndian.PutUint32(slot[8:], math.Float32bits(m[2]))
+		binary.LittleEndian.PutUint32(slot[12:], math.Float32bits(m[3]))
+		binary.LittleEndian.PutUint32(slot[16:], math.Float32bits(m[4]))
+		binary.LittleEndian.PutUint32(slot[20:], math.Float32bits(m[5]))
+		binary.LittleEndian.PutUint32(slot[24:], math.Float32bits(m[6]))
+		binary.LittleEndian.PutUint32(slot[28:], math.Float32bits(m[7]))
+		binary.LittleEndian.PutUint32(slot[32:], math.Float32bits(m[8]))
+		binary.LittleEndian.PutUint32(slot[36:], math.Float32bits(m[9]))
+		binary.LittleEndian.PutUint32(slot[40:], math.Float32bits(m[10]))
+		binary.LittleEndian.PutUint32(slot[44:], math.Float32bits(m[11]))
+		binary.LittleEndian.PutUint32(slot[48:], math.Float32bits(m[12]))
+		binary.LittleEndian.PutUint32(slot[52:], math.Float32bits(m[13]))
+		binary.LittleEndian.PutUint32(slot[56:], math.Float32bits(m[14]))
+		binary.LittleEndian.PutUint32(slot[60:], math.Float32bits(m[15]))
 		slot[64] = byte(c >> 24)
 		slot[65] = byte(c >> 16)
 		slot[66] = byte(c >> 8)
 		slot[67] = aByte
-		binary.LittleEndian.PutUint32(slot[68:], math.Float32bits(uv[0]))
-		binary.LittleEndian.PutUint32(slot[72:], math.Float32bits(uv[1]))
-		binary.LittleEndian.PutUint32(slot[76:], math.Float32bits(uv[2]))
-		binary.LittleEndian.PutUint32(slot[80:], math.Float32bits(uv[3]))
+		binary.LittleEndian.PutUint32(slot[68:], math.Float32bits(u0))
+		binary.LittleEndian.PutUint32(slot[72:], math.Float32bits(v0))
+		binary.LittleEndian.PutUint32(slot[76:], math.Float32bits(uS))
+		binary.LittleEndian.PutUint32(slot[80:], math.Float32bits(vS))
 		if withHDR {
 			inten := baseIntensity
 			if hasIntenCurve {

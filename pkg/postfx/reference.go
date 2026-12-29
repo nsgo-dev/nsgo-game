@@ -39,6 +39,14 @@ func ensureRefTables() {
 			reflect.ValueOf(filmGrainReference).Pointer():           prepareFilmGrainRef,
 			reflect.ValueOf(paletteSwapReference).Pointer():         preparePaletteSwapRef,
 			reflect.ValueOf(paletteRampReference).Pointer():         preparePaletteRampRef,
+			reflect.ValueOf(gaussianBlurReference).Pointer():        prepareGaussianBlurRef,
+			reflect.ValueOf(kawaseDownReference).Pointer():          prepareKawaseDownRef,
+			reflect.ValueOf(kawaseUpReference).Pointer():            prepareKawaseUpRef,
+			reflect.ValueOf(colorLUTReference).Pointer():            prepareColorLUTRef,
+			reflect.ValueOf(colorMatrixReference).Pointer():         prepareColorMatrixRef,
+			reflect.ValueOf(bloomExtractReference).Pointer():        prepareBloomExtractRef,
+			reflect.ValueOf(bloomUpsampleReference).Pointer():       prepareBloomUpsampleRef,
+			reflect.ValueOf(bloomCompositeReference).Pointer():      prepareBloomCompositeRef,
 		}
 	})
 }
@@ -244,6 +252,7 @@ func framePixel(frame *image.RGBA) func(x, y float64) [4]float64 {
 			return [4]float64{}
 		}
 		i := int(y)*stride + int(x)*4
+		_ = pix[i+3]
 		return [4]float64{
 			inv255LUT[pix[i+0]],
 			inv255LUT[pix[i+1]],
@@ -847,6 +856,409 @@ func preparePaletteRampRef(in Input, u core.Uniforms) func(x, y float64) [4]floa
 		c[2] += (dst[2]*ca - c[2]) * k
 		c[3] += (dst[3]*ca - c[3]) * k
 		return c
+	}
+}
+
+func prepareGaussianBlurRef(in Input, u core.Uniforms) func(x, y float64) [4]float64 {
+	at := in.at
+	r := Float(u, "Radius")
+	w, h := in.w, in.h
+	if !(r > 0) || !(r < 1e30) || !(w > 0 && h > 0) {
+		return at
+	}
+	if r > blurMaxRadius {
+		r = blurMaxRadius
+	}
+	dir := vector(u, "Direction", 2)
+	dx, dy := dir[0], dir[1]
+	if !(math.Abs(dx) < 1e30 && math.Abs(dy) < 1e30) || (dx == 0 && dy == 0) {
+		dx, dy = 1, 0
+	}
+	maxD := math.Max(math.Abs(dx), math.Abs(dy))
+	if !(maxD > 0.00001) {
+		dx, dy = 1, 0
+	} else {
+		dx /= maxD
+		dy /= maxD
+		dLen := math.Sqrt(dx*dx + dy*dy)
+		dx /= dLen
+		dy /= dLen
+	}
+	step := 1.0
+	if r > float64(blurTapHalf) {
+		step = r / float64(blurTapHalf)
+	}
+	sigma := math.Max(r*0.5, 0.25)
+	invTwoSigma2 := 0.5 / (sigma * sigma)
+	maxX, maxY := math.Max(w-0.5, 0.5), math.Max(h-0.5, 0.5)
+
+	const numTaps = blurTapHalf*2 + 1
+	var tapDX, tapDY, tapW [numTaps]float64
+	weightSum := 0.0
+	for i := range numTaps {
+		d := float64(i-blurTapHalf) * step
+		wt := math.Exp(-d * d * invTwoSigma2)
+		tapDX[i] = dx * d
+		tapDY[i] = dy * d
+		tapW[i] = wt
+		weightSum += wt
+	}
+	if !(weightSum > 0) {
+		return at
+	}
+	invW := 1.0 / weightSum
+	return func(x, y float64) [4]float64 {
+		var a0, a1, a2, a3 float64
+		for i := range numTaps {
+			s := at(clampRange(x+tapDX[i], 0.5, maxX), clampRange(y+tapDY[i], 0.5, maxY))
+			wt := tapW[i]
+			a0 += s[0] * wt
+			a1 += s[1] * wt
+			a2 += s[2] * wt
+			a3 += s[3] * wt
+		}
+		alpha := clamp01(a3 * invW)
+		return [4]float64{
+			clampRange(a0*invW, 0, alpha),
+			clampRange(a1*invW, 0, alpha),
+			clampRange(a2*invW, 0, alpha),
+			alpha,
+		}
+	}
+}
+
+func prepareKawaseDownRef(in Input, u core.Uniforms) func(x, y float64) [4]float64 {
+	at := in.at
+	off := Float(u, "Offset")
+	w, h := in.w, in.h
+	if !(off > 0) || !(off < 1e30) || !(w > 0 && h > 0) {
+		return at
+	}
+	if off > blurMaxRadius {
+		off = blurMaxRadius
+	}
+	maxX, maxY := math.Max(w-0.5, 0.5), math.Max(h-0.5, 0.5)
+	b := math.Floor(off+0.5) + 0.5
+	return func(x, y float64) [4]float64 {
+		xm := clampRange(x-0.5, 0.5, maxX)
+		xp := clampRange(x+0.5, 0.5, maxX)
+		ym := clampRange(y-0.5, 0.5, maxY)
+		yp := clampRange(y+0.5, 0.5, maxY)
+		xbm := clampRange(x-b, 0.5, maxX)
+		xbp := clampRange(x+b, 0.5, maxX)
+		ybm := clampRange(y-b, 0.5, maxY)
+		ybp := clampRange(y+b, 0.5, maxY)
+
+		i0, i1, i2, i3 := at(xm, ym), at(xp, ym), at(xm, yp), at(xp, yp)
+		s0, s1, s2, s3 := at(xbm, ym), at(xbp, ym), at(xbm, yp), at(xbp, yp)
+		s4, s5, s6, s7 := at(xm, ybm), at(xp, ybm), at(xm, ybp), at(xp, ybp)
+		c0, c1, c2, c3 := at(xbm, ybm), at(xbp, ybm), at(xbm, ybp), at(xbp, ybp)
+
+		o3 := ((i0[3]+i1[3]+i2[3]+i3[3])*9 + (s0[3]+s1[3]+s2[3]+s3[3]+s4[3]+s5[3]+s6[3]+s7[3])*3 + c0[3] + c1[3] + c2[3] + c3[3]) * 0.015625
+		alpha := clamp01(o3)
+		o0 := ((i0[0]+i1[0]+i2[0]+i3[0])*9 + (s0[0]+s1[0]+s2[0]+s3[0]+s4[0]+s5[0]+s6[0]+s7[0])*3 + c0[0] + c1[0] + c2[0] + c3[0]) * 0.015625
+		o1 := ((i0[1]+i1[1]+i2[1]+i3[1])*9 + (s0[1]+s1[1]+s2[1]+s3[1]+s4[1]+s5[1]+s6[1]+s7[1])*3 + c0[1] + c1[1] + c2[1] + c3[1]) * 0.015625
+		o2 := ((i0[2]+i1[2]+i2[2]+i3[2])*9 + (s0[2]+s1[2]+s2[2]+s3[2]+s4[2]+s5[2]+s6[2]+s7[2])*3 + c0[2] + c1[2] + c2[2] + c3[2]) * 0.015625
+		return [4]float64{
+			clampRange(o0, 0, alpha),
+			clampRange(o1, 0, alpha),
+			clampRange(o2, 0, alpha),
+			alpha,
+		}
+	}
+}
+
+func prepareKawaseUpRef(in Input, u core.Uniforms) func(x, y float64) [4]float64 {
+	at := in.at
+	off := Float(u, "Offset")
+	w, h := in.w, in.h
+	if !(off > 0) || !(off < 1e30) || !(w > 0 && h > 0) {
+		return at
+	}
+	if off > blurMaxRadius {
+		off = blurMaxRadius
+	}
+	maxX, maxY := math.Max(w-0.5, 0.5), math.Max(h-0.5, 0.5)
+	return func(x, y float64) [4]float64 {
+		xc := clampRange(x, 0.5, maxX)
+		yc := clampRange(y, 0.5, maxY)
+		xm := clampRange(x-off, 0.5, maxX)
+		xp := clampRange(x+off, 0.5, maxX)
+		ym := clampRange(y-off, 0.5, maxY)
+		yp := clampRange(y+off, 0.5, maxY)
+
+		c0 := at(xc, yc)
+		a0, a1, a2, a3 := at(xm, yc), at(xp, yc), at(xc, ym), at(xc, yp)
+		d0, d1, d2, d3 := at(xm, ym), at(xp, ym), at(xm, yp), at(xp, yp)
+
+		o3 := (c0[3]*4 + (a0[3]+a1[3]+a2[3]+a3[3])*2 + d0[3] + d1[3] + d2[3] + d3[3]) * 0.0625
+		alpha := clamp01(o3)
+		o0 := (c0[0]*4 + (a0[0]+a1[0]+a2[0]+a3[0])*2 + d0[0] + d1[0] + d2[0] + d3[0]) * 0.0625
+		o1 := (c0[1]*4 + (a0[1]+a1[1]+a2[1]+a3[1])*2 + d0[1] + d1[1] + d2[1] + d3[1]) * 0.0625
+		o2 := (c0[2]*4 + (a0[2]+a1[2]+a2[2]+a3[2])*2 + d0[2] + d1[2] + d2[2] + d3[2]) * 0.0625
+		return [4]float64{
+			clampRange(o0, 0, alpha),
+			clampRange(o1, 0, alpha),
+			clampRange(o2, 0, alpha),
+			alpha,
+		}
+	}
+}
+
+func prepareColorLUTRef(in Input, u core.Uniforms) func(x, y float64) [4]float64 {
+	at := in.at
+	intensity := Float(u, "Intensity")
+	if !(intensity > 0) || !(in.tw >= 4 && in.th >= 2) || in.texAt == nil {
+		return at
+	}
+	if intensity > 1 {
+		intensity = 1
+	}
+	tw, th := in.tw, in.th
+	var n, haldLevel float64
+	if th >= lutMinStripSize && th <= lutMaxStripSize && math.Abs(tw-th*th) < 0.5 {
+		n = math.Floor(th + 0.5)
+	} else if math.Abs(tw-th) < 0.5 {
+		for lv := lutMinHaldLevel; lv <= lutMaxHaldLevel; lv++ {
+			fl := float64(lv)
+			if math.Abs(fl*fl*fl-tw) < 0.5 {
+				haldLevel = fl
+				n = fl * fl
+				break
+			}
+		}
+	}
+	if !(n >= 2) {
+		return at
+	}
+	maxIdx := n - 1
+	texAt := in.texAt
+	isHald := haldLevel > 0.5
+	invHald := 0.0
+	if isHald {
+		invHald = 1.0 / haldLevel
+	}
+	texel := func(ri, gi, bi float64) [3]float64 {
+		var tx, ty float64
+		if isHald {
+			gSlice := math.Floor((gi + 0.5) * invHald)
+			gCol := gi - gSlice*haldLevel
+			tx = gCol*n + ri
+			ty = bi*haldLevel + gSlice
+		} else {
+			tx = bi*n + ri
+			ty = gi
+		}
+		t := texAt(tx+0.5, ty+0.5)
+		if t[3] > 0.00001 {
+			invA := 1.0 / t[3]
+			return [3]float64{
+				clamp01(t[0] * invA),
+				clamp01(t[1] * invA),
+				clamp01(t[2] * invA),
+			}
+		}
+		return [3]float64{}
+	}
+	return func(x, y float64) [4]float64 {
+		c := at(x, y)
+		if !(c[3] > 0) {
+			return c
+		}
+		ca := clamp01(c[3])
+		invA := 1.0 / c[3]
+		rf := clamp01(c[0]*invA) * maxIdx
+		gf := clamp01(c[1]*invA) * maxIdx
+		bf := clamp01(c[2]*invA) * maxIdx
+
+		r0, g0, b0 := math.Floor(rf), math.Floor(gf), math.Floor(bf)
+		r1, g1, b1 := math.Min(r0+1, maxIdx), math.Min(g0+1, maxIdx), math.Min(b0+1, maxIdx)
+		fr, fg, fb := rf-r0, gf-g0, bf-b0
+
+		c000 := texel(r0, g0, b0)
+		c100 := texel(r1, g0, b0)
+		c010 := texel(r0, g1, b0)
+		c110 := texel(r1, g1, b0)
+		c001 := texel(r0, g0, b1)
+		c101 := texel(r1, g0, b1)
+		c011 := texel(r0, g1, b1)
+		c111 := texel(r1, g1, b1)
+
+		var out [4]float64
+		for ch := range 3 {
+			c00 := c000[ch] + (c100[ch]-c000[ch])*fr
+			c10 := c010[ch] + (c110[ch]-c010[ch])*fr
+			c01 := c001[ch] + (c101[ch]-c001[ch])*fr
+			c11 := c011[ch] + (c111[ch]-c011[ch])*fr
+			v0 := c00 + (c10-c00)*fg
+			v1 := c01 + (c11-c01)*fg
+			graded := clamp01(v0+(v1-v0)*fb) * ca
+			out[ch] = clampRange(c[ch]+(graded-c[ch])*intensity, 0, ca)
+		}
+		out[3] = ca
+		return out
+	}
+}
+
+func prepareColorMatrixRef(in Input, u core.Uniforms) func(x, y float64) [4]float64 {
+	at := in.at
+	amt := Float(u, "Amount")
+	if !(amt > 0) {
+		return at
+	}
+	if amt > 1 {
+		amt = 1
+	}
+	r0 := finiteVec4CPU(vector(u, "Row0", 4))
+	r1 := finiteVec4CPU(vector(u, "Row1", 4))
+	r2 := finiteVec4CPU(vector(u, "Row2", 4))
+	r3 := finiteVec4CPU(vector(u, "Row3", 4))
+	off := finiteVec4CPU(vector(u, "Offset", 4))
+	return func(x, y float64) [4]float64 {
+		c := at(x, y)
+		a := clamp01(c[3])
+		var sr, sg, sb float64
+		if a > 0.00001 {
+			invA := 1.0 / a
+			sr = clamp01(c[0] * invA)
+			sg = clamp01(c[1] * invA)
+			sb = clamp01(c[2] * invA)
+		}
+		outR := clamp01(r0[0]*sr + r0[1]*sg + r0[2]*sb + r0[3]*a + off[0])
+		outG := clamp01(r1[0]*sr + r1[1]*sg + r1[2]*sb + r1[3]*a + off[1])
+		outB := clamp01(r2[0]*sr + r2[1]*sg + r2[2]*sb + r2[3]*a + off[2])
+		outA := clamp01(r3[0]*sr + r3[1]*sg + r3[2]*sb + r3[3]*a + off[3])
+		return [4]float64{
+			c[0] + (outR*outA-c[0])*amt,
+			c[1] + (outG*outA-c[1])*amt,
+			c[2] + (outB*outA-c[2])*amt,
+			c[3] + (outA-c[3])*amt,
+		}
+	}
+}
+
+func prepareBloomExtractRef(in Input, u core.Uniforms) func(x, y float64) [4]float64 {
+	w, h := in.w, in.h
+	if !(w > 0 && h > 0) {
+		return func(_, _ float64) [4]float64 { return [4]float64{} }
+	}
+	at := in.at
+	t := clampRange(Float(u, "Threshold"), 0, 1)
+	sk := clampRange(Float(u, "SoftKnee"), 0, 1)
+	knee := sk * t
+	maxX, maxY := math.Max(w-0.5, 0.5), math.Max(h-0.5, 0.5)
+	return func(x, y float64) [4]float64 {
+		xm := clampRange(x-0.5, 0.5, maxX)
+		xp := clampRange(x+0.5, 0.5, maxX)
+		ym := clampRange(y-0.5, 0.5, maxY)
+		yp := clampRange(y+0.5, 0.5, maxY)
+		s1 := extractBrightCPU(at(xm, ym), t, knee)
+		s2 := extractBrightCPU(at(xp, ym), t, knee)
+		s3 := extractBrightCPU(at(xm, yp), t, knee)
+		s4 := extractBrightCPU(at(xp, yp), t, knee)
+		alpha := clamp01((s1[3] + s2[3] + s3[3] + s4[3]) * 0.25)
+		return [4]float64{
+			clampRange((s1[0]+s2[0]+s3[0]+s4[0])*0.25, 0, alpha),
+			clampRange((s1[1]+s2[1]+s3[1]+s4[1])*0.25, 0, alpha),
+			clampRange((s1[2]+s2[2]+s3[2]+s4[2])*0.25, 0, alpha),
+			alpha,
+		}
+	}
+}
+
+func prepareBloomUpsampleRef(in Input, u core.Uniforms) func(x, y float64) [4]float64 {
+	w, h := in.w, in.h
+	if !(w > 0 && h > 0) {
+		return func(_, _ float64) [4]float64 { return [4]float64{} }
+	}
+	at := in.at
+	off := Float(u, "Offset")
+	if !(off > 0) || !(off < 1e30) {
+		off = 1
+	}
+	if off > bloomMaxRadius {
+		off = bloomMaxRadius
+	}
+	sc := Float(u, "Scatter")
+	if !(sc > 0) || !(sc < 1e30) {
+		sc = 0.65
+	}
+	if sc > 1 {
+		sc = 1
+	}
+	maxX, maxY := math.Max(w-0.5, 0.5), math.Max(h-0.5, 0.5)
+	tw, th := in.tw, in.th
+	hasTex := tw > 0 && th > 0 && in.texAt != nil
+	texAt := in.texAt
+	tmaxX, tmaxY := math.Max(tw-0.5, 0.5), math.Max(th-0.5, 0.5)
+	scaleX, scaleY := tw/w, th/h
+	return func(x, y float64) [4]float64 {
+		xc := clampRange(x, 0.5, maxX)
+		yc := clampRange(y, 0.5, maxY)
+		xm := clampRange(x-off, 0.5, maxX)
+		xp := clampRange(x+off, 0.5, maxX)
+		ym := clampRange(y-off, 0.5, maxY)
+		yp := clampRange(y+off, 0.5, maxY)
+
+		c0 := at(xc, yc)
+		a0, a1, a2, a3 := at(xm, yc), at(xp, yc), at(xc, ym), at(xc, yp)
+		d0, d1, d2, d3 := at(xm, ym), at(xp, ym), at(xm, yp), at(xp, yp)
+
+		up0 := (c0[0]*4 + (a0[0]+a1[0]+a2[0]+a3[0])*2 + d0[0] + d1[0] + d2[0] + d3[0]) * 0.0625
+		up1 := (c0[1]*4 + (a0[1]+a1[1]+a2[1]+a3[1])*2 + d0[1] + d1[1] + d2[1] + d3[1]) * 0.0625
+		up2 := (c0[2]*4 + (a0[2]+a1[2]+a2[2]+a3[2])*2 + d0[2] + d1[2] + d2[2] + d3[2]) * 0.0625
+		up3 := (c0[3]*4 + (a0[3]+a1[3]+a2[3]+a3[3])*2 + d0[3] + d1[3] + d2[3] + d3[3]) * 0.0625
+
+		var base [4]float64
+		if hasTex {
+			base = texAt(clampRange(x*scaleX, 0.5, tmaxX), clampRange(y*scaleY, 0.5, tmaxY))
+		}
+		alpha := clamp01(base[3] + up3*sc)
+		return [4]float64{
+			clampRange(base[0]+up0*sc, 0, alpha),
+			clampRange(base[1]+up1*sc, 0, alpha),
+			clampRange(base[2]+up2*sc, 0, alpha),
+			alpha,
+		}
+	}
+}
+
+func prepareBloomCompositeRef(in Input, u core.Uniforms) func(x, y float64) [4]float64 {
+	at := in.at
+	intensity := Float(u, "Intensity")
+	w, h := in.w, in.h
+	tw, th := in.tw, in.th
+	if !(intensity > 0) || !(w > 0 && h > 0) || !(tw > 0 && th > 0) || in.texAt == nil {
+		return at
+	}
+	if intensity > bloomMaxIntensity {
+		intensity = bloomMaxIntensity
+	}
+	texAt := in.texAt
+	tmaxX, tmaxY := math.Max(tw-0.5, 0.5), math.Max(th-0.5, 0.5)
+	scaleX, scaleY := tw/w, th/h
+	return func(x, y float64) [4]float64 {
+		c := at(x, y)
+		sx, sy := x*scaleX-0.5, y*scaleY-0.5
+		x0, y0 := math.Floor(sx), math.Floor(sy)
+		fx, fy := sx-x0, sy-y0
+		x0c, x1c := clampRange(x0+0.5, 0.5, tmaxX), clampRange(x0+1.5, 0.5, tmaxX)
+		y0c, y1c := clampRange(y0+0.5, 0.5, tmaxY), clampRange(y0+1.5, 0.5, tmaxY)
+		c00 := texAt(x0c, y0c)
+		c10 := texAt(x1c, y0c)
+		c01 := texAt(x0c, y1c)
+		c11 := texAt(x1c, y1c)
+		g0 := (c00[0] + (c10[0]-c00[0])*fx + ((c01[0]+(c11[0]-c01[0])*fx)-(c00[0]+(c10[0]-c00[0])*fx))*fy) * intensity
+		g1 := (c00[1] + (c10[1]-c00[1])*fx + ((c01[1]+(c11[1]-c01[1])*fx)-(c00[1]+(c10[1]-c00[1])*fx))*fy) * intensity
+		g2 := (c00[2] + (c10[2]-c00[2])*fx + ((c01[2]+(c11[2]-c01[2])*fx)-(c00[2]+(c10[2]-c00[2])*fx))*fy) * intensity
+		g3 := (c00[3] + (c10[3]-c00[3])*fx + ((c01[3]+(c11[3]-c01[3])*fx)-(c00[3]+(c10[3]-c00[3])*fx))*fy) * intensity
+		alpha := clamp01(c[3] + g3)
+		return [4]float64{
+			math.Min(c[0]+g0, alpha),
+			math.Min(c[1]+g1, alpha),
+			math.Min(c[2]+g2, alpha),
+			alpha,
+		}
 	}
 }
 

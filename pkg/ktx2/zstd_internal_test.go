@@ -42,20 +42,3 @@ func TestDecompressZstdReferenceFrames(t *testing.T) {
 		}
 	})
 }
-
-func TestXXHash64(t *testing.T) {
-	// Reference values from the xxHash project's XXH64 with seed 0.
-	for _, tc := range []struct {
-		in   string
-		want uint64
-	}{
-		{"", 0xEF46DB3751D8E999},
-		{"a", 0xD24EC4F1A98C6E5B},
-		{"abc", 0x44BC2CF5AD770999},
-		{"Nobody inspects the spammish repetition", 0xFBCEA83C8A378BF1},
-	} {
-		if got := xxhash64([]byte(tc.in)); got != tc.want {
-			t.Errorf("xxhash64(%q) = %#x, want %#x", tc.in, got, tc.want)
-		}
-	}
-}

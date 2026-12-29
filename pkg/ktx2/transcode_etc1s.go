@@ -138,6 +138,47 @@ type etc1sLevelBlocks struct {
 	etc1EpHdr   []uint64
 }
 
+func (gd *basisLZGlobalData) ensureTranscodeCache() ([]etc1sSelectorMeta, []uint64) {
+	gd.transcodeCacheOnce.Do(func() {
+		ensureETC1STables()
+		selMeta := make([]etc1sSelectorMeta, len(gd.selectors))
+		for i, sel := range gd.selectors {
+			w := etc1sRowToETC1[0][sel.rows[0]] |
+				etc1sRowToETC1[1][sel.rows[1]] |
+				etc1sRowToETC1[2][sel.rows[2]] |
+				etc1sRowToETC1[3][sel.rows[3]]
+			minS, maxS := uint8(3), uint8(0)
+			for y := range 4 {
+				rb := sel.rows[y]
+				for x := range 4 {
+					s := (rb >> (x * 2)) & 3
+					if s < minS {
+						minS = s
+					}
+					if s > maxS {
+						maxS = s
+					}
+				}
+			}
+			selMeta[i] = etc1sSelectorMeta{minSel: minS, maxSel: maxS, etc1Word: w}
+		}
+
+		etc1EpHdr := make([]uint64, len(gd.endpoints))
+		for i, ep := range gd.endpoints {
+			r5 := uint64(ep.color5[0])
+			g5 := uint64(ep.color5[1])
+			b5 := uint64(ep.color5[2])
+			cw := uint64(ep.inten)
+			// Differential ETC1 block (diff=1, flip=0, dR=dG=dB=0, cw1=cw2=inten).
+			etc1EpHdr[i] = (r5 << 59) | (g5 << 51) | (b5 << 43) | (cw << 37) | (cw << 34) | (1 << 33)
+		}
+
+		gd.selMeta = selMeta
+		gd.etc1EpHdr = etc1EpHdr
+	})
+	return gd.selMeta, gd.etc1EpHdr
+}
+
 // decodeETC1SLevelBlocks decodes the block references of every layer of level back to back, as the level's transcoded blocks lie, with alpha blocks only when every layer has an alpha slice.
 func (t *Texture) decodeETC1SLevelBlocks(level int) (*etc1sLevelBlocks, error) {
 	ensureETC1STables()
@@ -163,38 +204,7 @@ func (t *Texture) decodeETC1SLevelBlocks(level int) (*etc1sLevelBlocks, error) {
 		}
 	}
 
-	selMeta := make([]etc1sSelectorMeta, len(gd.selectors))
-	for i, sel := range gd.selectors {
-		w := etc1sRowToETC1[0][sel.rows[0]] |
-			etc1sRowToETC1[1][sel.rows[1]] |
-			etc1sRowToETC1[2][sel.rows[2]] |
-			etc1sRowToETC1[3][sel.rows[3]]
-		minS, maxS := uint8(3), uint8(0)
-		for y := range 4 {
-			rb := sel.rows[y]
-			for x := range 4 {
-				s := (rb >> (x * 2)) & 3
-				if s < minS {
-					minS = s
-				}
-				if s > maxS {
-					maxS = s
-				}
-			}
-		}
-		selMeta[i] = etc1sSelectorMeta{minSel: minS, maxSel: maxS, etc1Word: w}
-	}
-
-	etc1EpHdr := make([]uint64, len(gd.endpoints))
-	for i, ep := range gd.endpoints {
-		r5 := uint64(ep.color5[0])
-		g5 := uint64(ep.color5[1])
-		b5 := uint64(ep.color5[2])
-		cw := uint64(ep.inten)
-		// Differential ETC1 block (diff=1, flip=0, dR=dG=dB=0, cw1=cw2=inten).
-		etc1EpHdr[i] = (r5 << 59) | (g5 << 51) | (b5 << 43) | (cw << 37) | (cw << 34) | (1 << 33)
-	}
-
+	selMeta, etc1EpHdr := gd.ensureTranscodeCache()
 	return &etc1sLevelBlocks{
 		gd:          gd,
 		rgbBlocks:   rgbBlocks,

@@ -909,6 +909,28 @@ func (s *NURBSSurface) evalUV(uNorm, vNorm float64, wantDerivs bool) (pos, dU, d
 	baseV := spanV - pV
 
 	var ax, ay, az, w float64
+	if !wantDerivs {
+		for a := 0; a <= pU; a++ {
+			rowOff := (baseU+a)*s.numV + baseV
+			var rx, ry, rz, rw float64
+			for b := 0; b <= pV; b++ {
+				pt := s.pw[rowOff+b]
+				nb := nv0[b]
+				rx += nb * pt.x
+				ry += nb * pt.y
+				rz += nb * pt.z
+				rw += nb * pt.w
+			}
+			na := nu0[a]
+			ax += na * rx
+			ay += na * ry
+			az += na * rz
+			w += na * rw
+		}
+		invW := 1.0 / w
+		return vec3f64{ax * invW, ay * invW, az * invW}, vec3f64{}, vec3f64{}
+	}
+
 	var aux, auy, auz, wu float64
 	var avx, avy, avz, wv float64
 
@@ -919,42 +941,34 @@ func (s *NURBSSurface) evalUV(uNorm, vNorm float64, wantDerivs bool) (pos, dU, d
 		for b := 0; b <= pV; b++ {
 			pt := s.pw[rowOff+b]
 			nb := nv0[b]
+			dnb := nv1[b]
 			rx += nb * pt.x
 			ry += nb * pt.y
 			rz += nb * pt.z
 			rw += nb * pt.w
-			if wantDerivs {
-				dnb := nv1[b]
-				rvx += dnb * pt.x
-				rvy += dnb * pt.y
-				rvz += dnb * pt.z
-				rwv += dnb * pt.w
-			}
+			rvx += dnb * pt.x
+			rvy += dnb * pt.y
+			rvz += dnb * pt.z
+			rwv += dnb * pt.w
 		}
 		na := nu0[a]
+		dna := nu1[a]
 		ax += na * rx
 		ay += na * ry
 		az += na * rz
 		w += na * rw
-		if wantDerivs {
-			dna := nu1[a]
-			aux += dna * rx
-			auy += dna * ry
-			auz += dna * rz
-			wu += dna * rw
-
-			avx += na * rvx
-			avy += na * rvy
-			avz += na * rvz
-			wv += na * rwv
-		}
+		aux += dna * rx
+		auy += dna * ry
+		auz += dna * rz
+		wu += dna * rw
+		avx += na * rvx
+		avy += na * rvy
+		avz += na * rvz
+		wv += na * rwv
 	}
 
 	invW := 1.0 / w
 	pos = vec3f64{ax * invW, ay * invW, az * invW}
-	if !wantDerivs {
-		return pos, vec3f64{}, vec3f64{}
-	}
 	dU = vec3f64{
 		(aux - wu*pos.x) * invW,
 		(auy - wu*pos.y) * invW,

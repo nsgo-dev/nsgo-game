@@ -143,29 +143,30 @@ func (b AABB) Transform(m Mat4) AABB {
 		return AABBEmpty()
 	}
 	if m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1 {
-		var lo, hi [3]float32
-		for r := range 3 {
-			lo[r] = m[12+r]
-			hi[r] = m[12+r]
+		minX, minY, minZ := b.Min.X, b.Min.Y, b.Min.Z
+		maxX, maxY, maxZ := b.Max.X, b.Max.Y, b.Max.Z
 
-			ax := m[r] * b.Min.X
-			bx := m[r] * b.Max.X
-			lo[r] += min(ax, bx)
-			hi[r] += max(ax, bx)
+		ax0, bx0 := m[0]*minX, m[0]*maxX
+		ay0, by0 := m[4]*minY, m[4]*maxY
+		az0, bz0 := m[8]*minZ, m[8]*maxZ
+		loX := m[12] + min(ax0, bx0) + min(ay0, by0) + min(az0, bz0)
+		hiX := m[12] + max(ax0, bx0) + max(ay0, by0) + max(az0, bz0)
 
-			ay := m[4+r] * b.Min.Y
-			by := m[4+r] * b.Max.Y
-			lo[r] += min(ay, by)
-			hi[r] += max(ay, by)
+		ax1, bx1 := m[1]*minX, m[1]*maxX
+		ay1, by1 := m[5]*minY, m[5]*maxY
+		az1, bz1 := m[9]*minZ, m[9]*maxZ
+		loY := m[13] + min(ax1, bx1) + min(ay1, by1) + min(az1, bz1)
+		hiY := m[13] + max(ax1, bx1) + max(ay1, by1) + max(az1, bz1)
 
-			az := m[8+r] * b.Min.Z
-			bz := m[8+r] * b.Max.Z
-			lo[r] += min(az, bz)
-			hi[r] += max(az, bz)
-		}
+		ax2, bx2 := m[2]*minX, m[2]*maxX
+		ay2, by2 := m[6]*minY, m[6]*maxY
+		az2, bz2 := m[10]*minZ, m[10]*maxZ
+		loZ := m[14] + min(ax2, bx2) + min(ay2, by2) + min(az2, bz2)
+		hiZ := m[14] + max(ax2, bx2) + max(ay2, by2) + max(az2, bz2)
+
 		return AABB{
-			Min: Vec3{lo[0], lo[1], lo[2]},
-			Max: Vec3{hi[0], hi[1], hi[2]},
+			Min: Vec3{loX, loY, loZ},
+			Max: Vec3{hiX, hiY, hiZ},
 		}
 	}
 
@@ -609,7 +610,7 @@ func (r Ray) IntersectSphere(s Sphere) (t float32, hit bool) {
 func (r Ray) IntersectPlane(p Plane) (t float32, hit bool) {
 	denom := p.Normal.Dot(r.Dir)
 	// Parallel when the angle is negligible, measured relative to the vector lengths, so a short ray direction or a tiny normal still hits (#546).
-	if absf(denom) <= 1e-7*p.Normal.Len()*r.Dir.Len() || denom == 0 {
+	if denom == 0 || float64(denom)*float64(denom) <= 1e-14*float64(p.Normal.LenSq())*float64(r.Dir.LenSq()) {
 		return 0, false
 	}
 	t = -(p.Normal.Dot(r.Origin) + p.D) / denom
@@ -629,7 +630,7 @@ func (r Ray) IntersectTriangle(v0, v1, v2 Vec3) (t, u, v float32, hit bool) {
 	h := r.Dir.Cross(e2)
 	det := e1.Dot(h)
 	// The parallel test is relative to |e1| |e2| |dir|: an absolute cutoff missed small triangles and rays with short directions (#546).
-	if absf(det) <= 1e-7*e1.Len()*e2.Len()*r.Dir.Len() || det == 0 {
+	if det == 0 || float64(det)*float64(det) <= 1e-14*float64(e1.LenSq())*float64(e2.LenSq())*float64(r.Dir.LenSq()) {
 		return 0, 0, 0, false
 	}
 	invDet := 1 / det
@@ -720,8 +721,9 @@ func planeFromVec4(v Vec4) Plane {
 
 // ContainsPoint reports whether p lies inside or on the boundary of f.
 func (f Frustum) ContainsPoint(p Vec3) bool {
-	for _, plane := range f.Planes {
-		if plane.SignedDist(p) < -plane.tolerance() {
+	for i := range 6 {
+		plane := &f.Planes[i]
+		if plane.Normal.X*p.X+plane.Normal.Y*p.Y+plane.Normal.Z*p.Z+plane.D < -plane.tolerance() {
 			return false
 		}
 	}
@@ -738,8 +740,9 @@ func (f Frustum) IntersectsSphere(s Sphere) bool {
 	if s.Radius < 0 {
 		return false
 	}
-	for _, plane := range f.Planes {
-		if plane.SignedDist(s.Center) < -s.Radius-plane.tolerance() {
+	for i := range 6 {
+		plane := &f.Planes[i]
+		if plane.Normal.X*s.Center.X+plane.Normal.Y*s.Center.Y+plane.Normal.Z*s.Center.Z+plane.D < -s.Radius-plane.tolerance() {
 			return false
 		}
 	}
@@ -752,7 +755,8 @@ func (f Frustum) IntersectsAABB(b AABB) bool {
 	if b.Empty() {
 		return false
 	}
-	for _, plane := range f.Planes {
+	for i := range 6 {
+		plane := &f.Planes[i]
 		px := b.Min.X
 		if plane.Normal.X >= 0 {
 			px = b.Max.X
@@ -765,7 +769,7 @@ func (f Frustum) IntersectsAABB(b AABB) bool {
 		if plane.Normal.Z >= 0 {
 			pz = b.Max.Z
 		}
-		if plane.SignedDist(Vec3{px, py, pz}) < -plane.tolerance() {
+		if plane.Normal.X*px+plane.Normal.Y*py+plane.Normal.Z*pz+plane.D < -plane.tolerance() {
 			return false
 		}
 	}

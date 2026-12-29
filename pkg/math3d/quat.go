@@ -453,30 +453,57 @@ func (t Transform) Inverse() Transform {
 
 // InverseMat4 returns the exact inverse of t.ToMat4(), S⁻¹·R⁻¹·T⁻¹, built in closed form rather than by general 4x4 inversion, and true. It is right for every transform, including the non-uniform scale with rotation that [Transform.Inverse] cannot represent. It returns the zero matrix and false when a scale component is zero, a component of t is not finite, or the inverse overflows float32 (a subnormal scale).
 func (t Transform) InverseMat4() (Mat4, bool) {
-	s, q := t.Scale, t.Rot
-	rotFinite := (Vec3{q.X, q.Y, q.Z}).IsFinite() && !math.IsNaN(float64(q.W)) && !math.IsInf(float64(q.W), 0)
-	if s.X == 0 || s.Y == 0 || s.Z == 0 || !s.IsFinite() || !t.Pos.IsFinite() || !rotFinite {
+	s, q, p := t.Scale, t.Rot, t.Pos
+	if s.X == 0 || s.Y == 0 || s.Z == 0 ||
+		!s.IsFinite() || !p.IsFinite() ||
+		!isFinite32(q.X) || !isFinite32(q.Y) || !isFinite32(q.Z) || !isFinite32(q.W) {
 		return Mat4{}, false
 	}
-	r := q.ToMat3()
-	invScale := [3]float32{1 / s.X, 1 / s.Y, 1 / s.Z}
-	var m Mat4
-	for i := range 3 {
-		// Row i of S⁻¹·Rᵀ is column i of R divided by scale i.
-		row := r.Col(i).Scale(invScale[i])
-		m[i] = row.X
-		m[4+i] = row.Y
-		m[8+i] = row.Z
-		m[12+i] = -row.Dot(t.Pos)
-	}
-	m[15] = 1
-	// A subnormal scale component overflows 1/s to Inf, and a huge position times a large 1/s can too; the contract is the zero matrix and false, never Inf entries.
-	for _, v := range m {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-			return Mat4{}, false
+
+	var r00, r10, r20 float32
+	var r01, r11, r21 float32
+	var r02, r12, r22 float32
+	lsq := q.X*q.X + q.Y*q.Y + q.Z*q.Z + q.W*q.W
+	if lsq == 0 {
+		r00, r11, r22 = 1, 1, 1
+	} else {
+		x, y, z, w := q.X, q.Y, q.Z, q.W
+		if lsq != 1 {
+			invL := 1 / sqrtf(lsq)
+			x *= invL
+			y *= invL
+			z *= invL
+			w *= invL
 		}
+		xx, yy, zz := x*x, y*y, z*z
+		xy, xz, yz := x*y, x*z, y*z
+		wx, wy, wz := w*x, w*y, w*z
+		r00, r10, r20 = 1-2*(yy+zz), 2*(xy+wz), 2*(xz-wy)
+		r01, r11, r21 = 2*(xy-wz), 1-2*(xx+zz), 2*(yz+wx)
+		r02, r12, r22 = 2*(xz+wy), 2*(yz-wx), 1-2*(xx+yy)
 	}
-	return m, true
+
+	invSX, invSY, invSZ := 1/s.X, 1/s.Y, 1/s.Z
+	m0, m4, m8 := r00*invSX, r10*invSX, r20*invSX
+	m1, m5, m9 := r01*invSY, r11*invSY, r21*invSY
+	m2, m6, m10 := r02*invSZ, r12*invSZ, r22*invSZ
+	m12 := -(m0*p.X + m4*p.Y + m8*p.Z)
+	m13 := -(m1*p.X + m5*p.Y + m9*p.Z)
+	m14 := -(m2*p.X + m6*p.Y + m10*p.Z)
+
+	// A subnormal scale component overflows 1/s to Inf, and a huge position times a large 1/s can too; the contract is the zero matrix and false, never Inf entries.
+	if !isFinite32(m0) || !isFinite32(m1) || !isFinite32(m2) ||
+		!isFinite32(m4) || !isFinite32(m5) || !isFinite32(m6) ||
+		!isFinite32(m8) || !isFinite32(m9) || !isFinite32(m10) ||
+		!isFinite32(m12) || !isFinite32(m13) || !isFinite32(m14) {
+		return Mat4{}, false
+	}
+	return Mat4{
+		m0, m1, m2, 0,
+		m4, m5, m6, 0,
+		m8, m9, m10, 0,
+		m12, m13, m14, 1,
+	}, true
 }
 
 func safeInv(x float32) float32 {

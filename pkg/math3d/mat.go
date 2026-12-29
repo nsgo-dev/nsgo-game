@@ -60,14 +60,23 @@ func (m Mat3) Row(row int) Vec3 {
 
 // Mul returns the matrix product m * b.
 func (m Mat3) Mul(b Mat3) Mat3 {
-	var out Mat3
-	for c := range 3 {
-		b0, b1, b2 := b[c*3], b[c*3+1], b[c*3+2]
-		out[c*3+0] = m[0]*b0 + m[3]*b1 + m[6]*b2
-		out[c*3+1] = m[1]*b0 + m[4]*b1 + m[7]*b2
-		out[c*3+2] = m[2]*b0 + m[5]*b1 + m[8]*b2
+	m0, m1, m2 := m[0], m[1], m[2]
+	m3, m4, m5 := m[3], m[4], m[5]
+	m6, m7, m8 := m[6], m[7], m[8]
+	b0, b1, b2 := b[0], b[1], b[2]
+	b3, b4, b5 := b[3], b[4], b[5]
+	b6, b7, b8 := b[6], b[7], b[8]
+	return Mat3{
+		m0*b0 + m3*b1 + m6*b2,
+		m1*b0 + m4*b1 + m7*b2,
+		m2*b0 + m5*b1 + m8*b2,
+		m0*b3 + m3*b4 + m6*b5,
+		m1*b3 + m4*b4 + m7*b5,
+		m2*b3 + m5*b4 + m8*b5,
+		m0*b6 + m3*b7 + m6*b8,
+		m1*b6 + m4*b7 + m7*b8,
+		m2*b6 + m5*b7 + m8*b8,
 	}
-	return out
 }
 
 // MulVec3 returns the column-vector product m * v.
@@ -184,15 +193,37 @@ func (m Mat4) Mat3() Mat3 { return Mat3FromMat4(m) }
 
 // Mul returns the matrix product m * b (applying b first, then m).
 func (m Mat4) Mul(b Mat4) Mat4 {
-	var out Mat4
-	for c := range 4 {
-		b0, b1, b2, b3 := b[c*4], b[c*4+1], b[c*4+2], b[c*4+3]
-		out[c*4+0] = m[0]*b0 + m[4]*b1 + m[8]*b2 + m[12]*b3
-		out[c*4+1] = m[1]*b0 + m[5]*b1 + m[9]*b2 + m[13]*b3
-		out[c*4+2] = m[2]*b0 + m[6]*b1 + m[10]*b2 + m[14]*b3
-		out[c*4+3] = m[3]*b0 + m[7]*b1 + m[11]*b2 + m[15]*b3
+	m0, m1, m2, m3 := m[0], m[1], m[2], m[3]
+	m4, m5, m6, m7 := m[4], m[5], m[6], m[7]
+	m8, m9, m10, m11 := m[8], m[9], m[10], m[11]
+	m12, m13, m14, m15 := m[12], m[13], m[14], m[15]
+
+	b0, b1, b2, b3 := b[0], b[1], b[2], b[3]
+	b4, b5, b6, b7 := b[4], b[5], b[6], b[7]
+	b8, b9, b10, b11 := b[8], b[9], b[10], b[11]
+	b12, b13, b14, b15 := b[12], b[13], b[14], b[15]
+
+	return Mat4{
+		m0*b0 + m4*b1 + m8*b2 + m12*b3,
+		m1*b0 + m5*b1 + m9*b2 + m13*b3,
+		m2*b0 + m6*b1 + m10*b2 + m14*b3,
+		m3*b0 + m7*b1 + m11*b2 + m15*b3,
+
+		m0*b4 + m4*b5 + m8*b6 + m12*b7,
+		m1*b4 + m5*b5 + m9*b6 + m13*b7,
+		m2*b4 + m6*b5 + m10*b6 + m14*b7,
+		m3*b4 + m7*b5 + m11*b6 + m15*b7,
+
+		m0*b8 + m4*b9 + m8*b10 + m12*b11,
+		m1*b8 + m5*b9 + m9*b10 + m13*b11,
+		m2*b8 + m6*b9 + m10*b10 + m14*b11,
+		m3*b8 + m7*b9 + m11*b10 + m15*b11,
+
+		m0*b12 + m4*b13 + m8*b14 + m12*b15,
+		m1*b12 + m5*b13 + m9*b14 + m13*b15,
+		m2*b12 + m6*b13 + m10*b14 + m14*b15,
+		m3*b12 + m7*b13 + m11*b14 + m15*b15,
 	}
-	return out
 }
 
 // MulVec4 returns the column-vector product m * v.
@@ -265,6 +296,45 @@ func (m Mat4) Det() float32 {
 
 // Inverse returns the inverse of m and true, or the zero matrix and false if m is singular.
 func (m Mat4) Inverse() (Mat4, bool) {
+	if m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1 {
+		a00, a10, a20 := float64(m[0]), float64(m[1]), float64(m[2])
+		a01, a11, a21 := float64(m[4]), float64(m[5]), float64(m[6])
+		a02, a12, a22 := float64(m[8]), float64(m[9]), float64(m[10])
+		tx, ty, tz := float64(m[12]), float64(m[13]), float64(m[14])
+
+		c00 := a11*a22 - a12*a21
+		c01 := -(a10*a22 - a12*a20)
+		c02 := a10*a21 - a11*a20
+
+		det := a00*c00 + a01*c01 + a02*c02
+		if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) {
+			return Mat4{}, false
+		}
+		invDet := 1.0 / det
+
+		r00 := c00 * invDet
+		r10 := c01 * invDet
+		r20 := c02 * invDet
+
+		r01 := -(a01*a22 - a02*a21) * invDet
+		r11 := (a00*a22 - a02*a20) * invDet
+		r21 := -(a00*a21 - a01*a20) * invDet
+
+		r02 := (a01*a12 - a02*a11) * invDet
+		r12 := -(a00*a12 - a02*a10) * invDet
+		r22 := (a00*a11 - a01*a10) * invDet
+
+		return Mat4{
+			float32(r00), float32(r10), float32(r20), 0,
+			float32(r01), float32(r11), float32(r21), 0,
+			float32(r02), float32(r12), float32(r22), 0,
+			float32(-(r00*tx + r01*ty + r02*tz)),
+			float32(-(r10*tx + r11*ty + r12*tz)),
+			float32(-(r20*tx + r21*ty + r22*tz)),
+			1,
+		}, true
+	}
+
 	a00, a10, a20, a30 := float64(m[0]), float64(m[1]), float64(m[2]), float64(m[3])
 	a01, a11, a21, a31 := float64(m[4]), float64(m[5]), float64(m[6]), float64(m[7])
 	a02, a12, a22, a32 := float64(m[8]), float64(m[9]), float64(m[10]), float64(m[11])
@@ -605,20 +675,32 @@ func OrthoNO(left, right, bottom, top, near, far float32) Mat4 {
 // TRS builds a model matrix from translation pos, rotation rot, and scale
 // in standard T * R * S order (scale first, then rotate, then translate).
 func TRS(pos Vec3, rot Quat, scale Vec3) Mat4 {
-	r := rot.ToMat4()
-	r[0] *= scale.X
-	r[1] *= scale.X
-	r[2] *= scale.X
-	r[4] *= scale.Y
-	r[5] *= scale.Y
-	r[6] *= scale.Y
-	r[8] *= scale.Z
-	r[9] *= scale.Z
-	r[10] *= scale.Z
-	r[12] = pos.X
-	r[13] = pos.Y
-	r[14] = pos.Z
-	return r
+	lsq := rot.X*rot.X + rot.Y*rot.Y + rot.Z*rot.Z + rot.W*rot.W
+	if lsq == 0 {
+		return Mat4{
+			scale.X, 0, 0, 0,
+			0, scale.Y, 0, 0,
+			0, 0, scale.Z, 0,
+			pos.X, pos.Y, pos.Z, 1,
+		}
+	}
+	x, y, z, w := rot.X, rot.Y, rot.Z, rot.W
+	if lsq != 1 {
+		invL := 1 / sqrtf(lsq)
+		x *= invL
+		y *= invL
+		z *= invL
+		w *= invL
+	}
+	xx, yy, zz := x*x, y*y, z*z
+	xy, xz, yz := x*y, x*z, y*z
+	wx, wy, wz := w*x, w*y, w*z
+	return Mat4{
+		(1 - 2*(yy+zz)) * scale.X, 2 * (xy + wz) * scale.X, 2 * (xz - wy) * scale.X, 0,
+		2 * (xy - wz) * scale.Y, (1 - 2*(xx+zz)) * scale.Y, 2 * (yz + wx) * scale.Y, 0,
+		2 * (xz + wy) * scale.Z, 2 * (yz - wx) * scale.Z, (1 - 2*(xx+yy)) * scale.Z, 0,
+		pos.X, pos.Y, pos.Z, 1,
+	}
 }
 
 // Decompose factors an affine TRS matrix into translation pos, unit rotation

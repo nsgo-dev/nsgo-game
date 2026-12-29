@@ -402,6 +402,10 @@ func initUASTCTables() {
 // astcEncodeISE128 encodes vals into out starting at bitOffset using ASTC BISE.
 func astcEncodeISE128(out *bits128, bitOffset int, quant uint8, vals []uint8) {
 	ensureUASTCTables()
+	astcEncodeISE128Ready(out, bitOffset, quant, vals)
+}
+
+func astcEncodeISE128Ready(out *bits128, bitOffset int, quant uint8, vals []uint8) {
 	q := astcQuantTable[quant]
 	nbits := uint(q.bits)
 	pos := uint(bitOffset)
@@ -482,6 +486,10 @@ type uastcParsed struct {
 func parseUASTCBlock(block []byte, p *uastcParsed) bool {
 	// The mode table is the only one read here; every decode and transcode path parses through this function, so initializing it here covers callers that never transcode (#4045).
 	ensureUASTCTables()
+	return parseUASTCBlockReady(block, p)
+}
+
+func parseUASTCBlockReady(block []byte, p *uastcParsed) bool {
 	if len(block) < 16 {
 		return false
 	}
@@ -905,8 +913,12 @@ func writeASTCVoidExtent(dst []byte, r, g, b, a uint8) {
 
 func transcodeUASTCBlockToASTC(src, dst []byte) {
 	ensureUASTCTables()
+	transcodeUASTCBlockToASTCReady(src, dst)
+}
+
+func transcodeUASTCBlockToASTCReady(src, dst []byte) {
 	var p uastcParsed
-	if !parseUASTCBlock(src, &p) {
+	if !parseUASTCBlockReady(src, &p) {
 		writeASTCVoidExtent(dst, 255, 0, 255, 255)
 		return
 	}
@@ -964,7 +976,7 @@ func transcodeUASTCBlockToASTC(src, dst []byte) {
 		out.write(uint(128-int(m.weightBits)-2), 2, uint32(p.csel))
 	}
 
-	astcEncodeISE128(&out, colorStart, m.colorQuant, p.rawEP[:p.numEP])
+	astcEncodeISE128Ready(&out, colorStart, m.colorQuant, p.rawEP[:p.numEP])
 
 	var wBits bits128
 	wbits := uint(p.wbits)
@@ -1024,6 +1036,10 @@ func transcodeUASTCBlockToASTC(src, dst []byte) {
 
 func writeBC7Mode5Solid(dst []byte, c [4]uint8) {
 	ensureUASTCTables()
+	writeBC7Mode5SolidReady(dst, c)
+}
+
+func writeBC7Mode5SolidReady(dst []byte, c [4]uint8) {
 	rPair := bc7Mode5Solid[c[0]]
 	gPair := bc7Mode5Solid[c[1]]
 	bPair := bc7Mode5Solid[c[2]]
@@ -1355,13 +1371,17 @@ func writeBC7Mode7Direct(dst []byte, part uint16, ep [2][2][4]uint8, w [16]uint8
 
 func transcodeUASTCBlockToBC7(src, dst []byte) {
 	ensureUASTCTables()
+	transcodeUASTCBlockToBC7Ready(src, dst)
+}
+
+func transcodeUASTCBlockToBC7Ready(src, dst []byte) {
 	var p uastcParsed
-	if !parseUASTCBlock(src, &p) {
-		writeBC7Mode5Solid(dst, [4]uint8{255, 0, 255, 255})
+	if !parseUASTCBlockReady(src, &p) {
+		writeBC7Mode5SolidReady(dst, [4]uint8{255, 0, 255, 255})
 		return
 	}
 	if p.mode == 8 {
-		writeBC7Mode5Solid(dst, p.solidRGBA)
+		writeBC7Mode5SolidReady(dst, p.solidRGBA)
 		return
 	}
 
@@ -2226,7 +2246,7 @@ func encodeEACAlphaFast(dst []byte, pix *[16][4]uint8) {
 
 func transcodeUASTCBlockToETC2RGB(src, dst []byte, srgb bool) {
 	var p uastcParsed
-	if !parseUASTCBlock(src, &p) {
+	if !parseUASTCBlockReady(src, &p) {
 		binary.BigEndian.PutUint64(dst[0:8], encodeETC2SolidWord(255, 0, 255))
 		return
 	}
@@ -2241,7 +2261,7 @@ func transcodeUASTCBlockToETC2RGB(src, dst []byte, srgb bool) {
 
 func transcodeUASTCBlockToETC2RGBA(src, dst []byte, srgb bool) {
 	var p uastcParsed
-	if !parseUASTCBlock(src, &p) {
+	if !parseUASTCBlockReady(src, &p) {
 		clear(dst[0:8])
 		dst[0] = 255
 		binary.BigEndian.PutUint64(dst[8:16], encodeETC2SolidWord(255, 0, 255))
@@ -2272,12 +2292,12 @@ func transcodeUASTCBlocksRange(src, dst []byte, target Format, startBlock, endBl
 	case FormatASTC4x4:
 		for blk := startBlock; blk < endBlock; blk++ {
 			off := blk * 16
-			transcodeUASTCBlockToASTC(src[off:off+16], dst[off:off+16])
+			transcodeUASTCBlockToASTCReady(src[off:off+16], dst[off:off+16])
 		}
 	case FormatBC7:
 		for blk := startBlock; blk < endBlock; blk++ {
 			off := blk * 16
-			transcodeUASTCBlockToBC7(src[off:off+16], dst[off:off+16])
+			transcodeUASTCBlockToBC7Ready(src[off:off+16], dst[off:off+16])
 		}
 	case FormatBC1:
 		for blk := startBlock; blk < endBlock; blk++ {
