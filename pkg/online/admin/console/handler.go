@@ -2,7 +2,6 @@ package console
 
 import (
 	"bytes"
-	"compress/gzip"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/klauspost/compress/gzip"
 )
 
 // Prefix is the path the console is served under on an admin listener.
@@ -181,7 +182,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "internal error", http.StatusInternalServerError)
 				return
 			}
-			if data, err = io.ReadAll(zr); err != nil {
+			data, err = io.ReadAll(zr)
+			_ = zr.Close()
+			if err != nil {
 				http.Error(w, "internal error", http.StatusInternalServerError)
 				return
 			}

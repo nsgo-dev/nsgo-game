@@ -47,15 +47,16 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 	if opt.Background != (color.RGBA{}) {
-		for y := 0; y < height; y++ {
-			row := dst.Pix[y*dst.Stride:]
-			for x := 0; x < width; x++ {
-				off := x * 4
-				row[off] = opt.Background.R
-				row[off+1] = opt.Background.G
-				row[off+2] = opt.Background.B
-				row[off+3] = opt.Background.A
-			}
+		row0 := dst.Pix[:width*4]
+		for x := range width {
+			off := x * 4
+			row0[off] = opt.Background.R
+			row0[off+1] = opt.Background.G
+			row0[off+2] = opt.Background.B
+			row0[off+3] = opt.Background.A
+		}
+		for y := 1; y < height; y++ {
+			copy(dst.Pix[y*dst.Stride:y*dst.Stride+width*4], row0)
 		}
 	}
 
@@ -99,9 +100,9 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 	var curSub []pathPt
 	var closedPt pathPt
 	hasClosedPt := false
-	decoded := make(map[string]image.Image)
-	offscreens := make(map[offscreenKey]image.Image)
-	shadedImages := make(map[shadeKey]shaded)
+	var decoded map[string]image.Image
+	var offscreens map[offscreenKey]image.Image
+	var shadedImages map[shadeKey]shaded
 
 	// shade returns img as op's program draws it, the offset to add to a source coordinate in img's pixels to sample the result, and whether it shaded img. An op without a program, or with one that has no CPU reference, gets img unshifted; the latter is reported.
 	shade := func(op *core.DrawOp, src *core.ImageSource, img image.Image) (image.Image, image.Point, bool) {
@@ -114,6 +115,9 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			if sh, ok = shadeImage(op.Shader, img); !ok {
 				rep.unshaded(op.Kind)
 				return img, image.Point{}, false
+			}
+			if shadedImages == nil {
+				shadedImages = make(map[shadeKey]shaded)
 			}
 			shadedImages[key] = sh
 		}
@@ -142,6 +146,9 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			}
 			scale := float64(src.Offscreen.EffectiveScale())
 			img := renderOps(pw, ph, src.Offscreen.Drawing, Options{Images: opt.Images}, scale, offscreenDepth+1, rep)
+			if offscreens == nil {
+				offscreens = make(map[offscreenKey]image.Image)
+			}
 			offscreens[key] = img
 			return img
 		}
@@ -149,15 +156,17 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			return src.Pixels
 		}
 		if len(src.Data) > 0 {
-			key := string(src.Data)
-			if img, ok := decoded[key]; ok {
+			if img, ok := decoded[string(src.Data)]; ok {
 				return img
 			}
 			img, _, err := image.Decode(bytes.NewReader(src.Data))
 			if err != nil {
 				return nil
 			}
-			decoded[key] = img
+			if decoded == nil {
+				decoded = make(map[string]image.Image)
+			}
+			decoded[string(src.Data)] = img
 			return img
 		}
 		if src.URI != "" && opt.Images != nil {
@@ -838,14 +847,65 @@ func fillTransformedRect(dst *image.RGBA, clip *clipMask, m affine, x, y, w, h f
 	minY = max(minY, cb.Min.Y)
 	maxX = min(maxX, cb.Max.X)
 	maxY = min(maxY, cb.Max.Y)
+	if minX >= maxX || minY >= maxY {
+		return
+	}
+	hasMaskBits := clip != nil && clip.bits != nil
+	x1, y1 := x+w, y+h
+	if src.grad == nil && composite == core.CompositeSourceOver {
+		if src.a >= 1 {
+			rb, gb, bb := toByte(src.r), toByte(src.g), toByte(src.b)
+			for py := minY; py < maxY; py++ {
+				cy := float64(py) + 0.5
+				row := dst.Pix[(py-b.Min.Y)*dst.Stride:]
+				for px := minX; px < maxX; px++ {
+					if hasMaskBits && !clip.contains(px, py) {
+						continue
+					}
+					lx, ly := inv.apply(float64(px)+0.5, cy)
+					if lx >= x && lx < x1 && ly >= y && ly < y1 {
+						off := (px - b.Min.X) * 4
+						row[off] = rb
+						row[off+1] = gb
+						row[off+2] = bb
+						row[off+3] = 255
+					}
+				}
+			}
+			return
+		}
+		if src.a <= 0 {
+			return
+		}
+		invA := 1 - src.a
+		sr, sg, sbVal, sa := src.r, src.g, src.b, src.a
+		for py := minY; py < maxY; py++ {
+			cy := float64(py) + 0.5
+			row := dst.Pix[(py-b.Min.Y)*dst.Stride:]
+			for px := minX; px < maxX; px++ {
+				if hasMaskBits && !clip.contains(px, py) {
+					continue
+				}
+				lx, ly := inv.apply(float64(px)+0.5, cy)
+				if lx >= x && lx < x1 && ly >= y && ly < y1 {
+					off := (px - b.Min.X) * 4
+					row[off] = toByte(sr + (float64(row[off])/255)*invA)
+					row[off+1] = toByte(sg + (float64(row[off+1])/255)*invA)
+					row[off+2] = toByte(sbVal + (float64(row[off+2])/255)*invA)
+					row[off+3] = toByte(sa + (float64(row[off+3])/255)*invA)
+				}
+			}
+		}
+		return
+	}
 	for py := minY; py < maxY; py++ {
 		cy := float64(py) + 0.5
 		for px := minX; px < maxX; px++ {
-			if clip != nil && !clip.contains(px, py) {
+			if hasMaskBits && !clip.contains(px, py) {
 				continue
 			}
 			lx, ly := inv.apply(float64(px)+0.5, cy)
-			if lx >= x && lx < x+w && ly >= y && ly < y+h {
+			if lx >= x && lx < x1 && ly >= y && ly < y1 {
 				src.blend(dst, nil, px, py, 1, composite)
 			}
 		}
@@ -961,33 +1021,102 @@ func drawTransformedImage(dst *image.RGBA, clip *clipMask, m affine, src image.I
 		tb = float64(tint>>8&0xff) / 255
 	}
 	sb := src.Bounds()
-	for py := minY; py < maxY; py++ {
-		cy := float64(py) + 0.5
-		for px := minX; px < maxX; px++ {
-			if clip != nil && !clip.contains(px, py) {
-				continue
-			}
-			lx, ly := inv.apply(float64(px)+0.5, cy)
-			if lx < nx || lx >= nx+nw || ly < ny || ly >= ny+nh {
-				continue
-			}
-			u := (lx - dx) / dw
-			v := (ly - dy) / dh
-			ix := sb.Min.X + int(math.Floor(sx+u*sw))
-			iy := sb.Min.Y + int(math.Floor(sy+v*sh))
-			ix = min(max(ix, sb.Min.X), sb.Max.X-1)
-			iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
+	effA := alpha * ta
+	hasMaskBits := clip != nil && clip.bits != nil
+	nx1, ny1 := nx+nw, ny+nh
+	switch sImg := src.(type) {
+	case *image.RGBA:
+		for py := minY; py < maxY; py++ {
+			cy := float64(py) + 0.5
+			for px := minX; px < maxX; px++ {
+				if hasMaskBits && !clip.contains(px, py) {
+					continue
+				}
+				lx, ly := inv.apply(float64(px)+0.5, cy)
+				if lx < nx || lx >= nx1 || ly < ny || ly >= ny1 {
+					continue
+				}
+				u := (lx - dx) / dw
+				v := (ly - dy) / dh
+				ix := sb.Min.X + int(math.Floor(sx+u*sw))
+				iy := sb.Min.Y + int(math.Floor(sy+v*sh))
+				ix = min(max(ix, sb.Min.X), sb.Max.X-1)
+				iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
 
-			r16, g16, b16, a16 := src.At(ix, iy).RGBA()
-			if a16 == 0 {
-				continue
+				soff := (iy-sImg.Rect.Min.Y)*sImg.Stride + (ix-sImg.Rect.Min.X)*4
+				a8 := sImg.Pix[soff+3]
+				if a8 == 0 {
+					continue
+				}
+				sr := (float64(sImg.Pix[soff]) / 255) * tr * effA
+				sg := (float64(sImg.Pix[soff+1]) / 255) * tg * effA
+				sbVal := (float64(sImg.Pix[soff+2]) / 255) * tb * effA
+				sa := (float64(a8) / 255) * effA
+				blend(dst, nil, px, py, sr, sg, sbVal, sa, composite)
 			}
-			effA := alpha * ta
-			sr := (float64(r16) / 65535) * tr * effA
-			sg := (float64(g16) / 65535) * tg * effA
-			sbVal := (float64(b16) / 65535) * tb * effA
-			sa := (float64(a16) / 65535) * effA
-			blend(dst, nil, px, py, sr, sg, sbVal, sa, composite)
+		}
+	case *image.NRGBA:
+		for py := minY; py < maxY; py++ {
+			cy := float64(py) + 0.5
+			for px := minX; px < maxX; px++ {
+				if hasMaskBits && !clip.contains(px, py) {
+					continue
+				}
+				lx, ly := inv.apply(float64(px)+0.5, cy)
+				if lx < nx || lx >= nx1 || ly < ny || ly >= ny1 {
+					continue
+				}
+				u := (lx - dx) / dw
+				v := (ly - dy) / dh
+				ix := sb.Min.X + int(math.Floor(sx+u*sw))
+				iy := sb.Min.Y + int(math.Floor(sy+v*sh))
+				ix = min(max(ix, sb.Min.X), sb.Max.X-1)
+				iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
+
+				soff := (iy-sImg.Rect.Min.Y)*sImg.Stride + (ix-sImg.Rect.Min.X)*4
+				a8 := uint32(sImg.Pix[soff+3])
+				if a8 == 0 {
+					continue
+				}
+				a16 := a8 | (a8 << 8)
+				r16 := ((uint32(sImg.Pix[soff]) | (uint32(sImg.Pix[soff]) << 8)) * a8) / 0xff
+				g16 := ((uint32(sImg.Pix[soff+1]) | (uint32(sImg.Pix[soff+1]) << 8)) * a8) / 0xff
+				b16 := ((uint32(sImg.Pix[soff+2]) | (uint32(sImg.Pix[soff+2]) << 8)) * a8) / 0xff
+				sr := (float64(r16) / 65535) * tr * effA
+				sg := (float64(g16) / 65535) * tg * effA
+				sbVal := (float64(b16) / 65535) * tb * effA
+				sa := (float64(a16) / 65535) * effA
+				blend(dst, nil, px, py, sr, sg, sbVal, sa, composite)
+			}
+		}
+	default:
+		for py := minY; py < maxY; py++ {
+			cy := float64(py) + 0.5
+			for px := minX; px < maxX; px++ {
+				if hasMaskBits && !clip.contains(px, py) {
+					continue
+				}
+				lx, ly := inv.apply(float64(px)+0.5, cy)
+				if lx < nx || lx >= nx1 || ly < ny || ly >= ny1 {
+					continue
+				}
+				u := (lx - dx) / dw
+				v := (ly - dy) / dh
+				ix := sb.Min.X + int(math.Floor(sx+u*sw))
+				iy := sb.Min.Y + int(math.Floor(sy+v*sh))
+				ix = min(max(ix, sb.Min.X), sb.Max.X-1)
+				iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
+
+				r16, g16, b16, a16 := src.At(ix, iy).RGBA()
+				if a16 == 0 {
+					continue
+				}
+				sr := (float64(r16) / 65535) * tr * effA
+				sg := (float64(g16) / 65535) * tg * effA
+				sbVal := (float64(b16) / 65535) * tb * effA
+				sa := (float64(a16) / 65535) * effA
+				blend(dst, nil, px, py, sr, sg, sbVal, sa, composite)
+			}
 		}
 	}
 }
@@ -1027,6 +1156,26 @@ func drawVerticesMesh(dst *image.RGBA, clipRect image.Rectangle, mask *clipMask,
 		return val > 0 || (val == 0 && tie)
 	}
 
+	srcRGBA, isRGBA := src.(*image.RGBA)
+	srcNRGBA, isNRGBA := src.(*image.NRGBA)
+	sampleAt := func(x, y int) (float64, float64, float64, float64) {
+		if isRGBA {
+			off := (sb.Min.Y+y-srcRGBA.Rect.Min.Y)*srcRGBA.Stride + (sb.Min.X+x-srcRGBA.Rect.Min.X)*4
+			return float64(srcRGBA.Pix[off]) / 255, float64(srcRGBA.Pix[off+1]) / 255, float64(srcRGBA.Pix[off+2]) / 255, float64(srcRGBA.Pix[off+3]) / 255
+		}
+		if isNRGBA {
+			off := (sb.Min.Y+y-srcNRGBA.Rect.Min.Y)*srcNRGBA.Stride + (sb.Min.X+x-srcNRGBA.Rect.Min.X)*4
+			a8 := uint32(srcNRGBA.Pix[off+3])
+			a16 := a8 | (a8 << 8)
+			r16 := ((uint32(srcNRGBA.Pix[off]) | (uint32(srcNRGBA.Pix[off]) << 8)) * a8) / 0xff
+			g16 := ((uint32(srcNRGBA.Pix[off+1]) | (uint32(srcNRGBA.Pix[off+1]) << 8)) * a8) / 0xff
+			b16 := ((uint32(srcNRGBA.Pix[off+2]) | (uint32(srcNRGBA.Pix[off+2]) << 8)) * a8) / 0xff
+			return float64(r16) / 65535, float64(g16) / 65535, float64(b16) / 65535, float64(a16) / 65535
+		}
+		r16, g16, b16, a16 := src.At(sb.Min.X+x, sb.Min.Y+y).RGBA()
+		return float64(r16) / 65535, float64(g16) / 65535, float64(b16) / 65535, float64(a16) / 65535
+	}
+
 	sampleTex := func(u, v float64) (r, g, b, a float64) {
 		if math.IsNaN(u) || math.IsInf(u, 0) {
 			u = 0
@@ -1037,12 +1186,9 @@ func drawVerticesMesh(dst *image.RGBA, clipRect image.Rectangle, mask *clipMask,
 		u = min(max(u, 0), float64(sw-1))
 		v = min(max(v, 0), float64(sh-1))
 		if nearest {
-			ix := sb.Min.X + int(math.Floor(u+0.5))
-			iy := sb.Min.Y + int(math.Floor(v+0.5))
-			ix = min(max(ix, sb.Min.X), sb.Max.X-1)
-			iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
-			r16, g16, b16, a16 := src.At(ix, iy).RGBA()
-			return float64(r16) / 65535, float64(g16) / 65535, float64(b16) / 65535, float64(a16) / 65535
+			ix := min(max(int(math.Floor(u+0.5)), 0), sw-1)
+			iy := min(max(int(math.Floor(v+0.5)), 0), sh-1)
+			return sampleAt(ix, iy)
 		}
 		x0 := int(math.Floor(u))
 		y0 := int(math.Floor(v))
@@ -1050,10 +1196,6 @@ func drawVerticesMesh(dst *image.RGBA, clipRect image.Rectangle, mask *clipMask,
 		y1 := min(y0+1, sh-1)
 		fx := u - float64(x0)
 		fy := v - float64(y0)
-		sampleAt := func(x, y int) (float64, float64, float64, float64) {
-			r16, g16, b16, a16 := src.At(sb.Min.X+x, sb.Min.Y+y).RGBA()
-			return float64(r16) / 65535, float64(g16) / 65535, float64(b16) / 65535, float64(a16) / 65535
-		}
 		r00, g00, b00, a00 := sampleAt(x0, y0)
 		r10, g10, b10, a10 := sampleAt(x1, y0)
 		r01, g01, b01, a01 := sampleAt(x0, y1)
@@ -1065,6 +1207,7 @@ func drawVerticesMesh(dst *image.RGBA, clipRect image.Rectangle, mask *clipMask,
 		}
 		return lerp(r00, r10, r01, r11), lerp(g00, g10, g01, g11), lerp(b00, b10, b01, b11), lerp(a00, a10, a01, a11)
 	}
+	hasMaskBits := mask != nil && mask.bits != nil
 
 	for i := 0; i+2 < len(vertices); i += 3 {
 		var tri [3]meshVert
@@ -1137,7 +1280,7 @@ func drawVerticesMesh(dst *image.RGBA, clipRect image.Rectangle, mask *clipMask,
 				sr := tr * vr * alpha
 				sg := tg * vg * alpha
 				sbVal := tb * vb * alpha
-				if mask != nil && !mask.contains(px, py) {
+				if hasMaskBits && !mask.contains(px, py) {
 					continue
 				}
 				blend(dst, nil, px, py, sr, sg, sbVal, sa, composite)

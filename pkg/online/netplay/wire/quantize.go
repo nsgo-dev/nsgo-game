@@ -3,7 +3,142 @@ package wire
 import (
 	"math"
 	mbits "math/bits"
+	"sync"
 )
+
+// FloatQuantizer holds precomputed integer parameters for deterministic
+// quantization/dequantization over a fixed [minVal, maxVal] range and bit width,
+// producing bit-identical results to QuantizeFloat and DequantizeFloat without
+// recomputing range decomposition on every value.
+type FloatQuantizer struct {
+	minVal, maxVal float32
+	umin, umax     uint32
+	omin, omax     int32
+	maxQ           uint64
+	dSig           uint64
+	dExp           int
+	mNeg           bool
+	mSig           uint64
+	mExp           int
+	valid          bool
+}
+
+// NewFloatQuantizer precomputes a FloatQuantizer for [minVal, maxVal] at the given bit width.
+func NewFloatQuantizer(minVal, maxVal float32, bits int) FloatQuantizer {
+	fq := FloatQuantizer{minVal: minVal, maxVal: maxVal}
+	if bits < 1 {
+		return fq
+	}
+	if bits > 32 {
+		bits = 32
+	}
+	umin := math.Float32bits(minVal)
+	umax := math.Float32bits(maxVal)
+	if !isFloat32Finite(umin) || !isFloat32Finite(umax) {
+		return fq
+	}
+	omin := float32Order(umin)
+	omax := float32Order(umax)
+	if omin >= omax {
+		return fq
+	}
+	dSig, dExp := subFloat32Pos(umax, umin)
+	mNeg, mSig, mExp := decomposeFloat32(umin)
+	fq.umin = umin
+	fq.umax = umax
+	fq.omin = omin
+	fq.omax = omax
+	fq.maxQ = (uint64(1) << bits) - 1
+	fq.dSig = dSig
+	fq.dExp = dExp
+	fq.mNeg = mNeg
+	fq.mSig = mSig
+	fq.mExp = mExp
+	fq.valid = true
+	return fq
+}
+
+// Quantize quantizes v identically to QuantizeFloat(v, minVal, maxVal, bits).
+func (fq *FloatQuantizer) Quantize(v float32) uint32 {
+	if !fq.valid {
+		return 0
+	}
+	uv := math.Float32bits(v)
+	if isFloat32NaN(uv) {
+		return 0
+	}
+	ov := float32Order(uv)
+	if ov <= fq.omin {
+		return 0
+	}
+	if ov >= fq.omax {
+		return uint32(fq.maxQ)
+	}
+	nSig, nExp := subFloat32Pos(uv, fq.umin)
+	eDiff := fq.dExp - nExp
+	if eDiff < 0 {
+		return uint32(fq.maxQ)
+	}
+	if eDiff > 34 {
+		return 0
+	}
+	hi, lo := mbits.Mul64(nSig, fq.maxQ)
+	q0, r0 := mbits.Div64(hi, lo, fq.dSig)
+	var q uint64
+	if eDiff == 0 {
+		q = q0
+		if r0<<1 >= fq.dSig {
+			q++
+		}
+	} else {
+		q = q0 >> eDiff
+		lowBits := q0 & ((uint64(1) << eDiff) - 1)
+		halfBit := uint64(1) << (eDiff - 1)
+		if lowBits >= halfBit {
+			q++
+		}
+	}
+	if q > fq.maxQ {
+		q = fq.maxQ
+	}
+	return uint32(q)
+}
+
+// Dequantize reconstructs a float32 identically to DequantizeFloat(q, minVal, maxVal, bits).
+func (fq *FloatQuantizer) Dequantize(q uint32) float32 {
+	if !fq.valid || q == 0 {
+		return fq.minVal
+	}
+	if uint64(q) >= fq.maxQ {
+		return fq.maxVal
+	}
+	pHi, pLo := mbits.Mul64(fq.dSig, uint64(q))
+	offSig, offRem := mbits.Div64(pHi, pLo, fq.maxQ)
+	offExp := fq.dExp
+	if lz := mbits.LeadingZeros64(offSig); lz > 1 {
+		shift := lz - 1
+		var extraSig uint64
+		extraSig, offRem = mbits.Div64(offRem>>(64-shift), offRem<<shift, fq.maxQ)
+		offSig = (offSig << shift) | extraSig
+		offExp -= shift
+	}
+	offSticky := offRem != 0
+	return addSignedToFloat32(fq.mNeg, fq.mSig, fq.mExp, false, offSig, offExp, offSticky)
+}
+
+var (
+	quatQuantizersOnce sync.Once
+	quatQuantizers     [MaxQuatBits + 1]FloatQuantizer
+)
+
+func quatFloatQuantizer(bits int) *FloatQuantizer {
+	quatQuantizersOnce.Do(func() {
+		for b := 1; b <= MaxQuatBits; b++ {
+			quatQuantizers[b] = NewFloatQuantizer(-quatComponentBound, quatComponentBound, b)
+		}
+	})
+	return &quatQuantizers[bits]
+}
 
 // QuantizeFloat quantizes v from [minVal, maxVal] into an unsigned integer in [0, (1<<bits)-1] using integer arithmetic only, so every CPU architecture (amd64, arm64, wasm) and cross-language implementation produces identical bytes.
 //
@@ -284,12 +419,13 @@ func QuantizeQuat(x, y, z, w float32, bitsPerComponent int) uint64 {
 		sign = -1
 	}
 
+	fq := quatFloatQuantizer(b)
 	packed := uint64(largest)
 	for i := 0; i < 4; i++ {
 		if i == largest {
 			continue
 		}
-		qi := QuantizeFloat(q[i]*sign, -quatComponentBound, quatComponentBound, b)
+		qi := fq.Quantize(q[i] * sign)
 		packed = (packed << b) | uint64(qi)
 	}
 	return packed
@@ -305,10 +441,11 @@ func DequantizeQuat(packed uint64, bitsPerComponent int) (x, y, z, w float32) {
 	q0 := uint32((packed >> (2 * b)) & mask)
 	largest := int((packed >> (3 * b)) & 0x3)
 
+	fq := quatFloatQuantizer(b)
 	vals := [3]float32{
-		DequantizeFloat(q0, -quatComponentBound, quatComponentBound, b),
-		DequantizeFloat(q1, -quatComponentBound, quatComponentBound, b),
-		DequantizeFloat(q2, -quatComponentBound, quatComponentBound, b),
+		fq.Dequantize(q0),
+		fq.Dequantize(q1),
+		fq.Dequantize(q2),
 	}
 
 	sumSq := float64(vals[0])*float64(vals[0]) +

@@ -132,15 +132,16 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 		r, g, b, a := premulFromColor(bg, 1)
 		if a > 0 {
 			rb, gb, bb, ab := toByte2D(r), toByte2D(g), toByte2D(b), toByte2D(a)
-			for y := range height {
-				row := dst.Pix[y*dst.Stride:]
-				for x := range width {
-					off := x * 4
-					row[off] = rb
-					row[off+1] = gb
-					row[off+2] = bb
-					row[off+3] = ab
-				}
+			row0 := dst.Pix[:width*4]
+			for x := range width {
+				off := x * 4
+				row0[off] = rb
+				row0[off+1] = gb
+				row0[off+2] = bb
+				row0[off+3] = ab
+			}
+			for y := 1; y < height; y++ {
+				copy(dst.Pix[y*dst.Stride:y*dst.Stride+width*4], row0)
 			}
 		}
 	}
@@ -159,7 +160,7 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 	var segs []pathSeg2D
 	var hasPen bool
 	var penX, penY, subX, subY float64
-	decoded := make(map[string]image.Image)
+	var decoded map[string]image.Image
 
 	// resolveImage returns the pixels of an in-memory source (Pixels or Data). URI, asset: and Offscreen sources are not loaded here; they are counted in skipped.images.
 	resolveImage := func(src *core.ImageSource) (rasterImage, bool) {
@@ -178,6 +179,9 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 				dec, _, err := image.Decode(bytes.NewReader(src.Data))
 				if err != nil {
 					return rasterImage{}, false
+				}
+				if decoded == nil {
+					decoded = make(map[string]image.Image)
 				}
 				decoded[string(src.Data)] = dec
 				img = dec
@@ -518,12 +522,37 @@ func fillTransformedRect2D(dst *image.RGBA, clip image.Rectangle, m affine2D, x,
 	if !visible {
 		return
 	}
+	x1, y1 := x+w, y+h
+	if sa >= 1 {
+		rb, gb, bb := toByte2D(sr), toByte2D(sg), toByte2D(sb)
+		for py := minY; py < maxY; py++ {
+			cy := float64(py) + 0.5
+			row := dst.Pix[(py-dst.Rect.Min.Y)*dst.Stride:]
+			for px := minX; px < maxX; px++ {
+				lx, ly := inv.apply(float64(px)+0.5, cy)
+				if lx >= x && lx < x1 && ly >= y && ly < y1 {
+					off := (px - dst.Rect.Min.X) * 4
+					row[off] = rb
+					row[off+1] = gb
+					row[off+2] = bb
+					row[off+3] = 255
+				}
+			}
+		}
+		return
+	}
+	invA := 1 - sa
 	for py := minY; py < maxY; py++ {
 		cy := float64(py) + 0.5
+		row := dst.Pix[(py-dst.Rect.Min.Y)*dst.Stride:]
 		for px := minX; px < maxX; px++ {
 			lx, ly := inv.apply(float64(px)+0.5, cy)
-			if lx >= x && lx < x+w && ly >= y && ly < y+h {
-				blendOver2D(dst, px, py, sr, sg, sb, sa)
+			if lx >= x && lx < x1 && ly >= y && ly < y1 {
+				off := (px - dst.Rect.Min.X) * 4
+				row[off] = toByte2D(sr + (float64(row[off])/255)*invA)
+				row[off+1] = toByte2D(sg + (float64(row[off+1])/255)*invA)
+				row[off+2] = toByte2D(sb + (float64(row[off+2])/255)*invA)
+				row[off+3] = toByte2D(sa + (float64(row[off+3])/255)*invA)
 			}
 		}
 	}
@@ -678,30 +707,92 @@ func drawTransformedImage2D(dst *image.RGBA, clip image.Rectangle, m affine2D, s
 	}
 
 	sb := src.Bounds()
-	for py := minY; py < maxY; py++ {
-		cy := float64(py) + 0.5
-		for px := minX; px < maxX; px++ {
-			lx, ly := inv.apply(float64(px)+0.5, cy)
-			if lx < nx || lx >= nx+nw || ly < ny || ly >= ny+nh {
-				continue
-			}
-			u := (lx - dx) / dw
-			v := (ly - dy) / dh
-			ix := sb.Min.X + int(math.Floor(sx+u*sw))
-			iy := sb.Min.Y + int(math.Floor(sy+v*sh))
-			ix = min(max(ix, sb.Min.X), sb.Max.X-1)
-			iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
+	effA := alpha * ta
+	nx1, ny1 := nx+nw, ny+nh
+	switch sImg := src.(type) {
+	case *image.RGBA:
+		for py := minY; py < maxY; py++ {
+			cy := float64(py) + 0.5
+			for px := minX; px < maxX; px++ {
+				lx, ly := inv.apply(float64(px)+0.5, cy)
+				if lx < nx || lx >= nx1 || ly < ny || ly >= ny1 {
+					continue
+				}
+				u := (lx - dx) / dw
+				v := (ly - dy) / dh
+				ix := sb.Min.X + int(math.Floor(sx+u*sw))
+				iy := sb.Min.Y + int(math.Floor(sy+v*sh))
+				ix = min(max(ix, sb.Min.X), sb.Max.X-1)
+				iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
 
-			r16, g16, b16, a16 := src.At(ix, iy).RGBA()
-			if a16 == 0 {
-				continue
+				soff := (iy-sImg.Rect.Min.Y)*sImg.Stride + (ix-sImg.Rect.Min.X)*4
+				a8 := sImg.Pix[soff+3]
+				if a8 == 0 {
+					continue
+				}
+				sr := (float64(sImg.Pix[soff]) / 255) * tr * effA
+				sg := (float64(sImg.Pix[soff+1]) / 255) * tg * effA
+				sbVal := (float64(sImg.Pix[soff+2]) / 255) * tb * effA
+				sa := (float64(a8) / 255) * effA
+				blendOver2D(dst, px, py, sr, sg, sbVal, sa)
 			}
-			effA := alpha * ta
-			sr := (float64(r16) / 65535) * tr * effA
-			sg := (float64(g16) / 65535) * tg * effA
-			sbVal := (float64(b16) / 65535) * tb * effA
-			sa := (float64(a16) / 65535) * effA
-			blendOver2D(dst, px, py, sr, sg, sbVal, sa)
+		}
+	case *image.NRGBA:
+		for py := minY; py < maxY; py++ {
+			cy := float64(py) + 0.5
+			for px := minX; px < maxX; px++ {
+				lx, ly := inv.apply(float64(px)+0.5, cy)
+				if lx < nx || lx >= nx1 || ly < ny || ly >= ny1 {
+					continue
+				}
+				u := (lx - dx) / dw
+				v := (ly - dy) / dh
+				ix := sb.Min.X + int(math.Floor(sx+u*sw))
+				iy := sb.Min.Y + int(math.Floor(sy+v*sh))
+				ix = min(max(ix, sb.Min.X), sb.Max.X-1)
+				iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
+
+				soff := (iy-sImg.Rect.Min.Y)*sImg.Stride + (ix-sImg.Rect.Min.X)*4
+				a8 := uint32(sImg.Pix[soff+3])
+				if a8 == 0 {
+					continue
+				}
+				a16 := a8 | (a8 << 8)
+				r16 := ((uint32(sImg.Pix[soff]) | (uint32(sImg.Pix[soff]) << 8)) * a8) / 0xff
+				g16 := ((uint32(sImg.Pix[soff+1]) | (uint32(sImg.Pix[soff+1]) << 8)) * a8) / 0xff
+				b16 := ((uint32(sImg.Pix[soff+2]) | (uint32(sImg.Pix[soff+2]) << 8)) * a8) / 0xff
+				sr := (float64(r16) / 65535) * tr * effA
+				sg := (float64(g16) / 65535) * tg * effA
+				sbVal := (float64(b16) / 65535) * tb * effA
+				sa := (float64(a16) / 65535) * effA
+				blendOver2D(dst, px, py, sr, sg, sbVal, sa)
+			}
+		}
+	default:
+		for py := minY; py < maxY; py++ {
+			cy := float64(py) + 0.5
+			for px := minX; px < maxX; px++ {
+				lx, ly := inv.apply(float64(px)+0.5, cy)
+				if lx < nx || lx >= nx1 || ly < ny || ly >= ny1 {
+					continue
+				}
+				u := (lx - dx) / dw
+				v := (ly - dy) / dh
+				ix := sb.Min.X + int(math.Floor(sx+u*sw))
+				iy := sb.Min.Y + int(math.Floor(sy+v*sh))
+				ix = min(max(ix, sb.Min.X), sb.Max.X-1)
+				iy = min(max(iy, sb.Min.Y), sb.Max.Y-1)
+
+				r16, g16, b16, a16 := src.At(ix, iy).RGBA()
+				if a16 == 0 {
+					continue
+				}
+				sr := (float64(r16) / 65535) * tr * effA
+				sg := (float64(g16) / 65535) * tg * effA
+				sbVal := (float64(b16) / 65535) * tb * effA
+				sa := (float64(a16) / 65535) * effA
+				blendOver2D(dst, px, py, sr, sg, sbVal, sa)
+			}
 		}
 	}
 }

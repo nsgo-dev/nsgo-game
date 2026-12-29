@@ -2,7 +2,6 @@ package thumbcache
 
 import (
 	"bytes"
-	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/klauspost/compress/zlib"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/webp"

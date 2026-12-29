@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
-	"unsafe"
 )
 
 var (
@@ -1159,8 +1159,10 @@ func restampPayloadEpoch(payloads [][]byte, epoch uint32) [][]byte {
 	return payloads
 }
 
+var entityStateSize = int(reflect.TypeFor[EntityState]().Size())
+
 func estimateFrameBytes(entities []EntityState, payloads [][]byte) int {
-	total := len(entities) * int(unsafe.Sizeof(EntityState{}))
+	total := len(entities) * entityStateSize
 	for _, e := range entities {
 		total += len(e.Props)
 	}

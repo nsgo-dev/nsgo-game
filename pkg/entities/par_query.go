@@ -1,6 +1,6 @@
 package entities
 
-import "unsafe"
+import "reflect"
 
 // DefaultParChunkSize is the number of driver-store dense entries processed per chunk when ParOptions.ChunkSize is zero or negative.
 const DefaultParChunkSize = 64
@@ -63,8 +63,7 @@ func ensureParReduceBufs[R any](partials *[]R, hasPartial *[]bool, numChunks int
 }
 
 func releaseParReduceBufs[R any](partials *[]R, hasPartial *[]bool) {
-	var zero R
-	if cap(*partials) > maxRetainedParReduceChunks || uintptr(cap(*partials))*unsafe.Sizeof(zero) > maxRetainedParReduceBytes {
+	if cap(*partials) > maxRetainedParReduceChunks || uintptr(cap(*partials))*reflect.TypeFor[R]().Size() > maxRetainedParReduceBytes {
 		*partials = nil
 	} else {
 		clear(*partials)

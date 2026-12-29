@@ -496,7 +496,6 @@ func (s *Schema) clone() *Schema {
 		return nil
 	}
 	c := *s
-	c.cache = nil
 	c.Types = append([]Type(nil), s.Types...)
 	c.Enum = append([]any(nil), s.Enum...)
 	c.Items = s.Items.clone()

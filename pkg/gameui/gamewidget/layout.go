@@ -529,7 +529,14 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 	innerW := max(0, float32(bounds.Size.Width)-float32(padding.Left+padding.Right))
 	innerH := max(0, float32(bounds.Size.Height)-float32(padding.Top+padding.Bottom))
 
-	visible := make([]Widget, 0, len(children))
+	const stackLinearCap = 4
+	var visBuf [stackLinearCap]Widget
+	var visible []Widget
+	if len(children) <= stackLinearCap {
+		visible = visBuf[:0]
+	} else {
+		visible = make([]Widget, 0, len(children))
+	}
 	for _, c := range children {
 		if c == nil {
 			continue
@@ -540,14 +547,15 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 		}
 		visible = append(visible, c)
 	}
-	if len(visible) == 0 {
+	n := len(visible)
+	if n == 0 {
 		return
 	}
 
 	if spacing < 0 {
 		spacing = 0
 	}
-	totalSpacing := float32(spacing * float32(len(visible)-1))
+	totalSpacing := float32(spacing * float32(n-1))
 
 	var innerMain, innerCross, mainStart, crossStart float32
 	if vertical {
@@ -558,13 +566,26 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 		mainStart, crossStart = innerX, innerY
 	}
 
-	specs := make([]layoutSpec, len(visible))
-	prefs := make([]core.Size, len(visible))
-	mainSizes := make([]float32, len(visible))
-	flexes := make([]float32, len(visible))
-	flexMins := make([]float32, len(visible))
+	var (
+		specsBuf     [stackLinearCap]layoutSpec
+		prefsBuf     [stackLinearCap]core.Size
+		mainSizesBuf [stackLinearCap]float32
+		specs        []layoutSpec
+		prefs        []core.Size
+		mainSizes    []float32
+	)
+	if n <= stackLinearCap {
+		specs = specsBuf[:n]
+		prefs = prefsBuf[:n]
+		mainSizes = mainSizesBuf[:n]
+	} else {
+		specs = make([]layoutSpec, n)
+		prefs = make([]core.Size, n)
+		mainSizes = make([]float32, n)
+	}
 
 	var fixedSum, totalFlex float32
+	flexCount := 0
 	for i, c := range visible {
 		sp := c.spec()
 		var pr core.Size
@@ -580,13 +601,8 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 		specs[i] = sp
 		prefs[i] = pr
 		if sp.Flex > 0 {
-			flexes[i] = sp.Flex
 			totalFlex += sp.Flex
-			if vertical {
-				flexMins[i] = sp.MinHeight
-			} else {
-				flexMins[i] = sp.MinWidth
-			}
+			flexCount++
 		} else {
 			if vertical {
 				if sp.Height <= 0 {
@@ -637,37 +653,60 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 		// into the available run so nothing is laid out at zero size.
 		var flexMinSum float32
 		for i := range visible {
-			if flexes[i] > 0 {
-				minMain := flexMins[i]
-				if minMain <= 0 {
-					if vertical {
+			if specs[i].Flex > 0 {
+				var minMain float32
+				if vertical {
+					minMain = specs[i].MinHeight
+					if minMain <= 0 {
 						minMain = float32(prefs[i].Height)
-					} else {
+					}
+				} else {
+					minMain = specs[i].MinWidth
+					if minMain <= 0 {
 						minMain = float32(prefs[i].Width)
 					}
 				}
-				flexMins[i] = minMain
+				mainSizes[i] = minMain
 				flexMinSum += minMain
 			}
 		}
 		if total := fixedSum + flexMinSum; total > 0 {
 			scale := avail / total
 			for i := range visible {
-				if flexes[i] > 0 {
-					mainSizes[i] = flexMins[i] * scale
-				} else {
-					mainSizes[i] *= scale
-				}
+				mainSizes[i] *= scale
 			}
 		}
 	} else {
 		rem := avail - fixedSum
 		if totalFlex > 0 {
-			flexSizes := distributeFlex(rem, flexes, flexMins)
-			for i := range visible {
-				if flexes[i] > 0 {
-					mainSizes[i] = flexSizes[i]
+			if flexCount == 1 {
+				for i := range visible {
+					if specs[i].Flex > 0 {
+						mainSizes[i] = max(0, rem)
+						break
+					}
 				}
+			} else {
+				var flexesBuf, flexMinsBuf [stackLinearCap]float32
+				var flexes, flexMins []float32
+				if n <= stackLinearCap {
+					flexes = flexesBuf[:n]
+					flexMins = flexMinsBuf[:n]
+				} else {
+					flexes = make([]float32, n)
+					flexMins = make([]float32, n)
+				}
+				for i := range visible {
+					if specs[i].Flex > 0 {
+						flexes[i] = specs[i].Flex
+						if vertical {
+							flexMins[i] = specs[i].MinHeight
+						} else {
+							flexMins[i] = specs[i].MinWidth
+						}
+					}
+				}
+				distributeFlexInto(mainSizes, rem, flexes, flexMins)
 			}
 		} else {
 			leftover = rem
@@ -742,10 +781,27 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 
 func distributeFlex(avail float32, flexes, mins []float32) []float32 {
 	sizes := make([]float32, len(flexes))
+	distributeFlexInto(sizes, avail, flexes, mins)
+	return sizes
+}
+
+func distributeFlexInto(sizes []float32, avail float32, flexes, mins []float32) {
 	if avail <= 0 {
-		return sizes
+		for i, f := range flexes {
+			if f > 0 {
+				sizes[i] = 0
+			}
+		}
+		return
 	}
-	locked := make([]bool, len(flexes))
+	const stackCap = 8
+	var lockedBuf [stackCap]bool
+	var locked []bool
+	if len(flexes) <= stackCap {
+		locked = lockedBuf[:len(flexes)]
+	} else {
+		locked = make([]bool, len(flexes))
+	}
 	rem := avail
 	for {
 		var sumFlex float32
@@ -782,7 +838,6 @@ func distributeFlex(avail float32, flexes, mins []float32) []float32 {
 			break
 		}
 	}
-	return sizes
 }
 
 func (l *Label) layout(bounds core.Bounds, _ *Theme)       { l.bounds = bounds }

@@ -207,14 +207,16 @@ func (f *SDFFont) drawUnlocked(d *core.Drawing, s string, x, y float32, opts SDF
 		return
 	}
 	baseScale := f.emScale(opts.Size)
-	lf := f.layoutFont()
+	sc, ownedScratch := f.acquireDrawScratch()
+	defer f.releaseDrawScratch(ownedScratch)
+	lf := f.layoutFontInto(&sc.lf)
 	lo := f.layoutOptions(opts, baseScale)
 	effScale, effSpacing, effTC, maxW, maxH := lf.resolveFontLayoutOptions(s, lo)
 	emSize := effScale * f.Size
 	if emSize <= 0 {
 		emSize = f.Size
 	}
-	c := &bitmapDrawScratch{}
+	c := &sc.bitmap
 	lf.layoutIntoCacheResolved(c, s, x, y, lo, effScale, effSpacing, effTC, maxW, maxH)
 	placements := c.placements
 	fx := opts.Effects

@@ -241,20 +241,47 @@ type interpTrack interface {
 type typedInterpTrack[T any] struct {
 	values      [interpSlotCount]T
 	present     [interpSlotCount]bool
+	rvValues    [interpSlotCount]reflect.Value
+	rvLast      reflect.Value
+	rvReady     bool
+	store       *entities.Store[T] // non-nil for non-Transform2D components to skip per-entity type-map lookup
 	decode      func(data []byte) (T, error)
+	decodeInto  func(data []byte, dst *T) error
 	decodeECS   func(w *entities.World, e entities.Entity, data []byte) error
 	lerp        func(a, b T, alpha float32) T
+	lerpPtr     func(dst, a, b *T, alpha float32)
+	lerpRV      func(dst, a, b reflect.Value, alpha float32)
 	hermite     func(a, b T, dtSec float64, alpha float32) T
-	catmull     func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T
+	catmullPtr  func(dst *T, hasPrev bool, prev *T, dtPrev float64, a, b *T, dtMid float64, hasNext bool, next *T, dtNext float64, alpha float32)
 	extrapolate func(latest T, dtSec float64) T
-	autoExtrap  func(prev, latest T, dtTicks, effTicks float64) T
+	autoExtrap  func(dst, prev, latest *T, dtTicks, effTicks float64)
 
+	scratch       T
 	lastInterp    T
 	hasLastInterp bool
 	lastExtrap    T
 	hasExtrap     bool
 	convStart     T
 	hasConvStart  bool
+}
+
+func (tr *typedInterpTrack[T]) ensureRV() {
+	if tr.rvReady {
+		return
+	}
+	for i := range tr.values {
+		tr.rvValues[i] = reflect.ValueOf(&tr.values[i]).Elem()
+	}
+	tr.rvLast = reflect.ValueOf(&tr.lastInterp).Elem()
+	tr.rvReady = true
+}
+
+func (tr *typedInterpTrack[T]) setValue(w *entities.World, e entities.Entity, v T) {
+	if tr.store != nil {
+		tr.store.Set(e, v)
+		return
+	}
+	entities.Set[T](w, e, v)
 }
 
 func (tr *typedInterpTrack[T]) has(slot uint8) bool {
@@ -276,16 +303,35 @@ func (tr *typedInterpTrack[T]) copyAndApply(dstSlot, srcSlot uint8, w *entities.
 	v := tr.values[srcSlot]
 	tr.values[dstSlot] = v
 	tr.present[dstSlot] = true
-	entities.Set[T](w, e, v)
+	tr.setValue(w, e, v)
 }
 
 func (tr *typedInterpTrack[T]) decodeAndApply(slot uint8, recordSample bool, data []byte, w *entities.World, e entities.Entity) error {
+	if tr.decodeInto != nil {
+		if recordSample {
+			var zero T
+			tr.values[slot] = zero
+			if err := tr.decodeInto(data, &tr.values[slot]); err != nil {
+				return err
+			}
+			tr.present[slot] = true
+			tr.setValue(w, e, tr.values[slot])
+			return nil
+		}
+		var zero T
+		tr.scratch = zero
+		if err := tr.decodeInto(data, &tr.scratch); err != nil {
+			return err
+		}
+		tr.setValue(w, e, tr.scratch)
+		return nil
+	}
 	if tr.decode != nil {
 		v, err := tr.decode(data)
 		if err != nil {
 			return err
 		}
-		entities.Set[T](w, e, v)
+		tr.setValue(w, e, v)
 		if recordSample {
 			tr.values[slot] = v
 			tr.present[slot] = true
@@ -309,7 +355,7 @@ func (tr *typedInterpTrack[T]) apply(w *entities.World, e entities.Entity, slot 
 		v := tr.values[slot]
 		tr.lastInterp = v
 		tr.hasLastInterp = true
-		entities.Set[T](w, e, v)
+		tr.setValue(w, e, v)
 	}
 }
 
@@ -317,15 +363,25 @@ func (tr *typedInterpTrack[T]) blendApply(w *entities.World, e entities.Entity, 
 	if !tr.present[slot1] {
 		return
 	}
-	var v T
 	if !tr.present[slot0] {
-		v = tr.values[slot1]
+		tr.lastInterp = tr.values[slot1]
+	} else if tr.lerpRV != nil {
+		if !tr.rvReady {
+			tr.ensureRV()
+		}
+		if !(alpha >= 0.5) {
+			tr.lastInterp = tr.values[slot0]
+		} else {
+			tr.lastInterp = tr.values[slot1]
+		}
+		tr.lerpRV(tr.rvLast, tr.rvValues[slot0], tr.rvValues[slot1], alpha)
+	} else if tr.lerpPtr != nil {
+		tr.lerpPtr(&tr.lastInterp, &tr.values[slot0], &tr.values[slot1], alpha)
 	} else {
-		v = tr.lerp(tr.values[slot0], tr.values[slot1], alpha)
+		tr.lastInterp = tr.lerp(tr.values[slot0], tr.values[slot1], alpha)
 	}
-	tr.lastInterp = v
 	tr.hasLastInterp = true
-	entities.Set[T](w, e, v)
+	tr.setValue(w, e, tr.lastInterp)
 }
 
 func (tr *typedInterpTrack[T]) hermiteApply(w *entities.World, e entities.Entity, samples []interpSampleMeta, idx int, dtSec float64, alpha float32) {
@@ -338,35 +394,35 @@ func (tr *typedInterpTrack[T]) hermiteApply(w *entities.World, e entities.Entity
 		v := tr.values[s1.slot]
 		tr.lastInterp = v
 		tr.hasLastInterp = true
-		entities.Set[T](w, e, v)
+		tr.setValue(w, e, v)
 		return
 	}
-	var v T
 	switch {
 	case tr.hermite != nil:
-		v = tr.hermite(tr.values[s0.slot], tr.values[s1.slot], dtSec, alpha)
-	case tr.catmull != nil:
-		var prev, next T
+		tr.lastInterp = tr.hermite(tr.values[s0.slot], tr.values[s1.slot], dtSec, alpha)
+	case tr.catmullPtr != nil:
+		var prev, next *T
 		var hasPrev, hasNext bool
 		var dtPrev, dtNext float64
 		if idx > 0 && tr.present[samples[idx-1].slot] && samples[idx].ext > samples[idx-1].ext {
 			hasPrev = true
-			prev = tr.values[samples[idx-1].slot]
+			prev = &tr.values[samples[idx-1].slot]
 			dtPrev = float64(samples[idx].ext - samples[idx-1].ext)
 		}
 		if idx+2 < len(samples) && tr.present[samples[idx+2].slot] && samples[idx+2].ext > samples[idx+1].ext {
 			hasNext = true
-			next = tr.values[samples[idx+2].slot]
+			next = &tr.values[samples[idx+2].slot]
 			dtNext = float64(samples[idx+2].ext - samples[idx+1].ext)
 		}
 		dtMid := float64(s1.ext - s0.ext)
-		v = tr.catmull(hasPrev, prev, dtPrev, tr.values[s0.slot], tr.values[s1.slot], dtMid, hasNext, next, dtNext, alpha)
+		tr.catmullPtr(&tr.lastInterp, hasPrev, prev, dtPrev, &tr.values[s0.slot], &tr.values[s1.slot], dtMid, hasNext, next, dtNext, alpha)
+	case tr.lerpPtr != nil:
+		tr.lerpPtr(&tr.lastInterp, &tr.values[s0.slot], &tr.values[s1.slot], alpha)
 	default:
-		v = tr.lerp(tr.values[s0.slot], tr.values[s1.slot], alpha)
+		tr.lastInterp = tr.lerp(tr.values[s0.slot], tr.values[s1.slot], alpha)
 	}
-	tr.lastInterp = v
 	tr.hasLastInterp = true
-	entities.Set[T](w, e, v)
+	tr.setValue(w, e, tr.lastInterp)
 }
 
 func (tr *typedInterpTrack[T]) extrapolateApply(w *entities.World, e entities.Entity, samples []interpSampleMeta, extrapTicks, dtSec, damping float64) {
@@ -378,8 +434,6 @@ func (tr *typedInterpTrack[T]) extrapolateApply(w *entities.World, e entities.En
 	if !tr.present[last.slot] {
 		return
 	}
-	latest := tr.values[last.slot]
-	var out T
 	switch {
 	case tr.extrapolate != nil:
 		effDT := dtSec
@@ -389,7 +443,7 @@ func (tr *typedInterpTrack[T]) extrapolateApply(w *entities.World, e entities.En
 				effDT = -expm1 / damping
 			}
 		}
-		out = tr.extrapolate(latest, effDT)
+		tr.lastExtrap = tr.extrapolate(tr.values[last.slot], effDT)
 	case tr.autoExtrap != nil && n >= 2:
 		prevSample := samples[n-2]
 		if tr.present[prevSample.slot] && last.ext > prevSample.ext {
@@ -401,17 +455,16 @@ func (tr *typedInterpTrack[T]) extrapolateApply(w *entities.World, e entities.En
 					effTicks = extrapTicks * (-expm1 / (damping * dtSec))
 				}
 			}
-			out = tr.autoExtrap(tr.values[prevSample.slot], latest, dtTicks, effTicks)
+			tr.autoExtrap(&tr.lastExtrap, &tr.values[prevSample.slot], &tr.values[last.slot], dtTicks, effTicks)
 		} else {
-			out = latest
+			tr.lastExtrap = tr.values[last.slot]
 		}
 	default:
-		out = latest
+		tr.lastExtrap = tr.values[last.slot]
 	}
-	tr.lastExtrap = out
 	tr.hasExtrap = true
 	tr.hasConvStart = false
-	entities.Set[T](w, e, out)
+	tr.setValue(w, e, tr.lastExtrap)
 }
 
 func (tr *typedInterpTrack[T]) beginConvergence() {
@@ -426,10 +479,13 @@ func (tr *typedInterpTrack[T]) applyConvergence(w *entities.World, e entities.En
 	if !tr.hasConvStart || !tr.hasLastInterp {
 		return
 	}
-	blended := tr.lerp(tr.lastInterp, tr.convStart, weight)
-	tr.lastExtrap = blended
+	if tr.lerpPtr != nil {
+		tr.lerpPtr(&tr.lastExtrap, &tr.lastInterp, &tr.convStart, weight)
+	} else {
+		tr.lastExtrap = tr.lerp(tr.lastInterp, tr.convStart, weight)
+	}
 	tr.hasExtrap = true
-	entities.Set[T](w, e, blended)
+	tr.setValue(w, e, tr.lastExtrap)
 }
 
 func (tr *typedInterpTrack[T]) resetConvergence() {
@@ -699,21 +755,24 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 	}
 
 	lerpFn := cfg.lerp
+	var lerpPtrFn func(dst, a, b *T, alpha float32)
+	var lerpRVFn func(dst, a, b reflect.Value, alpha float32)
 	if lerpFn == nil && cfg.hasInterpolate && cfg.interpolateMode != "" && cfg.interpolateMode != InterpolateNone {
 		lerpMode := cfg.interpolateMode
 		if lerpMode == InterpolateHermite {
 			lerpMode = InterpolateLinear
 		}
-		lerpFn = buildDefaultInterpolator[T](lerpMode)
+		lerpPtrFn = buildDefaultInterpolatorPtr[T](lerpMode)
+		lerpRVFn = buildDefaultInterpolatorRV[T](lerpMode)
 	}
-	var catmullFn func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T
-	var autoExtrapFn func(prev, latest T, dtTicks, effTicks float64) T
-	if lerpFn != nil && cfg.lerp == nil && cfg.interpolateMode != InterpolateSlerp && cfg.interpolateMode != InterpolateStep {
+	var catmullPtrFn func(dst *T, hasPrev bool, prev *T, dtPrev float64, a, b *T, dtMid float64, hasNext bool, next *T, dtNext float64, alpha float32)
+	var autoExtrapFn func(dst, prev, latest *T, dtTicks, effTicks float64)
+	if lerpPtrFn != nil && cfg.lerp == nil && cfg.interpolateMode != InterpolateSlerp && cfg.interpolateMode != InterpolateStep {
 		if cfg.hermite == nil && cfg.interpolateMode != InterpolateAngle {
-			catmullFn = buildDefaultCatmullRom[T]()
+			catmullPtrFn = buildDefaultCatmullRomPtr[T]()
 		}
 		if cfg.extrapolate == nil {
-			autoExtrapFn = buildDefaultExtrapolator[T](cfg.interpolateMode == InterpolateAngle)
+			autoExtrapFn = buildDefaultExtrapolatorPtr[T](cfg.interpolateMode == InterpolateAngle)
 		}
 	}
 
@@ -748,28 +807,46 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 		},
 	}
 
+	var cachedStore *entities.Store[T]
+	if t != reflect.TypeFor[entities.Transform2D]() {
+		cachedStore = entities.Component[T](w)
+	}
+
 	var decodeTyped func(data []byte) (T, error)
+	var decodeIntoTyped func(data []byte, dst *T) error
 	if hasFastCodec {
-		encAppend := fastCodec.encodeAppend
-		dec := fastCodec.decode
-		decodeTyped = dec
+		encAppendPtr := fastCodec.encodeAppendPtr
+		decInto := fastCodec.decodeInto
+		decodeIntoTyped = decInto
 		spec.encodeAppend = func(dst []byte, w *entities.World, e entities.Entity) ([]byte, bool, error) {
-			v, ok := entities.Get[T](w, e)
+			var v *T
+			var ok bool
+			if cachedStore != nil {
+				v, ok = cachedStore.Get(e)
+			} else {
+				v, ok = entities.Get[T](w, e)
+			}
 			if !ok {
 				return nil, false, nil
 			}
-			data, err := encAppend(dst, *v)
+			data, err := encAppendPtr(dst, v)
 			if err != nil {
 				return nil, false, err
 			}
 			return data, true, nil
 		}
+		var decScratch T
 		spec.decode = func(w *entities.World, e entities.Entity, data []byte) error {
-			v, err := dec(data)
-			if err != nil {
+			var zero T
+			decScratch = zero
+			if err := decInto(data, &decScratch); err != nil {
 				return err
 			}
-			entities.Set[T](w, e, v)
+			if cachedStore != nil {
+				cachedStore.Set(e, decScratch)
+			} else {
+				entities.Set[T](w, e, decScratch)
+			}
 			return nil
 		}
 	} else if useBinary {
@@ -807,7 +884,13 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 		}
 		if eqFn := buildNoFloatEqual[T](t); eqFn != nil {
 			spec.sameAsCached = func(w *entities.World, e entities.Entity, cc *compCache) (bool, bool) {
-				v, ok := entities.Get[T](w, e)
+				var v *T
+				var ok bool
+				if cachedStore != nil {
+					v, ok = cachedStore.Get(e)
+				} else {
+					v, ok = entities.Get[T](w, e)
+				}
 				if !ok {
 					return false, cc.initialized && !cc.present
 				}
@@ -819,7 +902,13 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 				return true, false
 			}
 			spec.updateCachedVal = func(w *entities.World, e entities.Entity, cc *compCache) {
-				v, ok := entities.Get[T](w, e)
+				var v *T
+				var ok bool
+				if cachedStore != nil {
+					v, ok = cachedStore.Get(e)
+				} else {
+					v, ok = entities.Get[T](w, e)
+				}
 				if !ok {
 					cc.hasLastVal = false
 					return
@@ -835,17 +924,21 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 		}
 	}
 
-	if lerpFn != nil {
+	if lerpFn != nil || lerpPtrFn != nil {
 		decECS := spec.decode
 		hermiteFn := cfg.hermite
 		extrapFn := cfg.extrapolate
 		spec.newInterpTrack = func() interpTrack {
 			return &typedInterpTrack[T]{
+				store:       cachedStore,
 				decode:      decodeTyped,
+				decodeInto:  decodeIntoTyped,
 				decodeECS:   decECS,
 				lerp:        lerpFn,
+				lerpPtr:     lerpPtrFn,
+				lerpRV:      lerpRVFn,
 				hermite:     hermiteFn,
-				catmull:     catmullFn,
+				catmullPtr:  catmullPtrFn,
 				extrapolate: extrapFn,
 				autoExtrap:  autoExtrapFn,
 			}
@@ -1033,6 +1126,7 @@ type WorldReplicator struct {
 
 	compScratch  []byte
 	propsScratch []byte
+	stateScratch netplay.EntityState
 	frameScratch wireFrame
 	seenEpoch    []uint32
 	curEpoch     uint32
@@ -1509,14 +1603,14 @@ func (r *WorldReplicator) Sync(tick uint32) error {
 			// Skip ECS component encoding and diffing while entity is dormant.
 			continue
 		}
-		curState, exists := r.server.Entity(id)
-		if !exists {
+		if !r.server.EntityInto(id, &r.stateScratch) {
 			delete(r.byNet, id)
 			delete(r.byECS, rec.entity)
 			delete(r.positions, id)
 			r.recsDirty = true
 			continue
 		}
+		curState := &r.stateScratch
 
 		posChanged := false
 		if r.transformExtractor != nil {
@@ -1622,7 +1716,7 @@ func (r *WorldReplicator) Sync(tick uint32) error {
 			}
 		}
 		if posChanged {
-			r.server.Update(id, curState)
+			r.server.Update(id, *curState)
 		}
 	}
 	return nil

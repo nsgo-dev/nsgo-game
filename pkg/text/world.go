@@ -101,6 +101,12 @@ func (f *SDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t WorldText)
 }
 
 func (f *SDFFont) layoutWorldUnlocked(view WorldView, viewport core.Bounds, t WorldText) (WorldLayout, bool) {
+	sc, owned := f.acquireDrawScratch()
+	defer f.releaseDrawScratch(owned)
+	return f.layoutWorldInto(sc, view, viewport, t, false)
+}
+
+func (f *SDFFont) layoutWorldInto(sc *sdfDrawScratch, view WorldView, viewport core.Bounds, t WorldText, reuseGlyphs bool) (WorldLayout, bool) {
 	out := WorldLayout{Options: t.Options}
 	if f == nil || view == (WorldView{}) || t.Text == "" || !finite32(t.Options.Alpha) || t.Options.Alpha < 0 || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
 		return out, false
@@ -118,18 +124,55 @@ func (f *SDFFont) layoutWorldUnlocked(view WorldView, viewport core.Bounds, t Wo
 	unit := em / f.Size
 	opts := scaleWorldSDFOptions(t.Options, unit)
 	lo := f.layoutOptions(opts, 1)
-	lf := f.layoutFont()
-	size := lf.Measure(t.Text, lo)
-	boxW := float32(size.Width)
-	boxLeft := alignedX(0, boxW, 0, resolveAlign(opts.Align, resolveBaseDirection(opts.Direction, l10n.TextDirection(t.Text))))
-	if opts.MaxWidth > 0 {
-		boxW, boxLeft = opts.MaxWidth, 0
+	lf := f.layoutFontInto(&sc.lf)
+
+	var ox, oy float32
+	c := &sc.bitmap
+	if lo.WritingMode == WritingVerticalRL {
+		size := lf.Measure(t.Text, lo)
+		boxW := float32(size.Width)
+		boxLeft := alignedX(0, boxW, 0, resolveAlign(opts.Align, resolveBaseDirection(opts.Direction, l10n.TextDirection(t.Text))))
+		if opts.MaxWidth > 0 {
+			boxW, boxLeft = opts.MaxWidth, 0
+		}
+		ox = -(boxLeft + t.AnchorX*boxW)
+		oy = -t.AnchorY * float32(size.Height)
+		effScale, effSpacing, effTC, maxW, maxH := lf.resolveFontLayoutOptions(t.Text, lo)
+		lf.layoutIntoCacheResolved(c, t.Text, ox, oy, lo, effScale, effSpacing, effTC, maxW, maxH)
+		ox, oy = 0, 0
+	} else {
+		effScale, effSpacing, effTC, maxW, maxH := lf.resolveFontLayoutOptions(t.Text, lo)
+		lf.layoutIntoCacheResolved(c, t.Text, 0, 0, lo, effScale, effSpacing, effTC, maxW, maxH)
+		if len(c.placements) == 0 {
+			return out, false
+		}
+		var widest float32
+		for _, sp := range c.lineSpans {
+			if sp.width > widest {
+				widest = sp.width
+			}
+		}
+		var h float32
+		if n := len(c.lines); n > 0 {
+			h = float32(n)*lf.LineHeight*effScale + float32(n-1)*effSpacing
+		}
+		boxW := widest
+		boxLeft := alignedX(0, boxW, 0, resolveAlign(opts.Align, resolveBaseDirection(opts.Direction, l10n.TextDirection(t.Text))))
+		if opts.MaxWidth > 0 {
+			boxW, boxLeft = opts.MaxWidth, 0
+		}
+		ox = -(boxLeft + t.AnchorX*boxW)
+		oy = -t.AnchorY * h
 	}
-	ox := -(boxLeft + t.AnchorX*boxW)
-	oy := -t.AnchorY * float32(size.Height)
-	placements := lf.Layout(t.Text, ox, oy, lo)
+	placements := c.placements
 	if len(placements) == 0 {
 		return out, false
+	}
+
+	if reuseGlyphs && cap(sc.worldGlyphs) >= len(placements) {
+		out.Glyphs = sc.worldGlyphs[:0]
+	} else {
+		out.Glyphs = make([]WorldGlyph, 0, len(placements))
 	}
 
 	vp := view.ViewProj
@@ -151,6 +194,7 @@ func (f *SDFFont) layoutWorldUnlocked(view WorldView, viewport core.Bounds, t Wo
 		right := rot.RotateVec3(math3d.Vec3Right())
 		up := rot.RotateVec3(math3d.Vec3Up())
 		if t.CullBackFace && view.facesAway(t.Pos, rot.RotateVec3(math3d.Vec3UnitZ())) {
+			out.Glyphs = nil
 			return out, false
 		}
 		// world returns the world position of the text's atlas point (x, y), y down its lines.
@@ -158,8 +202,9 @@ func (f *SDFFont) layoutWorldUnlocked(view WorldView, viewport core.Bounds, t Wo
 			return t.Pos.Add(right.Scale(x * unit)).Sub(up.Scale(y * unit))
 		}
 		for _, p := range placements {
+			px, py := p.X+ox, p.Y+oy
 			w, h := p.W, p.H
-			c := world(p.X+w/2, p.Y+h/2)
+			c := world(px+w/2, py+h/2)
 			cs, depth, ok := screen.project(vp, c, true)
 			if !ok {
 				continue
@@ -195,6 +240,7 @@ func (f *SDFFont) layoutWorldUnlocked(view WorldView, viewport core.Bounds, t Wo
 		}
 	default:
 		if !anchorIn {
+			out.Glyphs = nil
 			return out, false
 		}
 		s, _, _ := screen.project(vp, t.Pos, false)
@@ -204,20 +250,25 @@ func (f *SDFFont) layoutWorldUnlocked(view WorldView, viewport core.Bounds, t Wo
 			k = unit * view.Proj[5] * 0.5 * screen.h / anchor.W
 		}
 		for _, p := range placements {
+			px, py := p.X+ox, p.Y+oy
 			var m math2d.Affine
 			if p.Rotated {
-				cx := s.X + k*(p.X+p.W*0.5)
-				cy := s.Y + k*(p.Y+p.H*0.5)
+				cx := s.X + k*(px+p.W*0.5)
+				cy := s.Y + k*(py+p.H*0.5)
 				m = math2d.Affine{A: 0, B: k, C: -k, D: 0, Tx: cx + k*p.H*0.5, Ty: cy - k*p.W*0.5}
 			} else {
-				m = math2d.Affine{A: k, D: k, Tx: s.X + k*p.X, Ty: s.Y + k*p.Y}
+				m = math2d.Affine{A: k, D: k, Tx: s.X + k*px, Ty: s.Y + k*py}
 			}
 			if screen.overlaps(m, p.Glyph) {
 				out.Glyphs = append(out.Glyphs, WorldGlyph{Glyph: p.Glyph, Transform: m})
 			}
 		}
 	}
-	return out, len(out.Glyphs) > 0
+	if len(out.Glyphs) == 0 {
+		out.Glyphs = nil
+		return out, false
+	}
+	return out, true
 }
 
 // DrawLayout draws world-space text that LayoutWorld projected into d.
@@ -271,7 +322,12 @@ func (f *SDFFont) DrawWorld(d *core.Drawing, view WorldView, viewport core.Bound
 		f.dyn.DrawWorld(d, view, viewport, t)
 		return
 	}
-	if l, ok := f.layoutWorldUnlocked(view, viewport, t); ok {
+	sc, owned := f.acquireDrawScratch()
+	defer f.releaseDrawScratch(owned)
+	if l, ok := f.layoutWorldInto(sc, view, viewport, t, true); ok {
+		if cap(l.Glyphs) > cap(sc.worldGlyphs) {
+			sc.worldGlyphs = l.Glyphs[:0]
+		}
 		f.drawLayoutUnlocked(d, l)
 	}
 }

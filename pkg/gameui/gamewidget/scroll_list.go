@@ -1155,9 +1155,10 @@ func (s *ScrollList) syncSlots() {
 	s.dirty = false
 
 	// Pass 3: compute each active slot's cell bounds and lay out its widget.
-	th := s.theme
+	thPtr := &s.theme
 	if !s.hasTheme {
-		th = DefaultTheme()
+		th := DefaultTheme()
+		thPtr = &th
 	}
 	vx := float32(s.viewport.Origin.X)
 	vy := float32(s.viewport.Origin.Y)
@@ -1180,7 +1181,7 @@ func (s *ScrollList) syncSlots() {
 			Size:   core.Size{Width: core.Points(max(0, itemW)), Height: core.Points(max(0, itemH))},
 		}
 		s.active[i].bounds = cb
-		s.active[i].widget.layout(cb, &th)
+		s.active[i].widget.layout(cb, thPtr)
 		s.children = append(s.children, s.active[i].widget)
 	}
 	s.flushRecycledFocus(staleFocus)

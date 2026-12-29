@@ -3,13 +3,13 @@ package analytics
 import (
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/klauspost/compress/gzip"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/cors"
 )
 

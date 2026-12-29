@@ -12,8 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"sync"
-	"sync/atomic"
-	"unsafe"
+	"weak"
 )
 
 // Draft07 is the $schema URI of the JSON Schema dialect this package writes, the newest one editors' YAML and JSON language servers support everywhere.
@@ -97,31 +96,75 @@ type Schema struct {
 	Definitions map[string]*Schema
 
 	boolean *bool
-	// cache holds a lazily initialized *schemaCache via atomic operations so Schema stays copyable by value.
-	cache unsafe.Pointer
 }
 
-type schemaCache struct {
-	propOnce sync.Once
+const (
+	maxPropCacheEntries    = 512
+	maxPatternCacheEntries = 512
+)
+
+type propCacheEntry struct {
 	propData *Property
 	propLen  int
 	propMap  map[string]*Schema
-
-	patternOnce sync.Once
-	patternStr  string
-	patternRe   *regexp.Regexp
-	patternErr  error
 }
 
-func (s *Schema) getCache() *schemaCache {
-	if p := atomic.LoadPointer(&s.cache); p != nil {
-		return (*schemaCache)(p)
+type patternCacheEntry struct {
+	re  *regexp.Regexp
+	err error
+}
+
+var (
+	propCacheMu    sync.RWMutex
+	propCacheMap   = make(map[weak.Pointer[Schema]]*propCacheEntry)
+	patternCacheMu sync.RWMutex
+	patternCache   = make(map[string]patternCacheEntry)
+)
+
+// propertyMap returns a cached map of s.Properties when len(s.Properties) > 4,
+// keyed by a weak pointer to s so Schema stays copyable by value with zero unsafe
+// and garbage-collected schemas are evicted automatically.
+func (s *Schema) propertyMap() map[string]*Schema {
+	if s == nil || len(s.Properties) <= 4 {
+		return nil
 	}
-	c := &schemaCache{}
-	if atomic.CompareAndSwapPointer(&s.cache, nil, unsafe.Pointer(c)) {
-		return c
+	dataPtr := &s.Properties[0]
+	propLen := len(s.Properties)
+	wp := weak.Make(s)
+
+	propCacheMu.RLock()
+	entry := propCacheMap[wp]
+	propCacheMu.RUnlock()
+	if entry != nil && entry.propLen == propLen && entry.propData == dataPtr {
+		return entry.propMap
 	}
-	return (*schemaCache)(atomic.LoadPointer(&s.cache))
+
+	m := make(map[string]*Schema, propLen)
+	for _, p := range s.Properties {
+		if _, exists := m[p.Name]; !exists {
+			m[p.Name] = p.Schema
+		}
+	}
+	next := &propCacheEntry{
+		propData: dataPtr,
+		propLen:  propLen,
+		propMap:  m,
+	}
+
+	propCacheMu.Lock()
+	if len(propCacheMap) >= maxPropCacheEntries {
+		for k := range propCacheMap {
+			if k.Value() == nil {
+				delete(propCacheMap, k)
+			}
+		}
+		if len(propCacheMap) >= maxPropCacheEntries {
+			clear(propCacheMap)
+		}
+	}
+	propCacheMap[wp] = next
+	propCacheMu.Unlock()
+	return m
 }
 
 // lookupProperty looks up a property by name using a lazily built map when s has many properties.
@@ -137,40 +180,30 @@ func (s *Schema) lookupProperty(name string) *Schema {
 		}
 		return nil
 	}
-	c := s.getCache()
-	c.propOnce.Do(func() {
-		m := make(map[string]*Schema, len(s.Properties))
-		for _, p := range s.Properties {
-			if _, exists := m[p.Name]; !exists {
-				m[p.Name] = p.Schema
-			}
-		}
-		c.propData = unsafe.SliceData(s.Properties)
-		c.propLen = len(s.Properties)
-		c.propMap = m
-	})
-	if c.propLen == len(s.Properties) && c.propData == unsafe.SliceData(s.Properties) {
-		return c.propMap[name]
-	}
-	for _, p := range s.Properties {
-		if p.Name == name {
-			return p.Schema
-		}
-	}
-	return nil
+	return s.propertyMap()[name]
 }
 
-// compilePattern lazily compiles and caches s.Pattern on s.
+// compilePattern lazily compiles and caches s.Pattern.
 func (s *Schema) compilePattern() (*regexp.Regexp, error) {
-	c := s.getCache()
-	c.patternOnce.Do(func() {
-		c.patternStr = s.Pattern
-		c.patternRe, c.patternErr = regexp.Compile(s.Pattern)
-	})
-	if c.patternStr == s.Pattern {
-		return c.patternRe, c.patternErr
+	return compilePatternCached(s.Pattern)
+}
+
+func compilePatternCached(pat string) (*regexp.Regexp, error) {
+	patternCacheMu.RLock()
+	entry, ok := patternCache[pat]
+	patternCacheMu.RUnlock()
+	if ok {
+		return entry.re, entry.err
 	}
-	return regexp.Compile(s.Pattern)
+
+	re, err := regexp.Compile(pat)
+	patternCacheMu.Lock()
+	if len(patternCache) >= maxPatternCacheEntries {
+		clear(patternCache)
+	}
+	patternCache[pat] = patternCacheEntry{re: re, err: err}
+	patternCacheMu.Unlock()
+	return re, err
 }
 
 // True returns the boolean schema that accepts every value.

@@ -80,6 +80,65 @@ func evalNode(n *node, env *Env) (Value, error) {
 		}
 		return v, nil
 	case opCall:
+		if n.builtin {
+			switch n.name {
+			case "floor":
+				a0, err := evalNode(n.args[0], env)
+				if err != nil {
+					return Value{}, err
+				}
+				return Number(floor(a0.num)), nil
+			case "round":
+				a0, err := evalNode(n.args[0], env)
+				if err != nil {
+					return Value{}, err
+				}
+				return Number(round(a0.num)), nil
+			case "abs":
+				a0, err := evalNode(n.args[0], env)
+				if err != nil {
+					return Value{}, err
+				}
+				return Number(abs(a0.num)), nil
+			case "min":
+				a0, err := evalNode(n.args[0], env)
+				if err != nil {
+					return Value{}, err
+				}
+				a1, err := evalNode(n.args[1], env)
+				if err != nil {
+					return Value{}, err
+				}
+				return Number(min(a0.num, a1.num)), nil
+			case "max":
+				a0, err := evalNode(n.args[0], env)
+				if err != nil {
+					return Value{}, err
+				}
+				a1, err := evalNode(n.args[1], env)
+				if err != nil {
+					return Value{}, err
+				}
+				return Number(max(a0.num, a1.num)), nil
+			case "clamp":
+				a0, err := evalNode(n.args[0], env)
+				if err != nil {
+					return Value{}, err
+				}
+				a1, err := evalNode(n.args[1], env)
+				if err != nil {
+					return Value{}, err
+				}
+				a2, err := evalNode(n.args[2], env)
+				if err != nil {
+					return Value{}, err
+				}
+				if a1.num > a2.num {
+					return Value{}, fmt.Errorf("expr: column %d: %s: expr: clamp low %v is above high %v", n.pos, n.name, a1.num, a2.num)
+				}
+				return Number(min(max(a0.num, a1.num), a2.num)), nil
+			}
+		}
 		var fn Func
 		ok := n.fn != nil
 		if ok {

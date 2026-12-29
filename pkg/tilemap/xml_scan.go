@@ -2,9 +2,8 @@ package tilemap
 
 import (
 	"bytes"
-	"compress/flate"
-	"encoding/binary"
-	"errors"
+	"compress/gzip"
+	"compress/zlib"
 	"io"
 	"strconv"
 	"strings"
@@ -441,152 +440,44 @@ func unescapeXML(raw []byte, baseOff int, r *xmlReader) ([]byte, error) {
 	return out, nil
 }
 
-var (
-	errInvalidZlib = errors.New("invalid zlib header or checksum")
-	errInvalidGzip = errors.New("invalid gzip header or checksum")
-)
-
-// decompressZlib inflates an RFC 1950 zlib stream using compress/flate directly,
-// verifying the 2-byte header and 4-byte Adler-32 trailer while capping output at limit bytes.
+// decompressZlib inflates an RFC 1950 zlib stream while capping output at limit bytes.
 func decompressZlib(raw []byte, limit int64) ([]byte, bool, error) {
-	if len(raw) < 6 {
-		return nil, false, errInvalidZlib
+	zr, err := zlib.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, false, err
 	}
-	cmf, flg := raw[0], raw[1]
-	if cmf&0x0f != 8 || cmf>>4 > 7 || (uint16(cmf)*256+uint16(flg))%31 != 0 || flg&0x20 != 0 {
-		return nil, false, errInvalidZlib
-	}
-	br := bytes.NewReader(raw[2:])
-	fr := flate.NewReader(br)
-	out, err := io.ReadAll(io.LimitReader(fr, limit+1))
-	_ = fr.Close()
+	out, err := io.ReadAll(io.LimitReader(zr, limit+1))
+	closeErr := zr.Close()
 	if err != nil {
 		return nil, false, err
 	}
 	if int64(len(out)) > limit {
 		return nil, true, nil
 	}
-	var trailer [4]byte
-	if _, err := io.ReadFull(br, trailer[:]); err != nil {
-		return nil, false, errInvalidZlib
-	}
-	if binary.BigEndian.Uint32(trailer[:]) != adler32Sum(out) {
-		return nil, false, errInvalidZlib
+	if closeErr != nil {
+		return nil, false, closeErr
 	}
 	return out, false, nil
 }
 
-// decompressGzip inflates an RFC 1952 gzip stream (one or more members) using compress/flate directly,
-// verifying each member's header, IEEE CRC-32, and ISIZE while capping total output at limit bytes.
+// decompressGzip inflates an RFC 1952 gzip stream (one or more members) while capping total output at limit bytes.
 func decompressGzip(raw []byte, limit int64) ([]byte, bool, error) {
-	br := bytes.NewReader(raw)
-	var total []byte
-	for {
-		var hdr [10]byte
-		if _, err := io.ReadFull(br, hdr[:]); err != nil {
-			return nil, false, errInvalidGzip
-		}
-		if hdr[0] != 0x1f || hdr[1] != 0x8b || hdr[2] != 8 {
-			return nil, false, errInvalidGzip
-		}
-		flg := hdr[3]
-		if flg&0x04 != 0 { // FEXTRA
-			var xlen [2]byte
-			if _, err := io.ReadFull(br, xlen[:]); err != nil {
-				return nil, false, errInvalidGzip
-			}
-			if _, err := io.CopyN(io.Discard, br, int64(binary.LittleEndian.Uint16(xlen[:]))); err != nil {
-				return nil, false, errInvalidGzip
-			}
-		}
-		if flg&0x08 != 0 { // FNAME
-			if err := skipZeroTerminated(br); err != nil {
-				return nil, false, errInvalidGzip
-			}
-		}
-		if flg&0x10 != 0 { // FCOMMENT
-			if err := skipZeroTerminated(br); err != nil {
-				return nil, false, errInvalidGzip
-			}
-		}
-		if flg&0x02 != 0 { // FHCRC
-			var hcrc [2]byte
-			if _, err := io.ReadFull(br, hcrc[:]); err != nil {
-				return nil, false, errInvalidGzip
-			}
-		}
-
-		rem := limit - int64(len(total))
-		fr := flate.NewReader(br)
-		part, err := io.ReadAll(io.LimitReader(fr, rem+1))
-		_ = fr.Close()
-		if err != nil {
-			return nil, false, err
-		}
-		if int64(len(part)) > rem {
-			return nil, true, nil
-		}
-		var trailer [8]byte
-		if _, err := io.ReadFull(br, trailer[:]); err != nil {
-			return nil, false, errInvalidGzip
-		}
-		wantCRC := binary.LittleEndian.Uint32(trailer[0:4])
-		wantSize := binary.LittleEndian.Uint32(trailer[4:8])
-		if wantCRC != crc32IEEE(part) || wantSize != uint32(len(part)) {
-			return nil, false, errInvalidGzip
-		}
-		if len(total) == 0 {
-			total = part
-		} else {
-			total = append(total, part...)
-		}
-		if br.Len() == 0 {
-			return total, false, nil
-		}
+	gr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, false, err
 	}
-}
-
-func skipZeroTerminated(br *bytes.Reader) error {
-	for {
-		b, err := br.ReadByte()
-		if err != nil {
-			return err
-		}
-		if b == 0 {
-			return nil
-		}
+	out, err := io.ReadAll(io.LimitReader(gr, limit+1))
+	closeErr := gr.Close()
+	if err != nil {
+		return nil, false, err
 	}
-}
-
-func adler32Sum(p []byte) uint32 {
-	const mod = 65521
-	var s1, s2 uint32 = 1, 0
-	for _, b := range p {
-		s1 += uint32(b)
-		if s1 >= mod {
-			s1 -= mod
-		}
-		s2 += s1
-		if s2 >= mod {
-			s2 -= mod
-		}
+	if int64(len(out)) > limit {
+		return nil, true, nil
 	}
-	return s2<<16 | s1
-}
-
-func crc32IEEE(p []byte) uint32 {
-	crc := ^uint32(0)
-	for _, b := range p {
-		crc ^= uint32(b)
-		for range 8 {
-			if crc&1 != 0 {
-				crc = (crc >> 1) ^ 0xedb88320
-			} else {
-				crc >>= 1
-			}
-		}
+	if closeErr != nil {
+		return nil, false, closeErr
 	}
-	return ^crc
+	return out, false, nil
 }
 
 // walkChildren reads tokens inside an open element until its matching end tag,

@@ -2,14 +2,22 @@ package analytics
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
+
+	"github.com/klauspost/compress/gzip"
 )
+
+var analyticsGzipWriterPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
+}
 
 // HTTPSinkOptions configures the built-in gzipped JSON Lines HTTP client sink.
 type HTTPSinkOptions struct {
@@ -60,14 +68,21 @@ func PostBatch(ctx context.Context, client *http.Client, endpoint string, token 
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
 	var compressed bytes.Buffer
-	gz := gzip.NewWriter(&compressed)
+	gz := analyticsGzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(&compressed)
 	if _, err := gz.Write(batch); err != nil {
 		_ = gz.Close()
+		gz.Reset(io.Discard)
+		analyticsGzipWriterPool.Put(gz)
 		return err
 	}
 	if err := gz.Close(); err != nil {
+		gz.Reset(io.Discard)
+		analyticsGzipWriterPool.Put(gz)
 		return err
 	}
+	gz.Reset(io.Discard)
+	analyticsGzipWriterPool.Put(gz)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &compressed)
 	if err != nil {
 		return err

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,10 +59,8 @@ const maxDepth = 512
 //
 // v is a value as encoding/json or ValidateYAML decodes one into an interface: nil, bool, string, a number of any Go numeric kind, []any, and map[string]any. $refs resolve against s, so call Validate on the root schema.
 func (s *Schema) Validate(v any) error {
-	var pathBuf [16]pathSeg
 	val := validator{
 		root: s,
-		path: pathBuf[:0],
 	}
 	val.check(s, v, 0)
 	if len(val.issues) == 0 {
@@ -327,20 +326,81 @@ type pathSeg struct {
 	isIdx bool
 }
 
+type valPropCache struct {
+	s *Schema
+	m map[string]*Schema
+}
+
+type valPatCache struct {
+	pat string
+	re  *regexp.Regexp
+	err error
+}
+
 type validator struct {
 	root      *Schema
 	issues    []Issue
-	path      []pathSeg
+	pathBuf   [16]pathSeg
+	pathLen   int
+	pathExtra []pathSeg
 	probeOnly bool
 	failed    bool
+	propCache [8]valPropCache
+	propN     int
+	patCache  [8]valPatCache
+	patN      int
+}
+
+func (val *validator) pushPath(seg pathSeg) {
+	if val.pathLen < len(val.pathBuf) {
+		val.pathBuf[val.pathLen] = seg
+	} else {
+		val.pathExtra = append(val.pathExtra, seg)
+	}
+	val.pathLen++
+}
+
+func (val *validator) popPath() {
+	val.pathLen--
+	if val.pathLen >= len(val.pathBuf) {
+		val.pathExtra = val.pathExtra[:len(val.pathExtra)-1]
+	}
+}
+
+func (val *validator) propertyMap(s *Schema) map[string]*Schema {
+	for i := range val.propN {
+		if val.propCache[i].s == s {
+			return val.propCache[i].m
+		}
+	}
+	m := s.propertyMap()
+	if val.propN < len(val.propCache) {
+		val.propCache[val.propN] = valPropCache{s: s, m: m}
+		val.propN++
+	}
+	return m
+}
+
+func (val *validator) compilePattern(pat string) (*regexp.Regexp, error) {
+	for i := range val.patN {
+		if val.patCache[i].pat == pat {
+			return val.patCache[i].re, val.patCache[i].err
+		}
+	}
+	re, err := compilePatternCached(pat)
+	if val.patN < len(val.patCache) {
+		val.patCache[val.patN] = valPatCache{pat: pat, re: re, err: err}
+		val.patN++
+	}
+	return re, err
 }
 
 func (val *validator) formatPath() string {
-	if len(val.path) == 0 {
+	if val.pathLen == 0 {
 		return ""
 	}
 	var sb strings.Builder
-	for _, seg := range val.path {
+	writeSeg := func(seg pathSeg) {
 		sb.WriteByte('/')
 		if seg.isIdx {
 			var numBuf [20]byte
@@ -348,6 +408,13 @@ func (val *validator) formatPath() string {
 		} else {
 			writeEscapedPointer(&sb, seg.key)
 		}
+	}
+	inlineN := min(val.pathLen, len(val.pathBuf))
+	for i := range inlineN {
+		writeSeg(val.pathBuf[i])
+	}
+	for _, seg := range val.pathExtra {
+		writeSeg(seg)
 	}
 	return sb.String()
 }
@@ -532,14 +599,23 @@ func (val *validator) check(s *Schema, v any, depth int) {
 	}
 	switch v := v.(type) {
 	case string:
-		if s.MinLength != nil && utf8.RuneCountInString(v) < *s.MinLength {
-			val.fail("string is shorter than %d characters", *s.MinLength)
-			if val.probeOnly {
-				return
+		if s.MinLength != nil {
+			minLen := *s.MinLength
+			tooShort := false
+			if minLen == 1 {
+				tooShort = len(v) == 0
+			} else if minLen > 1 {
+				tooShort = len(v) < minLen || utf8.RuneCountInString(v) < minLen
+			}
+			if tooShort {
+				val.fail("string is shorter than %d characters", minLen)
+				if val.probeOnly {
+					return
+				}
 			}
 		}
 		if s.Pattern != "" {
-			re, err := s.compilePattern()
+			re, err := val.compilePattern(s.Pattern)
 			if err != nil {
 				val.fail("invalid schema pattern %q: %v", s.Pattern, err)
 			} else if !re.MatchString(v) {
@@ -569,9 +645,9 @@ func (val *validator) check(s *Schema, v any, depth int) {
 				}
 			} else {
 				for i, item := range v {
-					val.path = append(val.path, pathSeg{index: i, isIdx: true})
+					val.pushPath(pathSeg{index: i, isIdx: true})
 					val.check(s.Items, item, depth+1)
-					val.path = val.path[:len(val.path)-1]
+					val.popPath()
 				}
 			}
 		}
@@ -623,9 +699,13 @@ func (val *validator) checkObject(s *Schema, m map[string]any, depth int) {
 	if len(m) == 0 {
 		return
 	}
+	var propMap map[string]*Schema
+	if len(s.Properties) > 4 {
+		propMap = val.propertyMap(s)
+	}
 	if val.probeOnly {
 		for k, mv := range m {
-			val.checkObjectKey(s, k, mv, depth)
+			val.checkObjectKey(s, propMap, k, mv, depth)
 			if val.failed {
 				return
 			}
@@ -643,9 +723,9 @@ func (val *validator) checkObject(s *Schema, m map[string]any, depth int) {
 	var multi []keySpan
 	for k, mv := range m {
 		before := len(val.issues)
-		val.path = append(val.path, pathSeg{key: k})
-		val.checkObjectKey(s, k, mv, depth)
-		val.path = val.path[:len(val.path)-1]
+		val.pushPath(pathSeg{key: k})
+		val.checkObjectKey(s, propMap, k, mv, depth)
+		val.popPath()
 		after := len(val.issues)
 		if after > before {
 			if firstEnd == 0 {
@@ -670,8 +750,19 @@ func (val *validator) checkObject(s *Schema, m map[string]any, depth int) {
 	}
 }
 
-func (val *validator) checkObjectKey(s *Schema, k string, mv any, depth int) {
-	if ps := s.lookupProperty(k); ps != nil {
+func (val *validator) checkObjectKey(s *Schema, propMap map[string]*Schema, k string, mv any, depth int) {
+	var ps *Schema
+	if propMap != nil {
+		ps = propMap[k]
+	} else {
+		for _, p := range s.Properties {
+			if p.Name == k {
+				ps = p.Schema
+				break
+			}
+		}
+	}
+	if ps != nil {
 		val.check(ps, mv, depth+1)
 		return
 	}

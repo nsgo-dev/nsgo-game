@@ -890,11 +890,25 @@ func (w *ServerWorld) Update(id EntityID, state EntityState) bool {
 	if !ok {
 		return false
 	}
-	cp := state.Clone()
+	cp := state
 	cp.ID = id
 	cp.Owner = prev.Owner
 	if prev.Owner != 0 && diffEntityMask(prev, cp)&w.clientOwnedMask(prev.Kind) != 0 {
 		w.entityMeta(id).pendingCorrection = true
+	}
+	if state.Props == nil {
+		cp.Props = nil
+	} else if len(state.Props) == 0 {
+		if prev.Props != nil {
+			cp.Props = prev.Props[:0]
+		} else {
+			cp.Props = []byte{}
+		}
+	} else if cap(prev.Props) >= len(state.Props) {
+		cp.Props = prev.Props[:len(state.Props)]
+		copy(cp.Props, state.Props)
+	} else {
+		cp.Props = slices.Clone(state.Props)
 	}
 	if m := w.meta[id]; m != nil && m.dormancy != DormancyDormant {
 		m.dirtySinceStep = true
@@ -921,6 +935,32 @@ func (w *ServerWorld) Entity(id EntityID) (EntityState, bool) {
 		return EntityState{}, false
 	}
 	return e.Clone(), true
+}
+
+// EntityInto copies the authoritative state for id into dst, reusing dst.Props
+// capacity when large enough to avoid per-tick allocations.
+func (w *ServerWorld) EntityInto(id EntityID, dst *EntityState) bool {
+	e, ok := w.entities[id]
+	if !ok {
+		return false
+	}
+	prevProps := dst.Props
+	*dst = e
+	if e.Props == nil {
+		dst.Props = nil
+	} else if len(e.Props) == 0 {
+		if prevProps != nil {
+			dst.Props = prevProps[:0]
+		} else {
+			dst.Props = []byte{}
+		}
+	} else if cap(prevProps) >= len(e.Props) {
+		dst.Props = prevProps[:len(e.Props)]
+		copy(dst.Props, e.Props)
+	} else {
+		dst.Props = slices.Clone(e.Props)
+	}
+	return true
 }
 
 // Entities returns all active entities sorted by EntityID.

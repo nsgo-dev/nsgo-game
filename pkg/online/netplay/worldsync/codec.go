@@ -1,7 +1,6 @@
 package worldsync
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -9,7 +8,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"unsafe"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
@@ -439,21 +438,42 @@ func (c LayoutCodec[T]) valid() bool {
 	return c.Encode != nil && c.Decode != nil
 }
 
-// layoutFastCodec extends LayoutCodec with a zero-allocation append encoder for internal hot paths.
+// layoutFastCodec extends LayoutCodec with pointer-based zero-allocation append/decode helpers for internal hot paths.
 type layoutFastCodec[T any] struct {
-	encodeAppend func(dst []byte, v T) ([]byte, error)
-	decode       func(data []byte) (T, error)
-	capHint      int
+	encodeAppendPtr func(dst []byte, v *T) ([]byte, error)
+	decodeInto      func(data []byte, dst *T) error
+	capHint         int
+}
+
+func (fc layoutFastCodec[T]) encodeAppend(dst []byte, v T) ([]byte, error) {
+	return fc.encodeAppendPtr(dst, &v)
 }
 
 func (fc layoutFastCodec[T]) toLayoutCodec() LayoutCodec[T] {
 	capHint := fc.capHint
-	enc := fc.encodeAppend
+	encPtr := fc.encodeAppendPtr
+	decInto := fc.decodeInto
+	pool := sync.Pool{New: func() any { return new(T) }}
 	return LayoutCodec[T]{
 		Encode: func(v T) ([]byte, error) {
-			return enc(make([]byte, 0, capHint), v)
+			box := pool.Get().(*T)
+			*box = v
+			out, err := encPtr(make([]byte, 0, capHint), box)
+			var zero T
+			*box = zero
+			pool.Put(box)
+			return out, err
 		},
-		Decode: fc.decode,
+		Decode: func(data []byte) (T, error) {
+			box := pool.Get().(*T)
+			var zero T
+			*box = zero
+			err := decInto(data, box)
+			out := *box
+			*box = zero
+			pool.Put(box)
+			return out, err
+		},
 	}
 }
 
@@ -500,18 +520,32 @@ func layoutFastCodecFromField[T any](field netplay.LayoutField) (layoutFastCodec
 		}
 	case "u8":
 		if t.Kind() == reflect.Uint8 {
+			if t == reflect.TypeFor[uint8]() {
+				return layoutFastCodec[T]{
+					capHint: 1,
+					encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+						return append(dst, *any(v).(*uint8)), nil
+					},
+					decodeInto: func(data []byte, dst *T) error {
+						if len(data) != 1 {
+							return fmt.Errorf("worldsync: u8 field %q expects 1 byte, got %d", field.Name, len(data))
+						}
+						*any(dst).(*uint8) = data[0]
+						return nil
+					},
+				}, true
+			}
 			return layoutFastCodec[T]{
 				capHint: 1,
-				encodeAppend: func(dst []byte, v T) ([]byte, error) {
-					return append(dst, *(*uint8)(unsafe.Pointer(&v))), nil
+				encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+					return append(dst, uint8(reflect.ValueOf(v).Elem().Uint())), nil
 				},
-				decode: func(data []byte) (T, error) {
-					var out T
+				decodeInto: func(data []byte, dst *T) error {
 					if len(data) != 1 {
-						return out, fmt.Errorf("worldsync: u8 field %q expects 1 byte, got %d", field.Name, len(data))
+						return fmt.Errorf("worldsync: u8 field %q expects 1 byte, got %d", field.Name, len(data))
 					}
-					*(*uint8)(unsafe.Pointer(&out)) = data[0]
-					return out, nil
+					reflect.ValueOf(dst).Elem().SetUint(uint64(data[0]))
+					return nil
 				},
 			}, true
 		}
@@ -525,57 +559,121 @@ func layoutFastCodecFromField[T any](field netplay.LayoutField) (layoutFastCodec
 
 func unsignedVarintFastCodec[T any](t reflect.Type, fieldName string) layoutFastCodec[T] {
 	kind := t.Kind()
+	maxVal := uint64(math.MaxUint64)
+	switch kind {
+	case reflect.Uint8:
+		maxVal = math.MaxUint8
+	case reflect.Uint16:
+		maxVal = math.MaxUint16
+	case reflect.Uint32:
+		maxVal = math.MaxUint32
+	case reflect.Uint:
+		maxVal = uint64(^uint(0))
+	}
+	switch t {
+	case reflect.TypeFor[uint8]():
+		return layoutFastCodec[T]{
+			capHint: binary.MaxVarintLen64,
+			encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+				return binary.AppendUvarint(dst, uint64(*any(v).(*uint8))), nil
+			},
+			decodeInto: func(data []byte, dst *T) error {
+				u, n := binary.Uvarint(data)
+				if n <= 0 || n != len(data) {
+					return fmt.Errorf("worldsync: invalid uvarint for field %q", fieldName)
+				}
+				if u > math.MaxUint8 {
+					return fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
+				}
+				*any(dst).(*uint8) = uint8(u)
+				return nil
+			},
+		}
+	case reflect.TypeFor[uint16]():
+		return layoutFastCodec[T]{
+			capHint: binary.MaxVarintLen64,
+			encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+				return binary.AppendUvarint(dst, uint64(*any(v).(*uint16))), nil
+			},
+			decodeInto: func(data []byte, dst *T) error {
+				u, n := binary.Uvarint(data)
+				if n <= 0 || n != len(data) {
+					return fmt.Errorf("worldsync: invalid uvarint for field %q", fieldName)
+				}
+				if u > math.MaxUint16 {
+					return fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
+				}
+				*any(dst).(*uint16) = uint16(u)
+				return nil
+			},
+		}
+	case reflect.TypeFor[uint32]():
+		return layoutFastCodec[T]{
+			capHint: binary.MaxVarintLen64,
+			encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+				return binary.AppendUvarint(dst, uint64(*any(v).(*uint32))), nil
+			},
+			decodeInto: func(data []byte, dst *T) error {
+				u, n := binary.Uvarint(data)
+				if n <= 0 || n != len(data) {
+					return fmt.Errorf("worldsync: invalid uvarint for field %q", fieldName)
+				}
+				if u > math.MaxUint32 {
+					return fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
+				}
+				*any(dst).(*uint32) = uint32(u)
+				return nil
+			},
+		}
+	case reflect.TypeFor[uint64]():
+		return layoutFastCodec[T]{
+			capHint: binary.MaxVarintLen64,
+			encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+				return binary.AppendUvarint(dst, *any(v).(*uint64)), nil
+			},
+			decodeInto: func(data []byte, dst *T) error {
+				u, n := binary.Uvarint(data)
+				if n <= 0 || n != len(data) {
+					return fmt.Errorf("worldsync: invalid uvarint for field %q", fieldName)
+				}
+				*any(dst).(*uint64) = u
+				return nil
+			},
+		}
+	case reflect.TypeFor[uint]():
+		return layoutFastCodec[T]{
+			capHint: binary.MaxVarintLen64,
+			encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+				return binary.AppendUvarint(dst, uint64(*any(v).(*uint))), nil
+			},
+			decodeInto: func(data []byte, dst *T) error {
+				u, n := binary.Uvarint(data)
+				if n <= 0 || n != len(data) {
+					return fmt.Errorf("worldsync: invalid uvarint for field %q", fieldName)
+				}
+				if u > uint64(^uint(0)) {
+					return fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
+				}
+				*any(dst).(*uint) = uint(u)
+				return nil
+			},
+		}
+	}
 	return layoutFastCodec[T]{
 		capHint: binary.MaxVarintLen64,
-		encodeAppend: func(dst []byte, v T) ([]byte, error) {
-			p := unsafe.Pointer(&v)
-			var u uint64
-			switch kind {
-			case reflect.Uint8:
-				u = uint64(*(*uint8)(p))
-			case reflect.Uint16:
-				u = uint64(*(*uint16)(p))
-			case reflect.Uint32:
-				u = uint64(*(*uint32)(p))
-			case reflect.Uint64:
-				u = *(*uint64)(p)
-			case reflect.Uint:
-				u = uint64(*(*uint)(p))
-			}
-			return binary.AppendUvarint(dst, u), nil
+		encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+			return binary.AppendUvarint(dst, reflect.ValueOf(v).Elem().Uint()), nil
 		},
-		decode: func(data []byte) (T, error) {
-			var out T
+		decodeInto: func(data []byte, dst *T) error {
 			u, n := binary.Uvarint(data)
 			if n <= 0 || n != len(data) {
-				return out, fmt.Errorf("worldsync: invalid uvarint for field %q", fieldName)
+				return fmt.Errorf("worldsync: invalid uvarint for field %q", fieldName)
 			}
-			p := unsafe.Pointer(&out)
-			switch kind {
-			case reflect.Uint8:
-				if u > math.MaxUint8 {
-					return out, fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
-				}
-				*(*uint8)(p) = uint8(u)
-			case reflect.Uint16:
-				if u > math.MaxUint16 {
-					return out, fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
-				}
-				*(*uint16)(p) = uint16(u)
-			case reflect.Uint32:
-				if u > math.MaxUint32 {
-					return out, fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
-				}
-				*(*uint32)(p) = uint32(u)
-			case reflect.Uint64:
-				*(*uint64)(p) = u
-			case reflect.Uint:
-				if u > uint64(^uint(0)) {
-					return out, fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
-				}
-				*(*uint)(p) = uint(u)
+			if u > maxVal {
+				return fmt.Errorf("worldsync: uvarint %d overflows %s", u, t)
 			}
-			return out, nil
+			reflect.ValueOf(dst).Elem().SetUint(u)
+			return nil
 		},
 	}
 }
@@ -590,7 +688,7 @@ func isUnsignedInt(k reflect.Kind) bool {
 }
 
 type floatFieldInfo struct {
-	offset  uintptr
+	index   int
 	float64 bool
 }
 
@@ -606,9 +704,9 @@ func exportedFloatFields(t reflect.Type, want int) ([]floatFieldInfo, bool) {
 		}
 		switch f.Type.Kind() {
 		case reflect.Float32:
-			fields = append(fields, floatFieldInfo{offset: f.Offset, float64: false})
+			fields = append(fields, floatFieldInfo{index: i, float64: false})
 		case reflect.Float64:
-			fields = append(fields, floatFieldInfo{offset: f.Offset, float64: true})
+			fields = append(fields, floatFieldInfo{index: i, float64: true})
 		default:
 			return nil, false
 		}
@@ -647,16 +745,16 @@ func quatLayoutFastCodec[T any](fields []floatFieldInfo, bitsPerComp int) layout
 	totalBits := wire.QuatBitWidth(bitsPerComp)
 	expectedBytes := bitPackedByteLen(int(totalBits))
 	allF32 := !fields[0].float64 && !fields[1].float64 && !fields[2].float64 && !fields[3].float64
+	i0, i1, i2, i3 := fields[0].index, fields[1].index, fields[2].index, fields[3].index
 	if allF32 {
-		o0, o1, o2, o3 := fields[0].offset, fields[1].offset, fields[2].offset, fields[3].offset
 		return layoutFastCodec[T]{
 			capHint: expectedBytes,
-			encodeAppend: func(dst []byte, v T) ([]byte, error) {
-				base := unsafe.Pointer(&v)
-				x := *(*float32)(unsafe.Add(base, o0))
-				y := *(*float32)(unsafe.Add(base, o1))
-				z := *(*float32)(unsafe.Add(base, o2))
-				w := *(*float32)(unsafe.Add(base, o3))
+			encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+				rv := reflect.ValueOf(v).Elem()
+				x := float32(rv.Field(i0).Float())
+				y := float32(rv.Field(i1).Float())
+				z := float32(rv.Field(i2).Float())
+				w := float32(rv.Field(i3).Float())
 				if !isFiniteFloat32(x) || !isFiniteFloat32(y) || !isFiniteFloat32(z) || !isFiniteFloat32(w) {
 					return nil, fmt.Errorf("%w: non-finite float32 in quat layout payload", ErrMalformedPayload)
 				}
@@ -665,283 +763,191 @@ func quatLayoutFastCodec[T any](fields []floatFieldInfo, bitsPerComp int) layout
 				bw.WriteBits(packed, totalBits)
 				return bw.Flush(), nil
 			},
-			decode: func(data []byte) (T, error) {
-				var out T
+			decodeInto: func(data []byte, dst *T) error {
 				if len(data) != expectedBytes {
-					return out, fmt.Errorf("%w: quat payload expects %d bytes, got %d", ErrMalformedPayload, expectedBytes, len(data))
+					return fmt.Errorf("%w: quat payload expects %d bytes, got %d", ErrMalformedPayload, expectedBytes, len(data))
 				}
 				br := wire.BitReader{Src: data}
 				packed, err := br.ReadBits(totalBits)
 				if err != nil {
-					return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+					return fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 				}
 				if err := br.Align(); err != nil {
-					return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+					return fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 				}
 				x, y, z, w := wire.DequantizeQuat(packed, bitsPerComp)
-				base := unsafe.Pointer(&out)
-				*(*float32)(unsafe.Add(base, o0)) = x
-				*(*float32)(unsafe.Add(base, o1)) = y
-				*(*float32)(unsafe.Add(base, o2)) = z
-				*(*float32)(unsafe.Add(base, o3)) = w
-				return out, nil
+				rv := reflect.ValueOf(dst).Elem()
+				rv.Field(i0).SetFloat(float64(x))
+				rv.Field(i1).SetFloat(float64(y))
+				rv.Field(i2).SetFloat(float64(z))
+				rv.Field(i3).SetFloat(float64(w))
+				return nil
 			},
 		}
 	}
 	return layoutFastCodec[T]{
 		capHint: expectedBytes,
-		encodeAppend: func(dst []byte, v T) ([]byte, error) {
-			base := unsafe.Pointer(&v)
+		encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+			rv := reflect.ValueOf(v).Elem()
 			var q [4]float32
 			for i, fi := range fields {
+				f := rv.Field(fi.index).Float()
+				f32 := float32(f)
 				if fi.float64 {
-					f := *(*float64)(unsafe.Add(base, fi.offset))
-					f32 := float32(f)
 					if !isFiniteFloat64(f) || !isFiniteFloat32(f32) {
 						return nil, fmt.Errorf("%w: non-finite float64 in quat layout payload", ErrMalformedPayload)
 					}
-					q[i] = f32
-				} else {
-					f := *(*float32)(unsafe.Add(base, fi.offset))
-					if !isFiniteFloat32(f) {
-						return nil, fmt.Errorf("%w: non-finite float32 in quat layout payload", ErrMalformedPayload)
-					}
-					q[i] = f
+				} else if !isFiniteFloat32(f32) {
+					return nil, fmt.Errorf("%w: non-finite float32 in quat layout payload", ErrMalformedPayload)
 				}
+				q[i] = f32
 			}
 			packed := wire.QuantizeQuat(q[0], q[1], q[2], q[3], bitsPerComp)
 			bw := wire.BitWriter{Dst: dst}
 			bw.WriteBits(packed, totalBits)
 			return bw.Flush(), nil
 		},
-		decode: func(data []byte) (T, error) {
-			var out T
+		decodeInto: func(data []byte, dst *T) error {
 			if len(data) != expectedBytes {
-				return out, fmt.Errorf("%w: quat payload expects %d bytes, got %d", ErrMalformedPayload, expectedBytes, len(data))
+				return fmt.Errorf("%w: quat payload expects %d bytes, got %d", ErrMalformedPayload, expectedBytes, len(data))
 			}
 			br := wire.BitReader{Src: data}
 			packed, err := br.ReadBits(totalBits)
 			if err != nil {
-				return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+				return fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 			}
 			if err := br.Align(); err != nil {
-				return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+				return fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 			}
 			x, y, z, w := wire.DequantizeQuat(packed, bitsPerComp)
 			vals := [4]float32{x, y, z, w}
-			base := unsafe.Pointer(&out)
+			rv := reflect.ValueOf(dst).Elem()
 			for i, fi := range fields {
-				if fi.float64 {
-					*(*float64)(unsafe.Add(base, fi.offset)) = float64(vals[i])
-				} else {
-					*(*float32)(unsafe.Add(base, fi.offset)) = vals[i]
-				}
+				rv.Field(fi.index).SetFloat(float64(vals[i]))
 			}
-			return out, nil
+			return nil
 		},
 	}
 }
 
 func scalarFloat32LayoutFastCodec[T any](q *netplay.LayoutQuantization) layoutFastCodec[T] {
 	minV, maxV, bits, useQuant := quantRange(q)
+	exactF32 := reflect.TypeFor[T]() == reflect.TypeFor[float32]()
+	readF32 := func(v *T) float32 {
+		if exactF32 {
+			return *any(v).(*float32)
+		}
+		return float32(reflect.ValueOf(v).Elem().Float())
+	}
+	writeF32 := func(dst *T, f float32) {
+		if exactF32 {
+			*any(dst).(*float32) = f
+			return
+		}
+		reflect.ValueOf(dst).Elem().SetFloat(float64(f))
+	}
 	if useQuant {
 		expectedBytes := bitPackedByteLen(bits)
 		bitWidth := uint8(bits)
+		fq := wire.NewFloatQuantizer(minV, maxV, bits)
 		return layoutFastCodec[T]{
 			capHint: expectedBytes,
-			encodeAppend: func(dst []byte, v T) ([]byte, error) {
-				f := *(*float32)(unsafe.Pointer(&v))
-				u := wire.QuantizeFloat(f, minV, maxV, bits)
+			encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+				u := fq.Quantize(readF32(v))
 				bw := wire.BitWriter{Dst: dst}
 				bw.WriteBits(uint64(u), bitWidth)
 				return bw.Flush(), nil
 			},
-			decode: func(data []byte) (T, error) {
-				var out T
+			decodeInto: func(data []byte, dst *T) error {
 				if len(data) != expectedBytes {
-					return out, fmt.Errorf("%w: invalid quantized float32 payload length %d", ErrMalformedPayload, len(data))
+					return fmt.Errorf("%w: invalid quantized float32 payload length %d", ErrMalformedPayload, len(data))
 				}
 				br := wire.BitReader{Src: data}
 				u, err := br.ReadBits(bitWidth)
 				if err != nil {
-					return out, fmt.Errorf("%w: invalid quantized float32 payload", ErrMalformedPayload)
+					return fmt.Errorf("%w: invalid quantized float32 payload", ErrMalformedPayload)
 				}
 				if err := br.Align(); err != nil {
-					return out, fmt.Errorf("%w: invalid quantized float32 payload padding", ErrMalformedPayload)
+					return fmt.Errorf("%w: invalid quantized float32 payload padding", ErrMalformedPayload)
 				}
-				*(*float32)(unsafe.Pointer(&out)) = wire.DequantizeFloat(uint32(u), minV, maxV, bits)
-				return out, nil
+				writeF32(dst, fq.Dequantize(uint32(u)))
+				return nil
 			},
 		}
 	}
 	return layoutFastCodec[T]{
 		capHint: 4,
-		encodeAppend: func(dst []byte, v T) ([]byte, error) {
-			f := *(*float32)(unsafe.Pointer(&v))
+		encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+			f := readF32(v)
 			if !isFiniteFloat32(f) {
 				return nil, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
 			}
 			return binary.LittleEndian.AppendUint32(dst, math.Float32bits(f)), nil
 		},
-		decode: func(data []byte) (T, error) {
-			var out T
+		decodeInto: func(data []byte, dst *T) error {
 			if len(data) != 4 {
-				return out, fmt.Errorf("%w: float32 expects 4 bytes, got %d", ErrMalformedPayload, len(data))
+				return fmt.Errorf("%w: float32 expects 4 bytes, got %d", ErrMalformedPayload, len(data))
 			}
 			f := math.Float32frombits(binary.LittleEndian.Uint32(data))
 			if !isFiniteFloat32(f) {
-				return out, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
+				return fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
 			}
-			*(*float32)(unsafe.Pointer(&out)) = f
-			return out, nil
+			writeF32(dst, f)
+			return nil
 		},
 	}
 }
 
 func structFloatLayoutFastCodec[T any](fields []floatFieldInfo, q *netplay.LayoutQuantization) layoutFastCodec[T] {
 	minV, maxV, bits, useQuant := quantRange(q)
-	allF32 := true
-	for _, fi := range fields {
-		if fi.float64 {
-			allF32 = false
-			break
-		}
+	indices := make([]int, len(fields))
+	for i, fi := range fields {
+		indices[i] = fi.index
 	}
-	if allF32 {
-		offsets := make([]uintptr, len(fields))
-		for i, fi := range fields {
-			offsets[i] = fi.offset
-		}
-		if useQuant {
-			expectedLen := bitPackedByteLen(len(offsets) * bits)
-			bitWidth := uint8(bits)
-			return layoutFastCodec[T]{
-				capHint: expectedLen,
-				encodeAppend: func(dst []byte, v T) ([]byte, error) {
-					base := unsafe.Pointer(&v)
-					bw := wire.BitWriter{Dst: dst}
-					for _, off := range offsets {
-						f := *(*float32)(unsafe.Add(base, off))
-						u := wire.QuantizeFloat(f, minV, maxV, bits)
-						bw.WriteBits(uint64(u), bitWidth)
-					}
-					return bw.Flush(), nil
-				},
-				decode: func(data []byte) (T, error) {
-					var out T
-					if len(data) != expectedLen {
-						return out, fmt.Errorf("%w: quantized float vector expects %d bytes, got %d", ErrMalformedPayload, expectedLen, len(data))
-					}
-					base := unsafe.Pointer(&out)
-					br := wire.BitReader{Src: data}
-					for _, off := range offsets {
-						u, err := br.ReadBits(bitWidth)
-						if err != nil {
-							return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
-						}
-						*(*float32)(unsafe.Add(base, off)) = wire.DequantizeFloat(uint32(u), minV, maxV, bits)
-					}
-					if err := br.Align(); err != nil {
-						return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
-					}
-					return out, nil
-				},
-			}
-		}
-		expectedLen := len(offsets) * 4
-		return layoutFastCodec[T]{
-			capHint: expectedLen,
-			encodeAppend: func(dst []byte, v T) ([]byte, error) {
-				base := unsafe.Pointer(&v)
-				for _, off := range offsets {
-					f := *(*float32)(unsafe.Add(base, off))
-					if !isFiniteFloat32(f) {
-						return nil, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
-					}
-					dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(f))
-				}
-				return dst, nil
-			},
-			decode: func(data []byte) (T, error) {
-				var out T
-				if len(data) < expectedLen {
-					return out, fmt.Errorf("%w: truncated float vector payload", ErrMalformedPayload)
-				}
-				if len(data) > expectedLen {
-					return out, fmt.Errorf("%w: trailing bytes in float vector payload", ErrMalformedPayload)
-				}
-				base := unsafe.Pointer(&out)
-				for i, off := range offsets {
-					f := math.Float32frombits(binary.LittleEndian.Uint32(data[i*4 : i*4+4]))
-					if !isFiniteFloat32(f) {
-						return out, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
-					}
-					*(*float32)(unsafe.Add(base, off)) = f
-				}
-				return out, nil
-			},
-		}
-	}
-
 	if useQuant {
-		expectedLen := bitPackedByteLen(len(fields) * bits)
+		expectedLen := bitPackedByteLen(len(indices) * bits)
 		bitWidth := uint8(bits)
+		fq := wire.NewFloatQuantizer(minV, maxV, bits)
 		return layoutFastCodec[T]{
 			capHint: expectedLen,
-			encodeAppend: func(dst []byte, v T) ([]byte, error) {
-				base := unsafe.Pointer(&v)
+			encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+				rv := reflect.ValueOf(v).Elem()
 				bw := wire.BitWriter{Dst: dst}
-				for _, fi := range fields {
-					var f float32
-					if fi.float64 {
-						f = float32(*(*float64)(unsafe.Add(base, fi.offset)))
-					} else {
-						f = *(*float32)(unsafe.Add(base, fi.offset))
-					}
-					u := wire.QuantizeFloat(f, minV, maxV, bits)
+				for _, idx := range indices {
+					f := float32(rv.Field(idx).Float())
+					u := fq.Quantize(f)
 					bw.WriteBits(uint64(u), bitWidth)
 				}
 				return bw.Flush(), nil
 			},
-			decode: func(data []byte) (T, error) {
-				var out T
+			decodeInto: func(data []byte, dst *T) error {
 				if len(data) != expectedLen {
-					return out, fmt.Errorf("%w: quantized float vector expects %d bytes, got %d", ErrMalformedPayload, expectedLen, len(data))
+					return fmt.Errorf("%w: quantized float vector expects %d bytes, got %d", ErrMalformedPayload, expectedLen, len(data))
 				}
-				base := unsafe.Pointer(&out)
+				rv := reflect.ValueOf(dst).Elem()
 				br := wire.BitReader{Src: data}
-				for _, fi := range fields {
+				for _, idx := range indices {
 					u, err := br.ReadBits(bitWidth)
 					if err != nil {
-						return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+						return fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 					}
-					f := wire.DequantizeFloat(uint32(u), minV, maxV, bits)
-					if fi.float64 {
-						*(*float64)(unsafe.Add(base, fi.offset)) = float64(f)
-					} else {
-						*(*float32)(unsafe.Add(base, fi.offset)) = f
-					}
+					rv.Field(idx).SetFloat(float64(fq.Dequantize(uint32(u))))
 				}
 				if err := br.Align(); err != nil {
-					return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+					return fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 				}
-				return out, nil
+				return nil
 			},
 		}
 	}
 
-	expectedLen := len(fields) * 4
+	expectedLen := len(indices) * 4
 	return layoutFastCodec[T]{
 		capHint: expectedLen,
-		encodeAppend: func(dst []byte, v T) ([]byte, error) {
-			base := unsafe.Pointer(&v)
-			for _, fi := range fields {
-				var f float32
-				if fi.float64 {
-					f = float32(*(*float64)(unsafe.Add(base, fi.offset)))
-				} else {
-					f = *(*float32)(unsafe.Add(base, fi.offset))
-				}
+		encodeAppendPtr: func(dst []byte, v *T) ([]byte, error) {
+			rv := reflect.ValueOf(v).Elem()
+			for _, idx := range indices {
+				f := float32(rv.Field(idx).Float())
 				if !isFiniteFloat32(f) {
 					return nil, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
 				}
@@ -949,193 +955,211 @@ func structFloatLayoutFastCodec[T any](fields []floatFieldInfo, q *netplay.Layou
 			}
 			return dst, nil
 		},
-		decode: func(data []byte) (T, error) {
-			var out T
-			if len(data) != expectedLen {
-				return out, fmt.Errorf("%w: float vector expects %d bytes, got %d", ErrMalformedPayload, expectedLen, len(data))
+		decodeInto: func(data []byte, dst *T) error {
+			if len(data) < expectedLen {
+				return fmt.Errorf("%w: truncated float vector payload", ErrMalformedPayload)
 			}
-			base := unsafe.Pointer(&out)
-			for i, fi := range fields {
+			if len(data) > expectedLen {
+				return fmt.Errorf("%w: trailing bytes in float vector payload", ErrMalformedPayload)
+			}
+			rv := reflect.ValueOf(dst).Elem()
+			for i, idx := range indices {
 				f := math.Float32frombits(binary.LittleEndian.Uint32(data[i*4 : i*4+4]))
 				if !isFiniteFloat32(f) {
-					return out, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
+					return fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
 				}
-				if fi.float64 {
-					*(*float64)(unsafe.Add(base, fi.offset)) = float64(f)
-				} else {
-					*(*float32)(unsafe.Add(base, fi.offset)) = f
-				}
+				rv.Field(idx).SetFloat(float64(f))
 			}
-			return out, nil
+			return nil
 		},
 	}
 }
 
-// buildDefaultInterpolator returns a reflection-free interpolator for T based on mode.
-// Float32/float64 scalars and structs with exported float32/float64 fields blend smoothly;
-// 4-float structs with InterpolateSlerp use shortest-arc spherical linear interpolation;
-// non-float fields step at alpha >= 0.5.
-func buildDefaultInterpolator[T any](mode InterpolationMode) func(a, b T, alpha float32) T {
-	if mode == "" || mode == InterpolateNone {
+func buildDefaultInterpolatorRV[T any](mode InterpolationMode) func(dst, a, b reflect.Value, alpha float32) {
+	if mode == "" || mode == InterpolateNone || mode == InterpolateStep {
 		return nil
-	}
-	if mode == InterpolateStep {
-		return func(a, b T, alpha float32) T {
-			if clampAlpha(float64(alpha)) < 0.5 {
-				return a
-			}
-			return b
-		}
 	}
 	t := reflect.TypeFor[T]()
 	if mode == InterpolateSlerp {
 		if fields, ok := exportedFloatFields(t, 4); ok {
-			allF32 := !fields[0].float64 && !fields[1].float64 && !fields[2].float64 && !fields[3].float64
-			if allF32 {
-				off0, off1, off2, off3 := fields[0].offset, fields[1].offset, fields[2].offset, fields[3].offset
-				return func(a, b T, alpha float32) T {
-					pa := unsafe.Pointer(&a)
-					pb := unsafe.Pointer(&b)
-					qa := [4]float64{
-						float64(*(*float32)(unsafe.Add(pa, off0))),
-						float64(*(*float32)(unsafe.Add(pa, off1))),
-						float64(*(*float32)(unsafe.Add(pa, off2))),
-						float64(*(*float32)(unsafe.Add(pa, off3))),
-					}
-					qb := [4]float64{
-						float64(*(*float32)(unsafe.Add(pb, off0))),
-						float64(*(*float32)(unsafe.Add(pb, off1))),
-						float64(*(*float32)(unsafe.Add(pb, off2))),
-						float64(*(*float32)(unsafe.Add(pb, off3))),
-					}
-					out := slerpQuat4(qa, qb, clampAlpha(float64(alpha)))
-					var dst T
-					pd := unsafe.Pointer(&dst)
-					*(*float32)(unsafe.Add(pd, off0)) = float32(out[0])
-					*(*float32)(unsafe.Add(pd, off1)) = float32(out[1])
-					*(*float32)(unsafe.Add(pd, off2)) = float32(out[2])
-					*(*float32)(unsafe.Add(pd, off3)) = float32(out[3])
-					return dst
+			i0, i1, i2, i3 := fields[0].index, fields[1].index, fields[2].index, fields[3].index
+			return func(dst, a, b reflect.Value, alpha float32) {
+				qa := [4]float64{
+					a.Field(i0).Float(),
+					a.Field(i1).Float(),
+					a.Field(i2).Float(),
+					a.Field(i3).Float(),
 				}
-			}
-			return func(a, b T, alpha float32) T {
-				pa := unsafe.Pointer(&a)
-				pb := unsafe.Pointer(&b)
-				var qa, qb [4]float64
-				for i, fi := range fields {
-					if fi.float64 {
-						qa[i] = *(*float64)(unsafe.Add(pa, fi.offset))
-						qb[i] = *(*float64)(unsafe.Add(pb, fi.offset))
-					} else {
-						qa[i] = float64(*(*float32)(unsafe.Add(pa, fi.offset)))
-						qb[i] = float64(*(*float32)(unsafe.Add(pb, fi.offset)))
-					}
+				qb := [4]float64{
+					b.Field(i0).Float(),
+					b.Field(i1).Float(),
+					b.Field(i2).Float(),
+					b.Field(i3).Float(),
 				}
 				out := slerpQuat4(qa, qb, clampAlpha(float64(alpha)))
-				var dst T
-				pd := unsafe.Pointer(&dst)
-				for i, fi := range fields {
-					if fi.float64 {
-						*(*float64)(unsafe.Add(pd, fi.offset)) = out[i]
-					} else {
-						*(*float32)(unsafe.Add(pd, fi.offset)) = float32(out[i])
-					}
-				}
-				return dst
+				dst.Field(i0).SetFloat(out[0])
+				dst.Field(i1).SetFloat(out[1])
+				dst.Field(i2).SetFloat(out[2])
+				dst.Field(i3).SetFloat(out[3])
 			}
 		}
 	}
 	isAngle := mode == InterpolateAngle
-	if t.Kind() == reflect.Float32 {
-		return func(a, b T, alpha float32) T {
-			af := float64(*(*float32)(unsafe.Pointer(&a)))
-			bf := float64(*(*float32)(unsafe.Pointer(&b)))
-			var dst T
-			*(*float32)(unsafe.Pointer(&dst)) = float32(blendFloat64(af, bf, float64(alpha), isAngle))
-			return dst
-		}
-	}
-	if t.Kind() == reflect.Float64 {
-		return func(a, b T, alpha float32) T {
-			af := *(*float64)(unsafe.Pointer(&a))
-			bf := *(*float64)(unsafe.Pointer(&b))
-			var dst T
-			*(*float64)(unsafe.Pointer(&dst)) = blendFloat64(af, bf, float64(alpha), isAngle)
-			return dst
-		}
-	}
 	if t.Kind() == reflect.Struct {
-		var floatFields []floatFieldInfo
-		allF32 := true
+		var indices []int
 		for i := range t.NumField() {
 			f := t.Field(i)
 			if !f.IsExported() {
 				continue
 			}
-			switch f.Type.Kind() {
-			case reflect.Float32:
-				floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: false})
-			case reflect.Float64:
-				floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: true})
-				allF32 = false
+			if k := f.Type.Kind(); k == reflect.Float32 || k == reflect.Float64 {
+				indices = append(indices, i)
 			}
 		}
-		if len(floatFields) > 0 {
-			if allF32 {
-				offsets := make([]uintptr, len(floatFields))
-				for i, fi := range floatFields {
-					offsets[i] = fi.offset
-				}
-				return func(a, b T, alpha float32) T {
-					al := clampAlpha(float64(alpha))
-					var dst T
-					if al < 0.5 {
-						dst = a
-					} else {
-						dst = b
-					}
-					pa := unsafe.Pointer(&a)
-					pb := unsafe.Pointer(&b)
-					pd := unsafe.Pointer(&dst)
-					for _, off := range offsets {
-						af := float64(*(*float32)(unsafe.Add(pa, off)))
-						bf := float64(*(*float32)(unsafe.Add(pb, off)))
-						*(*float32)(unsafe.Add(pd, off)) = float32(blendFloat64(af, bf, al, isAngle))
-					}
-					return dst
-				}
-			}
-			return func(a, b T, alpha float32) T {
+		if len(indices) == 2 {
+			i0, i1 := indices[0], indices[1]
+			return func(dst, a, b reflect.Value, alpha float32) {
 				al := clampAlpha(float64(alpha))
-				var dst T
-				if al < 0.5 {
-					dst = a
-				} else {
-					dst = b
+				dst.Field(i0).SetFloat(blendFloat64(a.Field(i0).Float(), b.Field(i0).Float(), al, isAngle))
+				dst.Field(i1).SetFloat(blendFloat64(a.Field(i1).Float(), b.Field(i1).Float(), al, isAngle))
+			}
+		}
+		if len(indices) == 3 {
+			i0, i1, i2 := indices[0], indices[1], indices[2]
+			return func(dst, a, b reflect.Value, alpha float32) {
+				al := clampAlpha(float64(alpha))
+				dst.Field(i0).SetFloat(blendFloat64(a.Field(i0).Float(), b.Field(i0).Float(), al, isAngle))
+				dst.Field(i1).SetFloat(blendFloat64(a.Field(i1).Float(), b.Field(i1).Float(), al, isAngle))
+				dst.Field(i2).SetFloat(blendFloat64(a.Field(i2).Float(), b.Field(i2).Float(), al, isAngle))
+			}
+		}
+		if len(indices) > 0 {
+			return func(dst, a, b reflect.Value, alpha float32) {
+				al := clampAlpha(float64(alpha))
+				for _, idx := range indices {
+					dst.Field(idx).SetFloat(blendFloat64(a.Field(idx).Float(), b.Field(idx).Float(), al, isAngle))
 				}
-				pa := unsafe.Pointer(&a)
-				pb := unsafe.Pointer(&b)
-				pd := unsafe.Pointer(&dst)
-				for _, fi := range floatFields {
-					if fi.float64 {
-						af := *(*float64)(unsafe.Add(pa, fi.offset))
-						bf := *(*float64)(unsafe.Add(pb, fi.offset))
-						*(*float64)(unsafe.Add(pd, fi.offset)) = blendFloat64(af, bf, al, isAngle)
-					} else {
-						af := float64(*(*float32)(unsafe.Add(pa, fi.offset)))
-						bf := float64(*(*float32)(unsafe.Add(pb, fi.offset)))
-						*(*float32)(unsafe.Add(pd, fi.offset)) = float32(blendFloat64(af, bf, al, isAngle))
-					}
-				}
-				return dst
 			}
 		}
 	}
+	return nil
+}
+
+func buildDefaultInterpolator[T any](mode InterpolationMode) func(a, b T, alpha float32) T {
+	fn := buildDefaultInterpolatorPtr[T](mode)
+	if fn == nil {
+		return nil
+	}
 	return func(a, b T, alpha float32) T {
-		if clampAlpha(float64(alpha)) < 0.5 {
-			return a
+		var dst T
+		fn(&dst, &a, &b, alpha)
+		return dst
+	}
+}
+
+// buildDefaultInterpolatorPtr returns a pointer-based interpolator for T based on mode.
+// Float32/float64 scalars and structs with exported float32/float64 fields blend smoothly;
+// 4-float structs with InterpolateSlerp use shortest-arc spherical linear interpolation;
+// non-float fields step at alpha >= 0.5.
+func buildDefaultInterpolatorPtr[T any](mode InterpolationMode) func(dst, a, b *T, alpha float32) {
+	if mode == "" || mode == InterpolateNone {
+		return nil
+	}
+	if mode == InterpolateStep {
+		return func(dst, a, b *T, alpha float32) {
+			if clampAlpha(float64(alpha)) < 0.5 {
+				*dst = *a
+			} else {
+				*dst = *b
+			}
 		}
-		return b
+	}
+	t := reflect.TypeFor[T]()
+	if mode == InterpolateSlerp {
+		if fields, ok := exportedFloatFields(t, 4); ok {
+			i0, i1, i2, i3 := fields[0].index, fields[1].index, fields[2].index, fields[3].index
+			return func(dst, a, b *T, alpha float32) {
+				ra := reflect.ValueOf(a).Elem()
+				rb := reflect.ValueOf(b).Elem()
+				qa := [4]float64{
+					ra.Field(i0).Float(),
+					ra.Field(i1).Float(),
+					ra.Field(i2).Float(),
+					ra.Field(i3).Float(),
+				}
+				qb := [4]float64{
+					rb.Field(i0).Float(),
+					rb.Field(i1).Float(),
+					rb.Field(i2).Float(),
+					rb.Field(i3).Float(),
+				}
+				out := slerpQuat4(qa, qb, clampAlpha(float64(alpha)))
+				rd := reflect.ValueOf(dst).Elem()
+				rd.Field(i0).SetFloat(out[0])
+				rd.Field(i1).SetFloat(out[1])
+				rd.Field(i2).SetFloat(out[2])
+				rd.Field(i3).SetFloat(out[3])
+			}
+		}
+	}
+	isAngle := mode == InterpolateAngle
+	if t == reflect.TypeFor[float32]() {
+		return func(dst, a, b *T, alpha float32) {
+			af := float64(*any(a).(*float32))
+			bf := float64(*any(b).(*float32))
+			*any(dst).(*float32) = float32(blendFloat64(af, bf, float64(alpha), isAngle))
+		}
+	}
+	if t == reflect.TypeFor[float64]() {
+		return func(dst, a, b *T, alpha float32) {
+			af := *any(a).(*float64)
+			bf := *any(b).(*float64)
+			*any(dst).(*float64) = blendFloat64(af, bf, float64(alpha), isAngle)
+		}
+	}
+	if t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64 {
+		return func(dst, a, b *T, alpha float32) {
+			af := reflect.ValueOf(a).Elem().Float()
+			bf := reflect.ValueOf(b).Elem().Float()
+			reflect.ValueOf(dst).Elem().SetFloat(blendFloat64(af, bf, float64(alpha), isAngle))
+		}
+	}
+	if t.Kind() == reflect.Struct {
+		var indices []int
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			if k := f.Type.Kind(); k == reflect.Float32 || k == reflect.Float64 {
+				indices = append(indices, i)
+			}
+		}
+		if len(indices) > 0 {
+			return func(dst, a, b *T, alpha float32) {
+				al := clampAlpha(float64(alpha))
+				if al < 0.5 {
+					*dst = *a
+				} else {
+					*dst = *b
+				}
+				ra := reflect.ValueOf(a).Elem()
+				rb := reflect.ValueOf(b).Elem()
+				rd := reflect.ValueOf(dst).Elem()
+				for _, idx := range indices {
+					af := ra.Field(idx).Float()
+					bf := rb.Field(idx).Float()
+					rd.Field(idx).SetFloat(blendFloat64(af, bf, al, isAngle))
+				}
+			}
+		}
+	}
+	return func(dst, a, b *T, alpha float32) {
+		if clampAlpha(float64(alpha)) < 0.5 {
+			*dst = *a
+		} else {
+			*dst = *b
+		}
 	}
 }
 
@@ -1198,207 +1222,172 @@ func extrapScalar64(prev, latest, dtTicks, effTicks float64, angle bool) float64
 	return res
 }
 
-// buildDefaultCatmullRom returns a reflection-free cubic Hermite / Catmull-Rom
+// buildDefaultCatmullRomPtr returns a pointer-based cubic Hermite / Catmull-Rom
 // evaluator for float scalars and structs containing exported float32/float64
 // fields (such as 2D or 3D positions/transforms). Returns nil for other types.
-func buildDefaultCatmullRom[T any]() func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
+func buildDefaultCatmullRomPtr[T any]() func(dst *T, hasPrev bool, prev *T, dtPrev float64, a, b *T, dtMid float64, hasNext bool, next *T, dtNext float64, alpha float32) {
 	t := reflect.TypeFor[T]()
-	if t.Kind() == reflect.Float32 {
-		return func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
-			var dst T
-			*(*float32)(unsafe.Pointer(&dst)) = float32(hermiteScalar64(
-				hasPrev, float64(*(*float32)(unsafe.Pointer(&prev))), dtPrev,
-				float64(*(*float32)(unsafe.Pointer(&a))), float64(*(*float32)(unsafe.Pointer(&b))), dtMid,
-				hasNext, float64(*(*float32)(unsafe.Pointer(&next))), dtNext,
+	if t == reflect.TypeFor[float32]() {
+		return func(dst *T, hasPrev bool, prev *T, dtPrev float64, a, b *T, dtMid float64, hasNext bool, next *T, dtNext float64, alpha float32) {
+			var pv, nv float64
+			if hasPrev && prev != nil {
+				pv = float64(*any(prev).(*float32))
+			}
+			if hasNext && next != nil {
+				nv = float64(*any(next).(*float32))
+			}
+			*any(dst).(*float32) = float32(hermiteScalar64(
+				hasPrev, pv, dtPrev,
+				float64(*any(a).(*float32)), float64(*any(b).(*float32)), dtMid,
+				hasNext, nv, dtNext,
 				float64(alpha),
 			))
-			return dst
 		}
 	}
-	if t.Kind() == reflect.Float64 {
-		return func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
-			var dst T
-			*(*float64)(unsafe.Pointer(&dst)) = hermiteScalar64(
-				hasPrev, *(*float64)(unsafe.Pointer(&prev)), dtPrev,
-				*(*float64)(unsafe.Pointer(&a)), *(*float64)(unsafe.Pointer(&b)), dtMid,
-				hasNext, *(*float64)(unsafe.Pointer(&next)), dtNext,
+	if t == reflect.TypeFor[float64]() {
+		return func(dst *T, hasPrev bool, prev *T, dtPrev float64, a, b *T, dtMid float64, hasNext bool, next *T, dtNext float64, alpha float32) {
+			var pv, nv float64
+			if hasPrev && prev != nil {
+				pv = *any(prev).(*float64)
+			}
+			if hasNext && next != nil {
+				nv = *any(next).(*float64)
+			}
+			*any(dst).(*float64) = hermiteScalar64(
+				hasPrev, pv, dtPrev,
+				*any(a).(*float64), *any(b).(*float64), dtMid,
+				hasNext, nv, dtNext,
 				float64(alpha),
 			)
-			return dst
+		}
+	}
+	if t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64 {
+		return func(dst *T, hasPrev bool, prev *T, dtPrev float64, a, b *T, dtMid float64, hasNext bool, next *T, dtNext float64, alpha float32) {
+			var pv, nv float64
+			if hasPrev && prev != nil {
+				pv = reflect.ValueOf(prev).Elem().Float()
+			}
+			if hasNext && next != nil {
+				nv = reflect.ValueOf(next).Elem().Float()
+			}
+			reflect.ValueOf(dst).Elem().SetFloat(hermiteScalar64(
+				hasPrev, pv, dtPrev,
+				reflect.ValueOf(a).Elem().Float(), reflect.ValueOf(b).Elem().Float(), dtMid,
+				hasNext, nv, dtNext,
+				float64(alpha),
+			))
 		}
 	}
 	if t.Kind() != reflect.Struct {
 		return nil
 	}
-	var floatFields []floatFieldInfo
-	allF32 := true
+	var indices []int
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
 			continue
 		}
-		switch f.Type.Kind() {
-		case reflect.Float32:
-			floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: false})
-		case reflect.Float64:
-			floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: true})
-			allF32 = false
+		if k := f.Type.Kind(); k == reflect.Float32 || k == reflect.Float64 {
+			indices = append(indices, i)
 		}
 	}
-	if len(floatFields) == 0 {
+	if len(indices) == 0 {
 		return nil
 	}
-	if allF32 {
-		offsets := make([]uintptr, len(floatFields))
-		for i, fi := range floatFields {
-			offsets[i] = fi.offset
-		}
-		return func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
-			al := clampAlpha(float64(alpha))
-			var dst T
-			if al < 0.5 {
-				dst = a
-			} else {
-				dst = b
-			}
-			pp := unsafe.Pointer(&prev)
-			pa := unsafe.Pointer(&a)
-			pb := unsafe.Pointer(&b)
-			pn := unsafe.Pointer(&next)
-			pd := unsafe.Pointer(&dst)
-			for _, off := range offsets {
-				*(*float32)(unsafe.Add(pd, off)) = float32(hermiteScalar64(
-					hasPrev, float64(*(*float32)(unsafe.Add(pp, off))), dtPrev,
-					float64(*(*float32)(unsafe.Add(pa, off))), float64(*(*float32)(unsafe.Add(pb, off))), dtMid,
-					hasNext, float64(*(*float32)(unsafe.Add(pn, off))), dtNext,
-					al,
-				))
-			}
-			return dst
-		}
-	}
-	return func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T {
+	return func(dst *T, hasPrev bool, prev *T, dtPrev float64, a, b *T, dtMid float64, hasNext bool, next *T, dtNext float64, alpha float32) {
 		al := clampAlpha(float64(alpha))
-		var dst T
 		if al < 0.5 {
-			dst = a
+			*dst = *a
 		} else {
-			dst = b
+			*dst = *b
 		}
-		pp := unsafe.Pointer(&prev)
-		pa := unsafe.Pointer(&a)
-		pb := unsafe.Pointer(&b)
-		pn := unsafe.Pointer(&next)
-		pd := unsafe.Pointer(&dst)
-		for _, fi := range floatFields {
-			if fi.float64 {
-				*(*float64)(unsafe.Add(pd, fi.offset)) = hermiteScalar64(
-					hasPrev, *(*float64)(unsafe.Add(pp, fi.offset)), dtPrev,
-					*(*float64)(unsafe.Add(pa, fi.offset)), *(*float64)(unsafe.Add(pb, fi.offset)), dtMid,
-					hasNext, *(*float64)(unsafe.Add(pn, fi.offset)), dtNext,
-					al,
-				)
-			} else {
-				*(*float32)(unsafe.Add(pd, fi.offset)) = float32(hermiteScalar64(
-					hasPrev, float64(*(*float32)(unsafe.Add(pp, fi.offset))), dtPrev,
-					float64(*(*float32)(unsafe.Add(pa, fi.offset))), float64(*(*float32)(unsafe.Add(pb, fi.offset))), dtMid,
-					hasNext, float64(*(*float32)(unsafe.Add(pn, fi.offset))), dtNext,
-					al,
-				))
+		var rp, rn reflect.Value
+		if hasPrev && prev != nil {
+			rp = reflect.ValueOf(prev).Elem()
+		}
+		if hasNext && next != nil {
+			rn = reflect.ValueOf(next).Elem()
+		}
+		ra := reflect.ValueOf(a).Elem()
+		rb := reflect.ValueOf(b).Elem()
+		rd := reflect.ValueOf(dst).Elem()
+		for _, idx := range indices {
+			var pv, nv float64
+			if rp.IsValid() {
+				pv = rp.Field(idx).Float()
 			}
+			if rn.IsValid() {
+				nv = rn.Field(idx).Float()
+			}
+			rd.Field(idx).SetFloat(hermiteScalar64(
+				hasPrev, pv, dtPrev,
+				ra.Field(idx).Float(), rb.Field(idx).Float(), dtMid,
+				hasNext, nv, dtNext,
+				al,
+			))
 		}
-		return dst
 	}
 }
 
-// buildDefaultExtrapolator returns a reflection-free dead-reckoning extrapolator
+// buildDefaultExtrapolatorPtr returns a pointer-based dead-reckoning extrapolator
 // for float scalars and structs containing exported float32/float64 fields.
-func buildDefaultExtrapolator[T any](angle bool) func(prev, latest T, dtTicks, effTicks float64) T {
+func buildDefaultExtrapolatorPtr[T any](angle bool) func(dst, prev, latest *T, dtTicks, effTicks float64) {
 	t := reflect.TypeFor[T]()
-	if t.Kind() == reflect.Float32 {
-		return func(prev, latest T, dtTicks, effTicks float64) T {
-			var dst T
-			*(*float32)(unsafe.Pointer(&dst)) = float32(extrapScalar64(
-				float64(*(*float32)(unsafe.Pointer(&prev))),
-				float64(*(*float32)(unsafe.Pointer(&latest))),
+	if t == reflect.TypeFor[float32]() {
+		return func(dst, prev, latest *T, dtTicks, effTicks float64) {
+			*any(dst).(*float32) = float32(extrapScalar64(
+				float64(*any(prev).(*float32)),
+				float64(*any(latest).(*float32)),
 				dtTicks, effTicks, angle,
 			))
-			return dst
 		}
 	}
-	if t.Kind() == reflect.Float64 {
-		return func(prev, latest T, dtTicks, effTicks float64) T {
-			var dst T
-			*(*float64)(unsafe.Pointer(&dst)) = extrapScalar64(
-				*(*float64)(unsafe.Pointer(&prev)),
-				*(*float64)(unsafe.Pointer(&latest)),
+	if t == reflect.TypeFor[float64]() {
+		return func(dst, prev, latest *T, dtTicks, effTicks float64) {
+			*any(dst).(*float64) = extrapScalar64(
+				*any(prev).(*float64),
+				*any(latest).(*float64),
 				dtTicks, effTicks, angle,
 			)
-			return dst
+		}
+	}
+	if t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64 {
+		return func(dst, prev, latest *T, dtTicks, effTicks float64) {
+			reflect.ValueOf(dst).Elem().SetFloat(extrapScalar64(
+				reflect.ValueOf(prev).Elem().Float(),
+				reflect.ValueOf(latest).Elem().Float(),
+				dtTicks, effTicks, angle,
+			))
 		}
 	}
 	if t.Kind() != reflect.Struct {
 		return nil
 	}
-	var floatFields []floatFieldInfo
-	allF32 := true
+	var indices []int
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
 			continue
 		}
-		switch f.Type.Kind() {
-		case reflect.Float32:
-			floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: false})
-		case reflect.Float64:
-			floatFields = append(floatFields, floatFieldInfo{offset: f.Offset, float64: true})
-			allF32 = false
+		if k := f.Type.Kind(); k == reflect.Float32 || k == reflect.Float64 {
+			indices = append(indices, i)
 		}
 	}
-	if len(floatFields) == 0 {
+	if len(indices) == 0 {
 		return nil
 	}
-	if allF32 {
-		offsets := make([]uintptr, len(floatFields))
-		for i, fi := range floatFields {
-			offsets[i] = fi.offset
+	return func(dst, prev, latest *T, dtTicks, effTicks float64) {
+		*dst = *latest
+		rp := reflect.ValueOf(prev).Elem()
+		rl := reflect.ValueOf(latest).Elem()
+		rd := reflect.ValueOf(dst).Elem()
+		for _, idx := range indices {
+			rd.Field(idx).SetFloat(extrapScalar64(
+				rp.Field(idx).Float(),
+				rl.Field(idx).Float(),
+				dtTicks, effTicks, angle,
+			))
 		}
-		return func(prev, latest T, dtTicks, effTicks float64) T {
-			dst := latest
-			pp := unsafe.Pointer(&prev)
-			pl := unsafe.Pointer(&latest)
-			pd := unsafe.Pointer(&dst)
-			for _, off := range offsets {
-				*(*float32)(unsafe.Add(pd, off)) = float32(extrapScalar64(
-					float64(*(*float32)(unsafe.Add(pp, off))),
-					float64(*(*float32)(unsafe.Add(pl, off))),
-					dtTicks, effTicks, angle,
-				))
-			}
-			return dst
-		}
-	}
-	return func(prev, latest T, dtTicks, effTicks float64) T {
-		dst := latest
-		pp := unsafe.Pointer(&prev)
-		pl := unsafe.Pointer(&latest)
-		pd := unsafe.Pointer(&dst)
-		for _, fi := range floatFields {
-			if fi.float64 {
-				*(*float64)(unsafe.Add(pd, fi.offset)) = extrapScalar64(
-					*(*float64)(unsafe.Add(pp, fi.offset)),
-					*(*float64)(unsafe.Add(pl, fi.offset)),
-					dtTicks, effTicks, angle,
-				)
-			} else {
-				*(*float32)(unsafe.Add(pd, fi.offset)) = float32(extrapScalar64(
-					float64(*(*float32)(unsafe.Add(pp, fi.offset))),
-					float64(*(*float32)(unsafe.Add(pl, fi.offset))),
-					dtTicks, effTicks, angle,
-				))
-			}
-		}
-		return dst
 	}
 }
 
@@ -1449,8 +1438,9 @@ func slerpQuat4(a, b [4]float64, alpha float64) [4]float64 {
 	if sinTheta0 == 0 || !isFiniteFloat64(sinTheta0) {
 		return aNorm
 	}
-	s0 := math.Cos(theta) - dot*math.Sin(theta)/sinTheta0
-	s1 := math.Sin(theta) / sinTheta0
+	sinTheta, cosTheta := math.Sincos(theta)
+	s0 := cosTheta - dot*sinTheta/sinTheta0
+	s1 := sinTheta / sinTheta0
 	var out [4]float64
 	for i := range out {
 		out[i] = s0*aNorm[i] + s1*bNorm[i]
@@ -1515,50 +1505,32 @@ func blendFloat64(a, b, alpha float64, angle bool) float64 {
 type eqFieldKind uint8
 
 const (
-	eqBytes eqFieldKind = iota
+	eqBool eqFieldKind = iota
+	eqInt
+	eqUint
 	eqString
 )
 
-type eqSpan struct {
-	offset uintptr
-	size   uintptr
-	kind   eqFieldKind
+type eqFieldStep struct {
+	idx  int
+	kind eqFieldKind
 }
 
-func collectNoFloatEqSpans(t reflect.Type, baseOffset uintptr, out *[]eqSpan) bool {
+func isNoFloatComparable(t reflect.Type) bool {
 	if !t.Comparable() {
 		return false
 	}
 	switch t.Kind() {
 	case reflect.Bool,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		sz := t.Size()
-		if sz == 0 {
-			return true
-		}
-		if n := len(*out); n > 0 && (*out)[n-1].kind == eqBytes && (*out)[n-1].offset+(*out)[n-1].size == baseOffset {
-			(*out)[n-1].size += sz
-		} else {
-			*out = append(*out, eqSpan{offset: baseOffset, size: sz, kind: eqBytes})
-		}
-		return true
-	case reflect.String:
-		*out = append(*out, eqSpan{offset: baseOffset, kind: eqString})
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.String:
 		return true
 	case reflect.Array:
-		elem := t.Elem()
-		elemSize := elem.Size()
-		for i := range t.Len() {
-			if !collectNoFloatEqSpans(elem, baseOffset+uintptr(i)*elemSize, out) {
-				return false
-			}
-		}
-		return true
+		return isNoFloatComparable(t.Elem())
 	case reflect.Struct:
 		for i := range t.NumField() {
-			f := t.Field(i)
-			if !collectNoFloatEqSpans(f.Type, baseOffset+f.Offset, out) {
+			if !isNoFloatComparable(t.Field(i).Type) {
 				return false
 			}
 		}
@@ -1568,52 +1540,117 @@ func collectNoFloatEqSpans(t reflect.Type, baseOffset uintptr, out *[]eqSpan) bo
 	}
 }
 
-// buildNoFloatEqual returns a reflection-free, zero-allocation equality comparator for T
-// when T consists solely of non-float comparable values (integers, bools, strings, arrays,
-// structs thereof). Used to skip redundant JSON marshaling on unchanged OnChange components.
-func buildNoFloatEqual[T any](t reflect.Type) func(a, b *T) bool {
-	var spans []eqSpan
-	if !collectNoFloatEqSpans(t, 0, &spans) {
-		return nil
+func flatStructEqSteps(t reflect.Type) ([]eqFieldStep, bool) {
+	if t.Kind() != reflect.Struct {
+		return nil, false
 	}
-	if len(spans) == 0 {
-		return func(_, _ *T) bool { return true }
-	}
-	if len(spans) == 1 && spans[0].kind == eqBytes && spans[0].offset == 0 {
-		sz := spans[0].size
-		switch sz {
-		case 1:
-			return func(a, b *T) bool { return *(*uint8)(unsafe.Pointer(a)) == *(*uint8)(unsafe.Pointer(b)) }
-		case 2:
-			return func(a, b *T) bool { return *(*uint16)(unsafe.Pointer(a)) == *(*uint16)(unsafe.Pointer(b)) }
-		case 4:
-			return func(a, b *T) bool { return *(*uint32)(unsafe.Pointer(a)) == *(*uint32)(unsafe.Pointer(b)) }
-		case 8:
-			return func(a, b *T) bool { return *(*uint64)(unsafe.Pointer(a)) == *(*uint64)(unsafe.Pointer(b)) }
-		case 16:
-			return func(a, b *T) bool {
-				pa := (*[2]uint64)(unsafe.Pointer(a))
-				pb := (*[2]uint64)(unsafe.Pointer(b))
-				return pa[0] == pb[0] && pa[1] == pb[1]
-			}
+	steps := make([]eqFieldStep, 0, t.NumField())
+	for i := range t.NumField() {
+		f := t.Field(i)
+		switch f.Type.Kind() {
+		case reflect.Bool:
+			steps = append(steps, eqFieldStep{idx: i, kind: eqBool})
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			steps = append(steps, eqFieldStep{idx: i, kind: eqInt})
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			steps = append(steps, eqFieldStep{idx: i, kind: eqUint})
+		case reflect.String:
+			steps = append(steps, eqFieldStep{idx: i, kind: eqString})
 		default:
-			return func(a, b *T) bool {
-				return bytes.Equal(unsafe.Slice((*byte)(unsafe.Pointer(a)), sz), unsafe.Slice((*byte)(unsafe.Pointer(b)), sz))
-			}
+			return nil, false
 		}
 	}
-	return func(a, b *T) bool {
-		pa := unsafe.Pointer(a)
-		pb := unsafe.Pointer(b)
-		for _, sp := range spans {
-			if sp.kind == eqString {
-				if *(*string)(unsafe.Add(pa, sp.offset)) != *(*string)(unsafe.Add(pb, sp.offset)) {
-					return false
-				}
-			} else if !bytes.Equal(unsafe.Slice((*byte)(unsafe.Add(pa, sp.offset)), sp.size), unsafe.Slice((*byte)(unsafe.Add(pb, sp.offset)), sp.size)) {
+	return steps, true
+}
+
+func reflectNoFloatEqual(a, b reflect.Value) bool {
+	switch a.Kind() {
+	case reflect.Bool:
+		return a.Bool() == b.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return a.Int() == b.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return a.Uint() == b.Uint()
+	case reflect.String:
+		return a.String() == b.String()
+	case reflect.Array:
+		for i := range a.Len() {
+			if !reflectNoFloatEqual(a.Index(i), b.Index(i)) {
 				return false
 			}
 		}
 		return true
+	case reflect.Struct:
+		for i := range a.NumField() {
+			if !reflectNoFloatEqual(a.Field(i), b.Field(i)) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// buildNoFloatEqual returns a zero-allocation equality comparator for T when T
+// consists solely of non-float comparable values (integers, bools, strings,
+// arrays, structs thereof). Used to skip redundant JSON marshaling on unchanged
+// OnChange components.
+func buildNoFloatEqual[T any](t reflect.Type) func(a, b *T) bool {
+	if !isNoFloatComparable(t) {
+		return nil
+	}
+	if t.Size() == 0 {
+		return func(_, _ *T) bool { return true }
+	}
+	switch t {
+	case reflect.TypeFor[bool]():
+		return func(a, b *T) bool { return *any(a).(*bool) == *any(b).(*bool) }
+	case reflect.TypeFor[int]():
+		return func(a, b *T) bool { return *any(a).(*int) == *any(b).(*int) }
+	case reflect.TypeFor[int32]():
+		return func(a, b *T) bool { return *any(a).(*int32) == *any(b).(*int32) }
+	case reflect.TypeFor[int64]():
+		return func(a, b *T) bool { return *any(a).(*int64) == *any(b).(*int64) }
+	case reflect.TypeFor[uint8]():
+		return func(a, b *T) bool { return *any(a).(*uint8) == *any(b).(*uint8) }
+	case reflect.TypeFor[uint16]():
+		return func(a, b *T) bool { return *any(a).(*uint16) == *any(b).(*uint16) }
+	case reflect.TypeFor[uint32]():
+		return func(a, b *T) bool { return *any(a).(*uint32) == *any(b).(*uint32) }
+	case reflect.TypeFor[uint64]():
+		return func(a, b *T) bool { return *any(a).(*uint64) == *any(b).(*uint64) }
+	case reflect.TypeFor[string]():
+		return func(a, b *T) bool { return *any(a).(*string) == *any(b).(*string) }
+	}
+	if steps, ok := flatStructEqSteps(t); ok {
+		return func(a, b *T) bool {
+			ra := reflect.ValueOf(a).Elem()
+			rb := reflect.ValueOf(b).Elem()
+			for _, st := range steps {
+				switch st.kind {
+				case eqBool:
+					if ra.Field(st.idx).Bool() != rb.Field(st.idx).Bool() {
+						return false
+					}
+				case eqInt:
+					if ra.Field(st.idx).Int() != rb.Field(st.idx).Int() {
+						return false
+					}
+				case eqUint:
+					if ra.Field(st.idx).Uint() != rb.Field(st.idx).Uint() {
+						return false
+					}
+				case eqString:
+					if ra.Field(st.idx).String() != rb.Field(st.idx).String() {
+						return false
+					}
+				}
+			}
+			return true
+		}
+	}
+	return func(a, b *T) bool {
+		return reflectNoFloatEqual(reflect.ValueOf(a).Elem(), reflect.ValueOf(b).Elem())
 	}
 }

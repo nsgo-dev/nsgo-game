@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -93,11 +94,48 @@ type SDFFont struct {
 	// CacheBytes bounds the memory of resolved glyph images kept between draws; 0 means 16 MiB. The least recently drawn glyph images go first.
 	CacheBytes int
 
-	pages   map[int]*fieldPage
-	cacheMu sync.Mutex
-	cache   glyphCache
-	missing missingGlyphState
-	dyn     *DynamicSDFFont
+	pages        map[int]*fieldPage
+	cacheMu      sync.Mutex
+	cache        glyphCache
+	missing      missingGlyphState
+	dyn          *DynamicSDFFont
+	scratchInUse atomic.Bool
+	drawScratch  sdfDrawScratch
+}
+
+type sdfDrawScratch struct {
+	bitmap      bitmapDrawScratch
+	lf          Font
+	worldGlyphs []WorldGlyph
+}
+
+func (f *SDFFont) acquireDrawScratch() (*sdfDrawScratch, bool) {
+	if f.scratchInUse.CompareAndSwap(false, true) {
+		return &f.drawScratch, true
+	}
+	return &sdfDrawScratch{}, false
+}
+
+func (f *SDFFont) releaseDrawScratch(owned bool) {
+	if owned {
+		f.scratchInUse.Store(false)
+	}
+}
+
+func (f *SDFFont) layoutFontInto(dst *Font) *Font {
+	if f.dyn != nil {
+		return f.dyn.metricsLayoutFontLocked()
+	}
+	*dst = Font{
+		Face:       f.Face,
+		Size:       f.Size,
+		LineHeight: f.LineHeight,
+		Base:       f.Base,
+		Glyphs:     f.Glyphs,
+		Kernings:   f.Kernings,
+		missing:    &f.missing,
+	}
+	return dst
 }
 
 // layoutFont returns the bitmap-font view of f's metrics that lays its text out, in atlas pixels.

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"unsafe"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
@@ -697,40 +696,38 @@ func serialAfter(a, b uint32) bool {
 	return int32(a-b) > 0
 }
 
-// buildDefaultSmoothOps builds reflection-free Euclidean smoothing ops for
-// float32/float64 scalars and structs with exported float32/float64 fields
-// (covering 2D and 3D positions/transforms automatically).
+// buildDefaultSmoothOps builds Euclidean smoothing ops for float32/float64
+// scalars and structs with exported float32/float64 fields (covering 2D and 3D
+// positions/transforms automatically).
 func buildDefaultSmoothOps[T any]() (SmoothOps[T], bool) {
 	t := reflect.TypeFor[T]()
-	if t.Kind() == reflect.Float32 {
+	if t == reflect.TypeFor[float32]() {
 		return SmoothOps[T]{
 			Error: func(prevRender, reconciledSim T) (T, float32) {
-				a := float64(*(*float32)(unsafe.Pointer(&prevRender)))
-				b := float64(*(*float32)(unsafe.Pointer(&reconciledSim)))
-				d := a - b
+				d := float64(*any(&prevRender).(*float32)) - float64(*any(&reconciledSim).(*float32))
 				if !isFiniteFloat64(d) {
 					var zero T
 					return zero, float32(math.NaN())
 				}
 				var out T
-				*(*float32)(unsafe.Pointer(&out)) = float32(d)
+				*any(&out).(*float32) = float32(d)
 				return out, float32(math.Abs(d))
 			},
 			Decay: func(offset T, factor float32) (T, float32) {
-				v := float64(*(*float32)(unsafe.Pointer(&offset))) * float64(factor)
+				v := float64(*any(&offset).(*float32)) * float64(factor)
 				if !isFiniteFloat64(v) {
 					var zero T
 					return zero, 0
 				}
 				var out T
-				*(*float32)(unsafe.Pointer(&out)) = float32(v)
+				*any(&out).(*float32) = float32(v)
 				return out, float32(math.Abs(v))
 			},
 			Apply: func(sim, offset T) T {
-				v := float64(*(*float32)(unsafe.Pointer(&sim))) + float64(*(*float32)(unsafe.Pointer(&offset)))
+				v := float64(*any(&sim).(*float32)) + float64(*any(&offset).(*float32))
 				var out T
 				if isFiniteFloat64(v) {
-					*(*float32)(unsafe.Pointer(&out)) = float32(v)
+					*any(&out).(*float32) = float32(v)
 				} else {
 					out = sim
 				}
@@ -738,33 +735,67 @@ func buildDefaultSmoothOps[T any]() (SmoothOps[T], bool) {
 			},
 		}, true
 	}
-	if t.Kind() == reflect.Float64 {
+	if t == reflect.TypeFor[float64]() {
 		return SmoothOps[T]{
 			Error: func(prevRender, reconciledSim T) (T, float32) {
-				d := *(*float64)(unsafe.Pointer(&prevRender)) - *(*float64)(unsafe.Pointer(&reconciledSim))
+				d := *any(&prevRender).(*float64) - *any(&reconciledSim).(*float64)
 				if !isFiniteFloat64(d) {
 					var zero T
 					return zero, float32(math.NaN())
 				}
 				var out T
-				*(*float64)(unsafe.Pointer(&out)) = d
+				*any(&out).(*float64) = d
 				return out, float32(math.Abs(d))
 			},
 			Decay: func(offset T, factor float32) (T, float32) {
-				v := *(*float64)(unsafe.Pointer(&offset)) * float64(factor)
+				v := *any(&offset).(*float64) * float64(factor)
 				if !isFiniteFloat64(v) {
 					var zero T
 					return zero, 0
 				}
 				var out T
-				*(*float64)(unsafe.Pointer(&out)) = v
+				*any(&out).(*float64) = v
 				return out, float32(math.Abs(v))
 			},
 			Apply: func(sim, offset T) T {
-				v := *(*float64)(unsafe.Pointer(&sim)) + *(*float64)(unsafe.Pointer(&offset))
+				v := *any(&sim).(*float64) + *any(&offset).(*float64)
 				var out T
 				if isFiniteFloat64(v) {
-					*(*float64)(unsafe.Pointer(&out)) = v
+					*any(&out).(*float64) = v
+				} else {
+					out = sim
+				}
+				return out
+			},
+		}, true
+	}
+	if t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64 {
+		return SmoothOps[T]{
+			Error: func(prevRender, reconciledSim T) (T, float32) {
+				d := reflect.ValueOf(&prevRender).Elem().Float() - reflect.ValueOf(&reconciledSim).Elem().Float()
+				if !isFiniteFloat64(d) {
+					var zero T
+					return zero, float32(math.NaN())
+				}
+				var out T
+				reflect.ValueOf(&out).Elem().SetFloat(d)
+				return out, float32(math.Abs(d))
+			},
+			Decay: func(offset T, factor float32) (T, float32) {
+				v := reflect.ValueOf(&offset).Elem().Float() * float64(factor)
+				if !isFiniteFloat64(v) {
+					var zero T
+					return zero, 0
+				}
+				var out T
+				reflect.ValueOf(&out).Elem().SetFloat(v)
+				return out, float32(math.Abs(v))
+			},
+			Apply: func(sim, offset T) T {
+				v := reflect.ValueOf(&sim).Elem().Float() + reflect.ValueOf(&offset).Elem().Float()
+				var out T
+				if isFiniteFloat64(v) {
+					reflect.ValueOf(&out).Elem().SetFloat(v)
 				} else {
 					out = sim
 				}
@@ -775,146 +806,62 @@ func buildDefaultSmoothOps[T any]() (SmoothOps[T], bool) {
 	if t.Kind() != reflect.Struct {
 		return SmoothOps[T]{}, false
 	}
-	var fields []floatFieldInfo
-	allF32 := true
+	var indices []int
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
 			continue
 		}
-		switch f.Type.Kind() {
-		case reflect.Float32:
-			fields = append(fields, floatFieldInfo{offset: f.Offset, float64: false})
-		case reflect.Float64:
-			fields = append(fields, floatFieldInfo{offset: f.Offset, float64: true})
-			allF32 = false
+		if k := f.Type.Kind(); k == reflect.Float32 || k == reflect.Float64 {
+			indices = append(indices, i)
 		}
 	}
-	if len(fields) == 0 {
+	if len(indices) == 0 {
 		return SmoothOps[T]{}, false
-	}
-	if allF32 {
-		offsets := make([]uintptr, len(fields))
-		for i, fi := range fields {
-			offsets[i] = fi.offset
-		}
-		return SmoothOps[T]{
-			Error: func(prevRender, reconciledSim T) (T, float32) {
-				var out T
-				pa := unsafe.Pointer(&prevRender)
-				pb := unsafe.Pointer(&reconciledSim)
-				po := unsafe.Pointer(&out)
-				var sumSq float64
-				for _, off := range offsets {
-					d := float64(*(*float32)(unsafe.Add(pa, off))) - float64(*(*float32)(unsafe.Add(pb, off)))
-					if !isFiniteFloat64(d) {
-						var zero T
-						return zero, float32(math.NaN())
-					}
-					*(*float32)(unsafe.Add(po, off)) = float32(d)
-					sumSq += d * d
-				}
-				return out, float32(math.Sqrt(sumSq))
-			},
-			Decay: func(offset T, factor float32) (T, float32) {
-				var out T
-				pi := unsafe.Pointer(&offset)
-				po := unsafe.Pointer(&out)
-				var sumSq float64
-				for _, off := range offsets {
-					v := float64(*(*float32)(unsafe.Add(pi, off))) * float64(factor)
-					if !isFiniteFloat64(v) {
-						var zero T
-						return zero, 0
-					}
-					*(*float32)(unsafe.Add(po, off)) = float32(v)
-					sumSq += v * v
-				}
-				return out, float32(math.Sqrt(sumSq))
-			},
-			Apply: func(sim, offset T) T {
-				out := sim
-				ps := unsafe.Pointer(&sim)
-				po := unsafe.Pointer(&offset)
-				pd := unsafe.Pointer(&out)
-				for _, off := range offsets {
-					v := float64(*(*float32)(unsafe.Add(ps, off))) + float64(*(*float32)(unsafe.Add(po, off)))
-					if isFiniteFloat64(v) {
-						*(*float32)(unsafe.Add(pd, off)) = float32(v)
-					}
-				}
-				return out
-			},
-		}, true
 	}
 	return SmoothOps[T]{
 		Error: func(prevRender, reconciledSim T) (T, float32) {
 			var out T
-			pa := unsafe.Pointer(&prevRender)
-			pb := unsafe.Pointer(&reconciledSim)
-			po := unsafe.Pointer(&out)
+			ra := reflect.ValueOf(&prevRender).Elem()
+			rb := reflect.ValueOf(&reconciledSim).Elem()
+			ro := reflect.ValueOf(&out).Elem()
 			var sumSq float64
-			for _, fi := range fields {
-				var d float64
-				if fi.float64 {
-					d = *(*float64)(unsafe.Add(pa, fi.offset)) - *(*float64)(unsafe.Add(pb, fi.offset))
-				} else {
-					d = float64(*(*float32)(unsafe.Add(pa, fi.offset))) - float64(*(*float32)(unsafe.Add(pb, fi.offset)))
-				}
+			for _, idx := range indices {
+				d := ra.Field(idx).Float() - rb.Field(idx).Float()
 				if !isFiniteFloat64(d) {
 					var zero T
 					return zero, float32(math.NaN())
 				}
-				if fi.float64 {
-					*(*float64)(unsafe.Add(po, fi.offset)) = d
-				} else {
-					*(*float32)(unsafe.Add(po, fi.offset)) = float32(d)
-				}
+				ro.Field(idx).SetFloat(d)
 				sumSq += d * d
 			}
 			return out, float32(math.Sqrt(sumSq))
 		},
 		Decay: func(offset T, factor float32) (T, float32) {
 			var out T
-			pi := unsafe.Pointer(&offset)
-			po := unsafe.Pointer(&out)
+			ri := reflect.ValueOf(&offset).Elem()
+			ro := reflect.ValueOf(&out).Elem()
 			var sumSq float64
-			for _, fi := range fields {
-				var v float64
-				if fi.float64 {
-					v = *(*float64)(unsafe.Add(pi, fi.offset)) * float64(factor)
-				} else {
-					v = float64(*(*float32)(unsafe.Add(pi, fi.offset))) * float64(factor)
-				}
+			for _, idx := range indices {
+				v := ri.Field(idx).Float() * float64(factor)
 				if !isFiniteFloat64(v) {
 					var zero T
 					return zero, 0
 				}
-				if fi.float64 {
-					*(*float64)(unsafe.Add(po, fi.offset)) = v
-				} else {
-					*(*float32)(unsafe.Add(po, fi.offset)) = float32(v)
-				}
+				ro.Field(idx).SetFloat(v)
 				sumSq += v * v
 			}
 			return out, float32(math.Sqrt(sumSq))
 		},
 		Apply: func(sim, offset T) T {
 			out := sim
-			ps := unsafe.Pointer(&sim)
-			po := unsafe.Pointer(&offset)
-			pd := unsafe.Pointer(&out)
-			for _, fi := range fields {
-				if fi.float64 {
-					v := *(*float64)(unsafe.Add(ps, fi.offset)) + *(*float64)(unsafe.Add(po, fi.offset))
-					if isFiniteFloat64(v) {
-						*(*float64)(unsafe.Add(pd, fi.offset)) = v
-					}
-				} else {
-					v := float64(*(*float32)(unsafe.Add(ps, fi.offset))) + float64(*(*float32)(unsafe.Add(po, fi.offset)))
-					if isFiniteFloat64(v) {
-						*(*float32)(unsafe.Add(pd, fi.offset)) = float32(v)
-					}
+			rs := reflect.ValueOf(&sim).Elem()
+			ro := reflect.ValueOf(&offset).Elem()
+			rd := reflect.ValueOf(&out).Elem()
+			for _, idx := range indices {
+				v := rs.Field(idx).Float() + ro.Field(idx).Float()
+				if isFiniteFloat64(v) {
+					rd.Field(idx).SetFloat(v)
 				}
 			}
 			return out

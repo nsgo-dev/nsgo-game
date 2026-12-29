@@ -2,13 +2,14 @@ package netplay
 
 import (
 	"bytes"
-	"compress/flate"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"slices"
 	"sync"
+
+	"github.com/klauspost/compress/flate"
 )
 
 const (
@@ -77,7 +78,18 @@ var (
 	flateReaderPool  sync.Pool
 	compressBufPool  sync.Pool
 	scratchBufPool   sync.Pool
+	bytesReaderPool  sync.Pool
+	wsFlatePool      sync.Pool
 )
+
+// emptyFlateReader is a stateless io.Reader + io.ByteReader that immediately returns io.EOF,
+// allowing pooled flate readers to release their reference to the previous payload without allocating.
+type emptyFlateReader struct{}
+
+func (emptyFlateReader) Read([]byte) (int, error) { return 0, io.EOF }
+func (emptyFlateReader) ReadByte() (byte, error)  { return 0, io.EOF }
+
+var emptyFlateSrc emptyFlateReader
 
 func flateWriterPoolIndex(level int) int {
 	if level >= 1 && level <= 9 {
@@ -119,7 +131,7 @@ func putFlateReader(r io.ReadCloser) {
 		return
 	}
 	if resetter, ok := r.(flate.Resetter); ok {
-		if resetter.Reset(bytes.NewReader(nil), nil) == nil {
+		if resetter.Reset(emptyFlateSrc, nil) == nil {
 			flateReaderPool.Put(r)
 		}
 	}
@@ -225,7 +237,17 @@ func DecompressPayload(p []byte, max int) ([]byte, error) {
 	if max < 0 {
 		return nil, fmt.Errorf("netplay: invalid compression limits")
 	}
-	return inflateBounded(bytes.NewReader(p), max)
+	var br *bytes.Reader
+	if v := bytesReaderPool.Get(); v != nil {
+		br = v.(*bytes.Reader)
+		br.Reset(p)
+	} else {
+		br = bytes.NewReader(p)
+	}
+	out, err := inflateBounded(br, max)
+	br.Reset(nil)
+	bytesReaderPool.Put(br)
+	return out, err
 }
 
 func inflateBounded(src io.Reader, max int) ([]byte, error) {
@@ -235,24 +257,48 @@ func inflateBounded(src io.Reader, max int) ([]byte, error) {
 	buf := getCompressBuf()
 	defer putCompressBuf(buf)
 
-	scratch := getScratchBuf()
-	defer putScratchBuf(scratch)
+	scratchPtr := getScratchBuf()
+	defer putScratchBuf(scratchPtr)
+	scratch := *scratchPtr
 
 	if max > 0 {
 		limit := int64(max)
 		if limit < math.MaxInt64 {
 			limit++
 		}
-		lr := io.LimitReader(r, limit)
-		if _, err := io.CopyBuffer(buf, lr, *scratch); err != nil {
-			return nil, err
-		}
-		if buf.Len() > max {
-			return nil, ErrDecompressionLimit
+		var written int64
+		for written < limit {
+			chunk := scratch
+			if rem := limit - written; rem < int64(len(chunk)) {
+				chunk = chunk[:rem]
+			}
+			n, err := r.Read(chunk)
+			if n > 0 {
+				buf.Write(chunk[:n])
+				written += int64(n)
+				if buf.Len() > max {
+					return nil, ErrDecompressionLimit
+				}
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else {
-		if _, err := io.CopyBuffer(buf, r, *scratch); err != nil {
-			return nil, err
+		for {
+			n, err := r.Read(scratch)
+			if n > 0 {
+				buf.Write(scratch[:n])
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := r.Close(); err != nil {
@@ -343,5 +389,17 @@ func decompressWSMessage(p []byte, max int) ([]byte, error) {
 	if len(p) == 0 {
 		return nil, ErrInvalidPacket
 	}
-	return inflateBounded(&wsFlateReader{data: p}, max)
+	var wsr *wsFlateReader
+	if v := wsFlatePool.Get(); v != nil {
+		wsr = v.(*wsFlateReader)
+		wsr.data = p
+		wsr.tailPos = 0
+	} else {
+		wsr = &wsFlateReader{data: p}
+	}
+	out, err := inflateBounded(wsr, max)
+	wsr.data = nil
+	wsr.tailPos = 0
+	wsFlatePool.Put(wsr)
+	return out, err
 }
