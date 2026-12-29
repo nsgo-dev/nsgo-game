@@ -140,8 +140,8 @@ type Assets struct {
 	terrains             map[string]*TerrainAsset
 	shaders              map[string][]byte
 	shaderGraphs         map[string]*render3d.ShaderGraph
-	images               map[string]image.Image
-	encodedImages        map[string]cachedEncodedImage
+	images               map[cachedImageKey]image.Image
+	encodedImages        map[cachedImageKey]cachedEncodedImage
 	ktx2s                map[string][]byte
 	sidecars             map[string]*importsettings.File
 	sidecarLoaded        map[string]bool
@@ -158,6 +158,7 @@ type Assets struct {
 	simplifyMisses       uint64
 	packedImages         bool
 	maxTexDim            int
+	maxTexDimFor         func(modelPath, imageName string) int
 
 	primMu             sync.RWMutex
 	primCacheGen       uint64
@@ -198,7 +199,8 @@ func (a *Assets) KeepImagesPacked() *Assets {
 //
 // Call it before the first Build. It works in both default decoded mode and
 // with [Assets.KeepImagesPacked] (including background unpackAhead and
-// SceneUploader streaming).
+// SceneUploader streaming). For per-model or per-texture caps, see
+// [Assets.MaxTextureDimensionFor].
 func (a *Assets) MaxTextureDimension(maxDim int) *Assets {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -207,6 +209,59 @@ func (a *Assets) MaxTextureDimension(maxDim int) *Assets {
 	}
 	a.maxTexDim = maxDim
 	return a
+}
+
+// MaxTextureDimensionFor installs a per-texture dimension cap callback on a
+// and returns a.
+//
+// For each glTF image, fn is called with the model's slash-separated path
+// (such as "models/hero.glb") and the glTF image's name (image.Name, falling
+// back to an external non-data URI when unnamed, or "" for unnamed embedded
+// images). For each material-file or external image loaded through a (via
+// [Assets.Image] or material files during Build), fn is called with modelPath
+// "" and imageName set to the image's slash-separated project path (such as
+// "textures/wall.png").
+//
+// Precedence:
+//   - A return value > 0 overrides [Assets.MaxTextureDimension] for that
+//     texture (whether smaller or larger than the global cap).
+//   - A return value <= 0 (or a nil callback) falls back to the global
+//     [Assets.MaxTextureDimension] (0 means uncapped).
+//
+// Passing nil clears the callback. Call it before the first Build. It works in
+// both default decoded mode and with [Assets.KeepImagesPacked] (including
+// background unpackAhead and SceneUploader streaming). KTX2 compressed
+// textures, OpenEXR/HDR images, and LUTs are unchanged.
+func (a *Assets) MaxTextureDimensionFor(fn func(modelPath, imageName string) int) *Assets {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.maxTexDimFor = fn
+	return a
+}
+
+// resolveMaxTexDim computes the effective texture dimension cap for
+// (modelPath, imageName). Must be called without holding a.mu.
+func (a *Assets) resolveMaxTexDim(modelPath, imageName string) int {
+	a.mu.Lock()
+	globalMax := a.maxTexDim
+	fn := a.maxTexDimFor
+	a.mu.Unlock()
+	if fn != nil {
+		if d := fn(modelPath, imageName); d > 0 {
+			return d
+		}
+	}
+	return globalMax
+}
+
+func gltfImageCallbackName(img gltf.Image) string {
+	if img.Name != "" {
+		return img.Name
+	}
+	if img.URI != "" && !strings.HasPrefix(img.URI, "data:") {
+		return img.URI
+	}
+	return ""
 }
 
 type modelLoadCall struct {
@@ -569,9 +624,11 @@ func (a *Assets) Image(path string) (image.Image, error) {
 	if err := a.check(path); err != nil {
 		return nil, err
 	}
+	maxDim := a.resolveMaxTexDim("", path)
+	imgKey := cachedImageKey{path: path, maxDim: maxDim}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if img, ok := a.images[path]; ok {
+	if img, ok := a.images[imgKey]; ok {
 		return img, nil
 	}
 	if err := a.lfsContentError(path); err != nil {
@@ -588,22 +645,22 @@ func (a *Assets) Image(path string) (image.Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
-	if a.maxTexDim > 0 {
-		if resized, scaled := downscaleImage(img, a.maxTexDim, true); scaled {
+	if maxDim > 0 {
+		if resized, scaled := downscaleImage(img, maxDim, true); scaled {
 			img = resized
 			enc = nil
 		}
 	}
 	if a.images == nil {
-		a.images = make(map[string]image.Image)
+		a.images = make(map[cachedImageKey]image.Image)
 	}
-	a.images[path] = img
+	a.images[imgKey] = img
 	if enc != nil {
 		if a.encodedImages == nil {
-			a.encodedImages = make(map[string]cachedEncodedImage)
+			a.encodedImages = make(map[cachedImageKey]cachedEncodedImage)
 		}
 		h, ok := textureImageFingerprint(img)
-		a.encodedImages[path] = cachedEncodedImage{enc: enc, hash: h, hasHash: ok}
+		a.encodedImages[imgKey] = cachedEncodedImage{enc: enc, hash: h, hasHash: ok}
 	}
 	return img, nil
 }
@@ -635,6 +692,11 @@ func (a *Assets) KTX2(path string) ([]byte, error) {
 	return raw, nil
 }
 
+type cachedImageKey struct {
+	path   string
+	maxDim int
+}
+
 type cachedEncodedImage struct {
 	enc     *EncodedImage
 	hash    uint64
@@ -651,20 +713,24 @@ func cloneEncodedImage(enc *EncodedImage) *EncodedImage {
 
 // textureDataResolver is an internal fast path implemented by *Assets so Build can detect KTX2 textures by magic bytes regardless of file extension and preserve encoded image bytes while keeping ImageResolver and KTX2Resolver simple for custom resolvers.
 type textureDataResolver interface {
-	loadTextureData(path string) (image.Image, []byte, *EncodedImage, uint64, bool, error)
+	loadTextureData(path string, maxDim int) (image.Image, []byte, *EncodedImage, uint64, bool, error)
 }
 
-func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImage, uint64, bool, error) {
+func (a *Assets) loadTextureData(path string, maxDim int) (image.Image, []byte, *EncodedImage, uint64, bool, error) {
 	if err := a.check(path); err != nil {
 		return nil, nil, nil, 0, false, err
 	}
+	if maxDim < 0 {
+		maxDim = a.resolveMaxTexDim("", path)
+	}
+	imgKey := cachedImageKey{path: path, maxDim: maxDim}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if raw, ok := a.ktx2s[path]; ok {
 		return nil, raw, nil, 0, false, nil
 	}
-	if img, ok := a.images[path]; ok {
-		ce := a.encodedImages[path]
+	if img, ok := a.images[imgKey]; ok {
+		ce := a.encodedImages[imgKey]
 		return img, nil, cloneEncodedImage(ce.enc), ce.hash, ce.hasHash, nil
 	}
 	if err := a.lfsContentError(path); err != nil {
@@ -688,24 +754,24 @@ func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImag
 	if err != nil {
 		return nil, nil, nil, 0, false, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
-	if a.maxTexDim > 0 {
-		if resized, scaled := downscaleImage(img, a.maxTexDim, true); scaled {
+	if maxDim > 0 {
+		if resized, scaled := downscaleImage(img, maxDim, true); scaled {
 			img = resized
 			enc = nil
 		}
 	}
 	if a.images == nil {
-		a.images = make(map[string]image.Image)
+		a.images = make(map[cachedImageKey]image.Image)
 	}
-	a.images[path] = img
+	a.images[imgKey] = img
 	var ce cachedEncodedImage
 	if enc != nil {
 		if a.encodedImages == nil {
-			a.encodedImages = make(map[string]cachedEncodedImage)
+			a.encodedImages = make(map[cachedImageKey]cachedEncodedImage)
 		}
 		h, ok := textureImageFingerprint(img)
 		ce = cachedEncodedImage{enc: enc, hash: h, hasHash: ok}
-		a.encodedImages[path] = ce
+		a.encodedImages[imgKey] = ce
 	}
 	return img, nil, cloneEncodedImage(ce.enc), ce.hash, ce.hasHash, nil
 }
@@ -1067,7 +1133,7 @@ func (a *Assets) Bytes(path string) ([]byte, error) {
 	return b, nil
 }
 
-// gltfTexture returns the cached decoded Texture for modelPath's glTF texture ti, decoding once per (modelPath, image, sampler) and deduplicating byte-identical embedded images across distinct models by content digest and sampler configuration.
+// gltfTexture returns the cached decoded Texture for modelPath's glTF texture ti, decoding once per (modelPath, image, sampler, maxDim) and deduplicating byte-identical embedded images across distinct models by content digest, sampler configuration, and resolved dimension cap.
 func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int, srgb bool) (*Texture, error) {
 	t, imgIdx, err := gltfTextureImage(doc, ti)
 	if err != nil || imgIdx < 0 {
@@ -1075,7 +1141,17 @@ func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int, srgb 
 	}
 	a.mu.Lock()
 	packed := a.packedImages
-	maxDim := a.maxTexDim
+	globalMax := a.maxTexDim
+	fn := a.maxTexDimFor
+	a.mu.Unlock()
+
+	maxDim := globalMax
+	if fn != nil {
+		if d := fn(modelPath, gltfImageCallbackName(doc.Images[imgIdx])); d > 0 {
+			maxDim = d
+		}
+	}
+
 	key := makeGLTFTextureKey(modelPath, doc, imgIdx, t.Sampler)
 	if maxDim > 0 && !packed {
 		key.maxDim = maxDim
@@ -1083,6 +1159,8 @@ func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int, srgb 
 	} else if maxDim > 0 {
 		key.maxDim = maxDim
 	}
+
+	a.mu.Lock()
 	if tex, ok := a.gltfTextures[key]; ok {
 		a.mu.Unlock()
 		return tex, nil

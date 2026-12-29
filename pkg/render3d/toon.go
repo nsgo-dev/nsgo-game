@@ -1008,18 +1008,27 @@ func EvaluateToon(mat ToonMaterial, in ToonEvalInput) [4]float32 {
 // maxOutlineCoord bounds the position coordinates [SmoothOutlineNormals] accepts, so that a coordinate times 1e5 stays well inside the int64 range of its position keys.
 const maxOutlineCoord = 1e12
 
+const outlinePosScale = 1e5
+
 const maxPooledOutlineVerts = 262144
 
 type outlinePosKey struct {
 	x, y, z int64
 }
 
+func quantizeOutlinePos(p math3d.Vec3) outlinePosKey {
+	return outlinePosKey{
+		x: int64(math.Round(float64(p.X) * outlinePosScale)),
+		y: int64(math.Round(float64(p.Y) * outlinePosScale)),
+		z: int64(math.Round(float64(p.Z) * outlinePosScale)),
+	}
+}
+
 type smoothOutlineScratch struct {
-	groups      []uint32
-	buckets     []uint32 // power-of-two open-addressing table: 0 = empty, else groupIdx+1
-	keys        []outlinePosKey
-	sums        []math3d.Vec3
-	unitNormals []math3d.Vec3
+	groups  []uint32
+	buckets []uint32 // power-of-two open-addressing table: 0 = empty, else groupIdx+1
+	reps    []uint32 // representative vertex index per unique quantized position group
+	sums    []math3d.Vec3
 }
 
 var smoothOutlinePool = sync.Pool{
@@ -1028,18 +1037,14 @@ var smoothOutlinePool = sync.Pool{
 
 // SmoothOutlineNormals returns a copy of m whose normals are averaged across vertices at the same position, so that the inverted-hull outline of a hard-edged mesh such as a box or a low-poly prop stays closed at its corners instead of splitting apart. Two vertices share a position when every coordinate rounds to the same multiple of 1e-5; positions that differ by less than that but round apart are kept separate, so split vertices should carry identical positions, as exporters write them. Each triangle adds the normal of each of its corners weighted by the corner's angle: the vertex normal when m has normals, the face normal otherwise. Triangulation therefore does not change the result, and every face meeting at a position counts by the angle it spans there. Positions, UVs, and Indices are copied without mutating m. It returns an error wrapping [ErrInvalidMesh] when m fails [Mesh.Validate] or a coordinate's magnitude exceeds 1e12.
 func SmoothOutlineNormals(m Mesh) (Mesh, error) {
-	if err := m.Validate(); err != nil {
+	normals, err := SmoothOutlineNormalsInto(nil, m)
+	if err != nil {
 		return Mesh{}, err
-	}
-	for i, p := range m.Positions {
-		if toonAbs(p.X) > maxOutlineCoord || toonAbs(p.Y) > maxOutlineCoord || toonAbs(p.Z) > maxOutlineCoord {
-			return Mesh{}, fmt.Errorf("%w: position %d = %v exceeds the outline smoothing range of ±%g", ErrInvalidMesh, i, p, float64(maxOutlineCoord))
-		}
 	}
 	n := len(m.Positions)
 	out := Mesh{
 		Positions: make([]math3d.Vec3, n),
-		Normals:   make([]math3d.Vec3, n),
+		Normals:   normals,
 	}
 	copy(out.Positions, m.Positions)
 	if len(m.UVs) > 0 {
@@ -1050,8 +1055,39 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 		out.Indices = make([]uint32, len(m.Indices))
 		copy(out.Indices, m.Indices)
 	}
+	return out, nil
+}
+
+// SmoothOutlineNormalsInto computes the same angle-weighted, position-welded
+// outline normals as [SmoothOutlineNormals] and writes them into dst (growing
+// dst when cap(dst) < len(m.Positions)), returning a slice of length
+// len(m.Positions) without copying Positions, UVs, or Indices. m is not
+// mutated; dst must not alias m.Normals. It returns an error wrapping
+// [ErrInvalidMesh] when m fails [Mesh.Validate] or a coordinate's magnitude
+// exceeds 1e12.
+func SmoothOutlineNormalsInto(dst []math3d.Vec3, m Mesh) ([]math3d.Vec3, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	pos := m.Positions
+	for i, p := range pos {
+		if toonAbs(p.X) > maxOutlineCoord || toonAbs(p.Y) > maxOutlineCoord || toonAbs(p.Z) > maxOutlineCoord {
+			return nil, fmt.Errorf("%w: position %d = %v exceeds the outline smoothing range of ±%g", ErrInvalidMesh, i, p, float64(maxOutlineCoord))
+		}
+	}
+	n := len(pos)
 	if n == 0 {
-		return out, nil
+		if dst != nil {
+			return dst[:0], nil
+		}
+		return make([]math3d.Vec3, 0), nil
+	}
+
+	var normals []math3d.Vec3
+	if cap(dst) >= n {
+		normals = dst[:n]
+	} else {
+		normals = make([]math3d.Vec3, n)
 	}
 
 	sc := smoothOutlinePool.Get().(*smoothOutlineScratch)
@@ -1070,7 +1106,8 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 
 	// Power-of-two open-addressing table at <= 50% load factor replaces
 	// map[posKey]uint32, avoiding per-call map bucket allocations and map
-	// runtime overhead.
+	// runtime overhead. Storing one representative vertex index per group
+	// (4 bytes vs 24 bytes for three int64s) cuts transient scratch RAM.
 	tableSize := 16
 	for tableSize < n*2 {
 		tableSize <<= 1
@@ -1084,20 +1121,15 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 	buckets := sc.buckets
 	mask := uint32(tableSize - 1)
 
-	if cap(sc.keys) < n {
-		sc.keys = make([]outlinePosKey, 0, n)
+	if cap(sc.reps) < n {
+		sc.reps = make([]uint32, 0, n)
 	} else {
-		sc.keys = sc.keys[:0]
+		sc.reps = sc.reps[:0]
 	}
-	keys := sc.keys
+	reps := sc.reps
 
-	const scale = 1e5
-	for i, p := range m.Positions {
-		k := outlinePosKey{
-			x: int64(math.Round(float64(p.X) * scale)),
-			y: int64(math.Round(float64(p.Y) * scale)),
-			z: int64(math.Round(float64(p.Z) * scale)),
-		}
+	for i, p := range pos {
+		k := quantizeOutlinePos(p)
 		h := uint64(k.x)*0x9e3779b97f4a7c15 ^ uint64(k.y)*0xbf58476d1ce4e5b9 ^ uint64(k.z)*0x94d049bb133111eb
 		h ^= h >> 32
 		slot := uint32(h) & mask
@@ -1105,12 +1137,13 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 		for {
 			entry := buckets[slot]
 			if entry == 0 {
-				g = uint32(len(keys))
+				g = uint32(len(reps))
 				buckets[slot] = g + 1
-				keys = append(keys, k)
+				reps = append(reps, uint32(i))
 				break
 			}
-			if keys[entry-1] == k {
+			repPos := pos[reps[entry-1]]
+			if repPos == p || quantizeOutlinePos(repPos) == k {
 				g = entry - 1
 				break
 			}
@@ -1118,8 +1151,8 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 		}
 		groups[i] = g
 	}
-	sc.keys = keys
-	numGroups := len(keys)
+	sc.reps = reps
+	numGroups := len(reps)
 
 	if cap(sc.sums) < numGroups {
 		sc.sums = make([]math3d.Vec3, numGroups)
@@ -1129,20 +1162,15 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 	}
 	sums := sc.sums
 
+	// Reuse normals (the output buffer) to cache normalized input normals during
+	// triangle accumulation, eliminating a separate per-vertex scratch slice.
 	hasNormals := len(m.Normals) == n
-	var unitNormals []math3d.Vec3
 	if hasNormals {
-		if cap(sc.unitNormals) < n {
-			sc.unitNormals = make([]math3d.Vec3, n)
-		} else {
-			sc.unitNormals = sc.unitNormals[:n]
-		}
-		unitNormals = sc.unitNormals
 		for i, nr := range m.Normals {
 			if v, ok := toonNormalizeVec3(nr); ok {
-				unitNormals[i] = v
+				normals[i] = v
 			} else {
-				unitNormals[i] = math3d.Vec3{}
+				normals[i] = math3d.Vec3{}
 			}
 		}
 	}
@@ -1157,7 +1185,6 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 		return float32(math.Acos(d))
 	}
 
-	pos := m.Positions
 	addTri := func(i0, i1, i2 int) {
 		a, b, c := pos[i0], pos[i1], pos[i2]
 		ab, ac := b.Sub(a), c.Sub(a)
@@ -1183,9 +1210,9 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 
 		g0, g1, g2 := groups[i0], groups[i1], groups[i2]
 		if hasNormals {
-			sums[g0] = sums[g0].Add(unitNormals[i0].Scale(a0))
-			sums[g1] = sums[g1].Add(unitNormals[i1].Scale(a1))
-			sums[g2] = sums[g2].Add(unitNormals[i2].Scale(a2))
+			sums[g0] = sums[g0].Add(normals[i0].Scale(a0))
+			sums[g1] = sums[g1].Add(normals[i1].Scale(a1))
+			sums[g2] = sums[g2].Add(normals[i2].Scale(a2))
 		} else {
 			fn := cross.Scale(1 / float32(math.Sqrt(float64(crossLenSq))))
 			sums[g0] = sums[g0].Add(fn.Scale(a0))
@@ -1212,7 +1239,6 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 		}
 	}
 
-	normals := out.Normals
 	for i := range n {
 		avg := sums[groups[i]]
 		if avg != (math3d.Vec3{}) {
@@ -1223,7 +1249,7 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 			normals[i] = math3d.Vec3{Y: 1}
 		}
 	}
-	return out, nil
+	return normals, nil
 }
 
 // ToonMaterialBindingLayout creates the @group(1) bind group layout for [GPUToonMaterial]: binding 0 uniform buffer (vertex + fragment), followed by base, ramp, shade-multiply, shading-shift, matcap, rim-multiply, and UV-animation-mask textures and samplers (bindings 1..14, fragment-visible).

@@ -353,20 +353,37 @@ func outlineVertexWeights(colors []math3d.Vec4, ch ColorChannel, n int) []float3
 	return w
 }
 
-// smoothOutlineMesh returns m with render3d.SmoothOutlineNormals' welded normals, each scaled to the length of its vertex's weight when weights holds one per vertex; the outline vertex stage reads that length back as the width scale.
-func smoothOutlineMesh(m render3d.Mesh, weights []float32) (render3d.Mesh, error) {
-	out, err := render3d.SmoothOutlineNormals(m)
+// smoothOutlineNormalsInto computes welded outline normals for m into dst
+// (growing dst if needed) without copying Positions, UVs, or Indices, scaling
+// each normal to the length of its vertex's weight when weights holds one per
+// vertex; the outline vertex stage reads that length back as the width scale.
+func smoothOutlineNormalsInto(dst []math3d.Vec3, m render3d.Mesh, weights []float32) ([]math3d.Vec3, error) {
+	out, err := render3d.SmoothOutlineNormalsInto(dst, m)
 	if err != nil {
-		return render3d.Mesh{}, err
+		return nil, err
 	}
-	if len(weights) == len(out.Normals) {
-		for i, n := range out.Normals {
+	if len(weights) == len(out) {
+		for i, n := range out {
 			if l := n.Len(); l > 0 {
-				out.Normals[i] = n.Scale(weights[i] / l)
+				out[i] = n.Scale(weights[i] / l)
 			}
 		}
 	}
 	return out, nil
+}
+
+// smoothOutlineMesh returns a shallow copy of m whose Normals slice is newly
+// allocated with render3d.SmoothOutlineNormalsInto's welded normals, each
+// scaled to the length of its vertex's weight when weights holds one per
+// vertex; the outline vertex stage reads that length back as the width scale.
+// Positions, UVs, and Indices share m's read-only slices without copying.
+func smoothOutlineMesh(m render3d.Mesh, weights []float32) (render3d.Mesh, error) {
+	normals, err := smoothOutlineNormalsInto(nil, m, weights)
+	if err != nil {
+		return render3d.Mesh{}, err
+	}
+	m.Normals = normals
+	return m, nil
 }
 
 // encodeOutlineViewport fills the outline viewport uniform scratch with the target size in pixels, the screen outline pixel scale, and the scene's key directional + ambient lighting for outlineLightingMixFactor.

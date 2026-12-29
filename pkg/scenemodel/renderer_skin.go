@@ -63,6 +63,8 @@ type partSkinState struct {
 	morphCol []math3d.Vec4
 	// verts, coloredVerts, outlineVerts and tanVerts are the scratch the vertex data of the uncolored, vertex-colored, outline and tangent buffers is encoded into, apart so that a worker can encode all of them before the render goroutine writes them.
 	verts, coloredVerts, outlineVerts, tanVerts []byte
+	// outlineNormals reuses the welded outline normals scratch across frames on the CPU-skinned path.
+	outlineNormals []math3d.Vec3
 	// writes are the buffers the encoded vertex data goes to (skinWrites), and encoded reports that a worker encoded them this frame, so the render goroutine only writes them.
 	writes  skinWrites
 	encoded bool
@@ -539,8 +541,9 @@ func encodeSkinWrites(s *partSkinState, mesh *render3d.Mesh, colors []math3d.Vec
 	}
 	if w.outline != nil {
 		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: uvs, Indices: mesh.Indices}
-		if smoothed, err := smoothOutlineMesh(m, w.outlineWeights); err == nil {
-			m = smoothed
+		if smoothed, err := smoothOutlineNormalsInto(s.outlineNormals, m, w.outlineWeights); err == nil {
+			s.outlineNormals = smoothed
+			m.Normals = smoothed
 		}
 		s.outlineVerts = m.AppendVertexData(s.outlineVerts[:0])
 	}

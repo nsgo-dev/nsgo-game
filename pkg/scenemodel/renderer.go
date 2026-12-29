@@ -1438,6 +1438,7 @@ type Renderer struct {
 	ptShadowScratch        [render3d.PointShadowAtlasUniformSize]byte
 	skyScratch             [skyboxUniformSize]byte
 	clothVertexScratch     []byte
+	outlineNormalsScratch  []math3d.Vec3
 	clothUploads           uint64
 	// softBodyUploads counts in-place vertex rewrites of softBody3d parts and softBodyReuploads the new meshes uploaded after tearing changed a part's topology.
 	softBodyUploads   uint64
@@ -3192,6 +3193,14 @@ func (r *Renderer) uploadProjectorTexture(label string, t *Texture, retained boo
 			return nil, err
 		}
 		return render3d.UploadTexture(nil, r.dev, img, opts)
+	}
+	if textureNeedsUploadDownscale(t) {
+		buf, err := render3d.PixelBufferFromImageRGBA8(t.Image)
+		if err != nil {
+			return nil, err
+		}
+		buf = downscaleRGBA8(buf, t.MaxDimension, true)
+		return render3d.UploadTexturePixels(nil, r.dev, buf, opts)
 	}
 	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
 }
@@ -5466,8 +5475,9 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 						}
 						if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
 							outlineMesh := mesh
-							if smoothed, sErr := smoothOutlineMesh(mesh, sm.outlineWeights); sErr == nil {
-								outlineMesh = smoothed
+							if smoothed, sErr := smoothOutlineNormalsInto(r.outlineNormalsScratch, mesh, sm.outlineWeights); sErr == nil {
+								r.outlineNormalsScratch = smoothed
+								outlineMesh.Normals = smoothed
 							}
 							scratch, err := sm.outlineGPU.UpdateVertices(r.dev, outlineMesh, r.clothVertexScratch)
 							if err != nil {

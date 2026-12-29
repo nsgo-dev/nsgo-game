@@ -48,12 +48,13 @@ func ensureUnpackSRGBLUTs() {
 	})
 }
 
-// unpackSpec describes a packed texture and the upload parameters (color space
-// and alpha-coverage cutoff) that determine its mipmap chain.
+// unpackSpec describes a packed texture and the upload parameters (color space,
+// alpha-coverage cutoff, and optional dimension cap) that determine its mipmap chain.
 type unpackSpec struct {
 	tex      *Texture
 	srgb     bool
 	coverage float32
+	maxDim   int
 }
 
 type unpackKey struct {
@@ -101,7 +102,7 @@ func packedTextures(drawables []*Drawable) []unpackSpec {
 			return
 		}
 		seen[k] = true
-		out = append(out, unpackSpec{tex: t, srgb: srgb, coverage: coverage})
+		out = append(out, unpackSpec{tex: t, srgb: srgb, coverage: coverage, maxDim: max(t.MaxDimension, 0)})
 	}
 	visitMaterial := func(m *Material) {
 		if m == nil {
@@ -153,11 +154,17 @@ func newUnpackAhead(specs []unpackSpec) *unpackAhead {
 		slots: make(chan struct{}, unpackWorkers),
 		quit:  make(chan struct{}),
 	}
-	for _, sp := range specs {
+	// Snapshot each texture's MaxDimension on the caller goroutine before workers read it.
+	snap := make([]unpackSpec, len(specs))
+	for i, sp := range specs {
+		if sp.maxDim <= 0 && sp.tex != nil {
+			sp.maxDim = max(sp.tex.MaxDimension, 0)
+		}
+		snap[i] = sp
 		u.jobs[makeUnpackKey(sp.tex, sp.srgb, sp.coverage)] = &unpackJob{}
 	}
 	go func() {
-		for _, sp := range specs {
+		for _, sp := range snap {
 			select {
 			case u.slots <- struct{}{}:
 			case <-u.quit:
@@ -181,8 +188,8 @@ func newUnpackAhead(specs []unpackSpec) *unpackAhead {
 					j.err = err
 					return
 				}
-				if spec.tex.maxDim > 0 {
-					buf = downscaleRGBA8(buf, spec.tex.maxDim, spec.srgb)
+				if spec.maxDim > 0 {
+					buf = downscaleRGBA8(buf, spec.maxDim, spec.srgb)
 				}
 				var mips []render3d.PixelBuffer
 				if spec.tex.Mipmaps && spec.coverage == 0 {
@@ -510,6 +517,23 @@ func downscaleRGBA8(buf render3d.PixelBuffer, maxDim int, srgb bool) render3d.Pi
 		Format: gpu.FormatRGBA8Unorm,
 		Pixels: cur,
 	}
+}
+
+// textureNeedsUploadDownscale reports whether t has an active 8-bit
+// MaxDimension cap that actually downscales t.Image at upload time.
+// FloatImage (OpenEXR), DroppedImage, non-8-bit Precision textures, and images
+// already within MaxDimension return false so they take the pooled UploadTexture path.
+func textureNeedsUploadDownscale(t *Texture) bool {
+	if t == nil || t.MaxDimension <= 0 || t.Precision != render3d.TexturePrecision8 || t.Image == nil {
+		return false
+	}
+	switch t.Image.(type) {
+	case *render3d.FloatImage, *render3d.DroppedImage:
+		return false
+	}
+	b := t.Image.Bounds()
+	_, _, scaled := downscaledDimensions(b.Dx(), b.Dy(), t.MaxDimension)
+	return scaled
 }
 
 // downscaleImage downscales img to at most maxDim on its longest edge when

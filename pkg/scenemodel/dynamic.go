@@ -144,7 +144,7 @@ type textureResKey struct {
 	srgb      bool
 	// coverage is the math.Float32bits of the render3d.TextureUpload.AlphaCoverageCutoff the mip chain is built with (baseColorCoverage), zero for every texture but an alpha-tested base color.
 	coverage uint32
-	// maxDim caps decoded dimensions for packed textures when Assets.MaxTextureDimension is set.
+	// maxDim caps decoded dimensions for 8-bit textures when Texture.MaxDimension is set.
 	maxDim int
 }
 
@@ -291,10 +291,11 @@ func baseColorCoverage(m *Material) float32 {
 }
 
 func makeTextureResKey(t *Texture, srgb bool) textureResKey {
+	maxDim := max(t.MaxDimension, 0)
 	if t.key.valid {
-		return textureResKey{canonical: t.key, srgb: srgb, maxDim: t.maxDim}
+		return textureResKey{canonical: t.key, srgb: srgb, maxDim: maxDim}
 	}
-	return textureResKey{manualPtr: t, srgb: srgb, maxDim: t.maxDim}
+	return textureResKey{manualPtr: t, srgb: srgb, maxDim: maxDim}
 }
 
 type sharedMesh struct {
@@ -2001,8 +2002,8 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, srgb bool, coverage fl
 		Precision:           t.Precision,
 		AlphaCoverageCutoff: coverage,
 	}
-	if t.maxDim > 0 && t.Precision == render3d.TexturePrecision8 {
-		maxDim := t.maxDim
+	if textureNeedsUploadDownscale(t) {
+		maxDim := t.MaxDimension
 		st.upload = r.uploader.QueueTexturePixels(
 			context.Background(),
 			render3d.PriorityNormal,
@@ -2071,12 +2072,12 @@ func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool, covera
 		}
 		return render3d.UploadTexturePixels(nil, r.dev, res.buf, opts)
 	}
-	if t.maxDim > 0 && t.Precision == render3d.TexturePrecision8 {
+	if textureNeedsUploadDownscale(t) {
 		buf, err := render3d.PixelBufferFromImageRGBA8(t.Image)
 		if err != nil {
 			return nil, err
 		}
-		buf = downscaleRGBA8(buf, t.maxDim, srgb)
+		buf = downscaleRGBA8(buf, t.MaxDimension, srgb)
 		return render3d.UploadTexturePixels(nil, r.dev, buf, opts)
 	}
 	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
@@ -3270,8 +3271,9 @@ func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh,
 	}
 	if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
 		om := m
-		if smoothed, err := smoothOutlineMesh(m, sm.outlineWeights); err == nil {
-			om = smoothed
+		if smoothed, err := smoothOutlineNormalsInto(r.outlineNormalsScratch, m, sm.outlineWeights); err == nil {
+			r.outlineNormalsScratch = smoothed
+			om.Normals = smoothed
 		}
 		if data := om.AppendVertexData(nil); len(data) > 0 {
 			r.dev.WriteBuffer(sm.outlineGPU.VertexBuffer(), 0, data)

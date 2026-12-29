@@ -653,6 +653,18 @@ type Texture struct {
 	Mipmaps bool
 	// Precision is how many bits per channel Renderer keeps when it uploads a 16-bit or float Image: render3d.TexturePrecision8 (the zero value) for every texture but a custom shader texture its material file's params.texturePrecision names.
 	Precision render3d.TexturePrecision
+	// MaxDimension caps the decoded width and height of Image at upload time
+	// (preserving aspect ratio) for 8-bit textures (Precision == render3d.TexturePrecision8),
+	// covering both packed [render3d.EncodedImage] textures decoded lazily by
+	// unpackAhead or [render3d.Uploader] and eagerly decoded CPU images. Values <= 0
+	// mean uncapped.
+	//
+	// Build populates MaxDimension from [Assets.MaxTextureDimensionFor] and
+	// [Assets.MaxTextureDimension]. Callers may also inspect or override MaxDimension
+	// directly on a [Built] texture before passing it to [NewRenderer] or [Renderer.Add].
+	// KTX2 compressed textures, OpenEXR/HDR images, and non-8-bit Precision textures
+	// are unchanged.
+	MaxDimension int
 
 	// key is the canonical texture cache key set by Build/BuildObject/BuildPrefab
 	// so Renderer shares GPU textures across dynamically added Built instances.
@@ -668,9 +680,6 @@ type Texture struct {
 	// Encoded, so ExportGLB detects replacements or in-place pixel mutations.
 	sourceImageHash    uint64
 	hasSourceImageHash bool
-	// maxDim caps decoded width and height at upload time when Assets.MaxTextureDimension
-	// is combined with Assets.KeepImagesPacked (0 means uncapped).
-	maxDim int
 }
 
 // SourceName returns the own name of the glTF image t was decoded from, which ExportGLB writes as the image's name while Name keeps the label Build gave it, such as "wood" for "image 0 (wood)". It returns "" for an unnamed image and for a texture that does not come from a glTF image.
@@ -2037,6 +2046,8 @@ type fileTexKey struct {
 	explicitFilter bool
 	// precision is the texture precision a custom shader's params.texturePrecision declares for the texture, zero (8-bit) for every other material texture.
 	precision render3d.TexturePrecision
+	// maxDim is the resolved per-texture dimension cap for non-KTX2 8-bit image files (0 means uncapped).
+	maxDim int
 }
 
 // gltfMatKey is the compact cache key for builder.gltfMats (32 bytes vs 128 for materialKey).
@@ -4899,10 +4910,10 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 			Image:         img,
 			Sampler:       prep.sampler,
 			Mipmaps:       prep.mipmaps,
+			MaxDimension:  prep.maxDim,
 			key:           key,
 			gltfLabel:     prep.name,
 			gltfImageName: prep.rawName,
-			maxDim:        prep.maxDim,
 		}
 		if mime := mimeTypeForImageBytes(raw); mime != "" {
 			tex.Encoded = &EncodedImage{Bytes: raw, MimeType: mime}
@@ -4930,6 +4941,7 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 		Encoded:       enc,
 		Sampler:       prep.sampler,
 		Mipmaps:       prep.mipmaps,
+		MaxDimension:  prep.maxDim,
 		key:           key,
 		gltfLabel:     prep.name,
 		gltfImageName: prep.rawName,
@@ -5702,6 +5714,9 @@ func (b *builder) fileTexture(texPath string, baseOpts render3d.SamplerOptions, 
 
 // cachedFileTexture returns the material file texture key, loading it once per Build, or once per Assets when the builder has one.
 func (b *builder) cachedFileTexture(key fileTexKey) (*Texture, error) {
+	if b.assets != nil && !key.composite && key.procedural == "" && key.path != "" && key.precision == render3d.TexturePrecision8 {
+		key.maxDim = b.assets.resolveMaxTexDim("", key.path)
+	}
 	return b.materialTexture(key, func() (*Texture, error) { return loadFileTexture(b.models, key) })
 }
 
@@ -5756,7 +5771,7 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		return composeMetallicRoughness(models, key)
 	}
 	texPath := key.path
-	img, raw, enc, srcHash, hasSrcHash, err := loadFileTextureData(models, texPath)
+	img, raw, enc, srcHash, hasSrcHash, err := loadFileTextureData(models, texPath, key.maxDim)
 	if err != nil {
 		return nil, err
 	}
@@ -5776,6 +5791,12 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		}
 		return &Texture{Name: texPath, KTX2: &KTX2Data{Bytes: raw}, Sampler: samp, Mipmaps: h.LevelCount > 1, key: cacheKey}, nil
 	}
+	texMaxDim := 0
+	if key.maxDim > 0 && key.precision == render3d.TexturePrecision8 {
+		if _, isFloat := img.(*render3d.FloatImage); !isFloat {
+			texMaxDim = key.maxDim
+		}
+	}
 	tex := &Texture{
 		Name:               texPath,
 		Image:              img,
@@ -5783,6 +5804,7 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		Sampler:            key.sampler,
 		Mipmaps:            key.mipmaps,
 		Precision:          key.precision,
+		MaxDimension:       texMaxDim,
 		key:                cacheKey,
 		sourceImageHash:    srcHash,
 		hasSourceImageHash: hasSrcHash,
@@ -5794,9 +5816,9 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 }
 
 // loadFileTextureData reads the material file texture texPath through models: its decoded image (and optional encoded source bytes plus decode-time pixel fingerprint), or its encoded KTX2 bytes when it is a KTX2 container.
-func loadFileTextureData(models ModelResolver, texPath string) (img image.Image, raw []byte, enc *EncodedImage, srcHash uint64, hasSrcHash bool, err error) {
+func loadFileTextureData(models ModelResolver, texPath string, maxDim int) (img image.Image, raw []byte, enc *EncodedImage, srcHash uint64, hasSrcHash bool, err error) {
 	if tr, ok := models.(textureDataResolver); ok {
-		return tr.loadTextureData(texPath)
+		return tr.loadTextureData(texPath, maxDim)
 	}
 	if strings.HasSuffix(strings.ToLower(texPath), ".ktx2") {
 		kr, ok := models.(KTX2Resolver)
@@ -5827,7 +5849,7 @@ func composeMetallicRoughness(models ModelResolver, key fileTexKey) (*Texture, e
 		if src.path == "" {
 			continue
 		}
-		img, raw, _, _, _, err := loadFileTextureData(models, src.path)
+		img, raw, _, _, _, err := loadFileTextureData(models, src.path, -1)
 		if err != nil {
 			return nil, &sceneformat.FieldError{Path: []string{src.field}, Err: fmt.Errorf("%s %q: %w", src.field, src.path, err)}
 		}

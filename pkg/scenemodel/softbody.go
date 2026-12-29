@@ -285,8 +285,9 @@ func (r *Renderer) syncSoftBodyPart(pr *partRecord, ref handleRef) error {
 		r.clothVertexScratch = scratch
 		if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
 			outlineMesh := mesh
-			if smoothed, sErr := render3d.SmoothOutlineNormals(mesh); sErr == nil {
-				outlineMesh = smoothed
+			if smoothed, sErr := smoothOutlineNormalsInto(r.outlineNormalsScratch, mesh, nil); sErr == nil {
+				r.outlineNormalsScratch = smoothed
+				outlineMesh.Normals = smoothed
 			}
 			scratch, err = sm.outlineGPU.UpdateVertices(r.dev, outlineMesh, r.clothVertexScratch)
 			if err != nil {
