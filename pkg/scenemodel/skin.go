@@ -465,13 +465,26 @@ func (b *builder) bindBounds(key skinBindBoundsKey, d *Drawable, joints []math3d
 
 // bindSkins gives each skinned drawable of the model its Skin once every node is built, and sets its node's LocalBounds to the skinned bind pose. A skin with a joint the object did not build is dropped and the drawable's parts draw rigidly.
 func (g *gltfObject) bindSkins() {
-	skins := make(map[int]*Skin)
-	var jointBuf []math3d.Mat4
+	if len(g.skinned) == 0 {
+		return
+	}
+	var skins map[int]*Skin
+	if len(g.skinned) > 1 {
+		skins = make(map[int]*Skin, min(len(g.skinned), len(g.doc.Skins)))
+	}
+	var jointStack [render3d.MaxSkinJoints]math3d.Mat4
+	jointBuf := jointStack[:0]
 	for _, ps := range g.skinned {
-		s, ok := skins[ps.skin]
-		if !ok {
+		var s *Skin
+		if skins != nil {
+			var ok bool
+			s, ok = skins[ps.skin]
+			if !ok {
+				s = g.skin(ps.skin)
+				skins[ps.skin] = s
+			}
+		} else {
 			s = g.skin(ps.skin)
-			skins[ps.skin] = s
 		}
 		d := ps.drawable
 		if s == nil {
@@ -498,19 +511,35 @@ func (g *gltfObject) bindSkins() {
 // skin returns the Skin of glTF skin si from the built joint nodes, or nil when one of its joints was not built.
 func (g *gltfObject) skin(si int) *Skin {
 	gs := &g.doc.Skins[si]
-	s := &Skin{Name: gs.Name, Joints: make([]*scene3d.Node, len(gs.Joints)), JointNodes: append([]int(nil), gs.Joints...), InverseBind: make([]math3d.Mat4, len(gs.Joints))}
+	nJoints := len(gs.Joints)
+	joints := make([]*scene3d.Node, nJoints)
 	for i, ni := range gs.Joints {
+		if ni < 0 || ni >= len(g.nodes) {
+			return nil
+		}
 		n := g.nodes[ni]
 		if n == nil {
 			return nil
 		}
-		s.Joints[i] = n
-		s.InverseBind[i] = math3d.Mat4Identity()
-		if i < len(gs.InverseBindMatrices) {
-			s.InverseBind[i] = gs.InverseBindMatrices[i]
+		joints[i] = n
+	}
+	// Share immutable JointNodes and InverseBind slices read-only with gs (capacity-capped so append cannot alias).
+	var invBind []math3d.Mat4
+	if len(gs.InverseBindMatrices) >= nJoints {
+		invBind = gs.InverseBindMatrices[:nJoints:nJoints]
+	} else {
+		invBind = make([]math3d.Mat4, nJoints)
+		copy(invBind, gs.InverseBindMatrices)
+		for i := len(gs.InverseBindMatrices); i < nJoints; i++ {
+			invBind[i] = math3d.Mat4Identity()
 		}
 	}
-	return s
+	return &Skin{
+		Name:        gs.Name,
+		Joints:      joints,
+		JointNodes:  gs.Joints[:nJoints:nJoints],
+		InverseBind: invBind,
+	}
 }
 
 // skinnedBounds returns the bounds of d's parts in its node's space with the parts that have a PartSkin skinned by joints.

@@ -48,7 +48,17 @@ type modelPointerState struct {
 // hasAnimatedTextureTransform reports whether any animation in doc targets a
 // KHR_texture_transform pointer on material matIdx.
 func hasAnimatedTextureTransform(doc *gltf.Document, matIdx int) bool {
-	if doc == nil || matIdx < 0 {
+	if doc == nil || matIdx < 0 || len(doc.Animations) == 0 {
+		return false
+	}
+	hasPointers := false
+	for ai := range doc.Animations {
+		if len(doc.Animations[ai].Pointers) > 0 {
+			hasPointers = true
+			break
+		}
+	}
+	if !hasPointers {
 		return false
 	}
 	prefix := "/materials/" + strconv.Itoa(matIdx) + "/"

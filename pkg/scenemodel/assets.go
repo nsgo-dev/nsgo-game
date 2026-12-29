@@ -241,31 +241,9 @@ var (
 // NewAssets returns Assets that read from fsys, rooted at the project root.
 func NewAssets(fsys fs.FS) *Assets {
 	return &Assets{
-		fsys:                 fsys,
-		materials:            resource.NewLibrary(fsys),
-		models:               make(map[string]*gltf.Document),
-		scenes:               make(map[string]*sceneformat.SceneDoc),
-		gridMaps:             make(map[string]*world3d.GridMapDoc),
-		terrains:             make(map[string]*TerrainAsset),
-		shaders:              make(map[string][]byte),
-		images:               make(map[string]image.Image),
-		encodedImages:        make(map[string]cachedEncodedImage),
-		ktx2s:                make(map[string][]byte),
-		sidecars:             make(map[string]*importsettings.File),
-		sidecarLoaded:        make(map[string]bool),
-		hdrs:                 make(map[string]*render3d.HDRImage),
-		luts:                 make(map[string]*image.NRGBA),
-		lightProbes:          make(map[string]*render3d.LightProbeGrid),
-		lightmapSidecars:     make(map[string]*render3d.LightmapSidecarDoc),
-		rawBytes:             make(map[string][]byte),
-		gltfTextures:         make(map[textureKey]*Texture),
-		gltfTexturesByDigest: make(map[gltfTextureDigestKey]*Texture),
-		fileTextures:         make(map[fileTexKey]*Texture),
-		simplifiedMeshes:     make(map[meshKey]render3d.Mesh),
-		gltfPrimMeshes:       make(map[gltfPrimMeshKey]cachedGLTFPrimMesh),
-		gltfPrimSkins:        make(map[gltfPrimSkinKey]*PartSkin),
-		gltfSkinLoss:         make(map[gltfPrimKey]render3d.SkinInfluenceLoss),
-		gltfSkinBindBounds:   make(map[skinBindBoundsKey]skinBindBoundsEntry),
+		fsys:      fsys,
+		materials: resource.NewLibrary(fsys),
+		models:    make(map[string]*gltf.Document),
 	}
 }
 
@@ -487,6 +465,9 @@ func (a *Assets) Scene(path string) (*sceneformat.SceneDoc, error) {
 	if err != nil {
 		return nil, err
 	}
+	if a.scenes == nil {
+		a.scenes = make(map[string]*sceneformat.SceneDoc)
+	}
 	a.scenes[path] = doc
 	return doc, nil
 }
@@ -508,6 +489,9 @@ func (a *Assets) GridMap(path string) (*world3d.GridMapDoc, error) {
 	doc, err := world3d.ParseGridMapWith(data, path)
 	if err != nil {
 		return nil, err
+	}
+	if a.gridMaps == nil {
+		a.gridMaps = make(map[string]*world3d.GridMapDoc)
 	}
 	a.gridMaps[path] = doc
 	return doc, nil
@@ -537,6 +521,9 @@ func (a *Assets) TerrainAsset(path string) (*TerrainAsset, error) {
 		Doc:       doc,
 		Heightmap: hm,
 		Material:  mat,
+	}
+	if a.terrains == nil {
+		a.terrains = make(map[string]*TerrainAsset)
 	}
 	a.terrains[path] = ta
 	return ta, nil
@@ -607,6 +594,9 @@ func (a *Assets) Image(path string) (image.Image, error) {
 			enc = nil
 		}
 	}
+	if a.images == nil {
+		a.images = make(map[string]image.Image)
+	}
 	a.images[path] = img
 	if enc != nil {
 		if a.encodedImages == nil {
@@ -637,6 +627,9 @@ func (a *Assets) KTX2(path string) ([]byte, error) {
 	}
 	if err := validateKTX2Container(raw); err != nil {
 		return nil, fmt.Errorf("scenemodel: ktx2 %s: %w", path, err)
+	}
+	if a.ktx2s == nil {
+		a.ktx2s = make(map[string][]byte)
 	}
 	a.ktx2s[path] = raw
 	return raw, nil
@@ -685,6 +678,9 @@ func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImag
 		if err := validateKTX2Container(raw); err != nil {
 			return nil, nil, nil, 0, false, fmt.Errorf("scenemodel: ktx2 %s: %w", path, err)
 		}
+		if a.ktx2s == nil {
+			a.ktx2s = make(map[string][]byte)
+		}
 		a.ktx2s[path] = raw
 		return nil, raw, nil, 0, false, nil
 	}
@@ -697,6 +693,9 @@ func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImag
 			img = resized
 			enc = nil
 		}
+	}
+	if a.images == nil {
+		a.images = make(map[string]image.Image)
 	}
 	a.images[path] = img
 	var ce cachedEncodedImage
@@ -801,6 +800,9 @@ func (a *Assets) ImportSettings(modelPath string) (*importsettings.File, error) 
 	sidecarPath := importsettings.Path(modelPath)
 	data, err := fs.ReadFile(a.fsys, sidecarPath)
 	if errors.Is(err, fs.ErrNotExist) {
+		if a.sidecarLoaded == nil {
+			a.sidecarLoaded = make(map[string]bool)
+		}
 		a.sidecarLoaded[modelPath] = true
 		return nil, nil
 	}
@@ -810,6 +812,12 @@ func (a *Assets) ImportSettings(modelPath string) (*importsettings.File, error) 
 	f, err := importsettings.Parse(data)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: sidecar %s: %w", sidecarPath, err)
+	}
+	if a.sidecars == nil {
+		a.sidecars = make(map[string]*importsettings.File)
+	}
+	if a.sidecarLoaded == nil {
+		a.sidecarLoaded = make(map[string]bool)
 	}
 	a.sidecars[modelPath] = f
 	a.sidecarLoaded[modelPath] = true
@@ -838,6 +846,9 @@ func (a *Assets) HDR(path string) (*render3d.HDRImage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: hdr %s: %w", path, err)
 	}
+	if a.hdrs == nil {
+		a.hdrs = make(map[string]*render3d.HDRImage)
+	}
 	a.hdrs[path] = img
 	return img, nil
 }
@@ -855,6 +866,9 @@ func (a *Assets) LightProbeGrid(path string) (*render3d.LightProbeGrid, error) {
 	g, err := render3d.LoadLightProbeGridFS(a.fsys, path)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: lightProbeGrid %s: %w", path, err)
+	}
+	if a.lightProbes == nil {
+		a.lightProbes = make(map[string]*render3d.LightProbeGrid)
 	}
 	a.lightProbes[path] = g
 	return g, nil
@@ -904,6 +918,9 @@ func (a *Assets) LUT(path string) (*image.NRGBA, error) {
 			return nil, fmt.Errorf("scenemodel: lut %s: %w", path, err)
 		}
 	}
+	if a.luts == nil {
+		a.luts = make(map[string]*image.NRGBA)
+	}
 	a.luts[path] = strip
 	return strip, nil
 }
@@ -941,6 +958,9 @@ func (a *Assets) LightmapSidecar(path string) (*render3d.LightmapSidecarDoc, err
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: lightmap sidecar %s: %w", path, err)
 	}
+	if a.lightmapSidecars == nil {
+		a.lightmapSidecars = make(map[string]*render3d.LightmapSidecarDoc)
+	}
 	a.lightmapSidecars[path] = doc
 	return doc, nil
 }
@@ -958,6 +978,9 @@ func (a *Assets) Shader(path string) ([]byte, error) {
 	b, err := readBoundedFS(a.fsys, path, maxShaderFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: shader %s: %w", path, err)
+	}
+	if a.shaders == nil {
+		a.shaders = make(map[string][]byte)
 	}
 	a.shaders[path] = b
 	return b, nil
@@ -1001,6 +1024,9 @@ func (a *Assets) Bytes(path string) ([]byte, error) {
 	b, err := readBoundedFS(a.fsys, path, maxTextureFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: read %s: %w", path, err)
+	}
+	if a.rawBytes == nil {
+		a.rawBytes = make(map[string][]byte)
 	}
 	a.rawBytes[path] = b
 	return b, nil

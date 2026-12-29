@@ -49,9 +49,12 @@ func meshoptExtension(exts map[string]json.RawMessage) (string, json.RawMessage,
 
 // meshoptTargets returns, for each buffer index, whether a meshopt-compressed bufferView decodes into it. Malformed payloads are reported later by decodeMeshoptViews, so they are skipped here.
 func meshoptTargets(views []rawBufferView) map[int]bool {
-	targets := make(map[int]bool)
+	var targets map[int]bool
 	for _, rv := range views {
 		if _, _, ok := meshoptExtension(rv.Extensions); ok {
+			if targets == nil {
+				targets = make(map[int]bool)
+			}
 			targets[rv.Buffer] = true
 		}
 	}
@@ -73,7 +76,7 @@ func isMeshoptFallback(rb rawBuffer) (bool, error) {
 
 // decodeMeshoptViews decompresses every meshopt-compressed bufferView into the bytes of the buffer that bufferView names, so accessors, sparse data and images read the decoded data unchanged. Buffers are copied before the first write so the caller's input is never modified.
 func (d *Document) decodeMeshoptViews(raws []rawBufferView, placeholders map[int]bool, decodedBytes *uint64) error {
-	cloned := make(map[int]bool)
+	var cloned map[int]bool
 	for i, rv := range raws {
 		_, _, ok := meshoptExtension(rv.Extensions)
 		if !ok {
@@ -92,6 +95,9 @@ func (d *Document) decodeMeshoptViews(raws []rawBufferView, placeholders map[int
 		if !placeholders[rv.Buffer] && !cloned[rv.Buffer] {
 			buf := &d.Buffers[rv.Buffer]
 			buf.Data = append([]byte(nil), buf.Data...)
+			if cloned == nil {
+				cloned = make(map[int]bool)
+			}
 			cloned[rv.Buffer] = true
 		}
 		dst := d.Buffers[rv.Buffer].Data[rv.ByteOffset : rv.ByteOffset+rv.ByteLength]

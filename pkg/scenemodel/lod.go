@@ -595,6 +595,9 @@ func (b *builder) loadImportSettings(modelPath string) (*importsettings.File, er
 	}
 	isr, ok := b.models.(ImportSettingsResolver)
 	if !ok {
+		if b.sidecarLoaded == nil {
+			b.sidecarLoaded = make(map[string]bool)
+		}
 		b.sidecarLoaded[modelPath] = true
 		return nil, nil
 	}
@@ -602,7 +605,15 @@ func (b *builder) loadImportSettings(modelPath string) (*importsettings.File, er
 	if err != nil {
 		return nil, err
 	}
-	b.sidecars[modelPath] = f
+	if b.sidecarLoaded == nil {
+		b.sidecarLoaded = make(map[string]bool)
+	}
+	if f != nil {
+		if b.sidecars == nil {
+			b.sidecars = make(map[string]*importsettings.File)
+		}
+		b.sidecars[modelPath] = f
+	}
 	b.sidecarLoaded[modelPath] = true
 	return f, nil
 }
@@ -644,6 +655,9 @@ func (b *builder) simplifiedMesh(key meshKey, compute func() (render3d.Mesh, err
 		return render3d.Mesh{}, err
 	}
 	if key.valid {
+		if b.simplifiedMeshes == nil {
+			b.simplifiedMeshes = make(map[meshKey]render3d.Mesh)
+		}
 		b.simplifiedMeshes[key] = m
 	}
 	return m, nil
@@ -776,6 +790,29 @@ func nodeCoarseLODs(doc *gltf.Document, ni int, primary map[int][]int) ([]int, [
 // in ascending LOD order. consumed marks those coarser sibling node indices so they
 // are not emitted as separate scene nodes.
 func groupSiblingLODs(doc *gltf.Document, siblings []int, exclude map[int]bool) (primary map[int][]int, consumed map[int]bool) {
+	if len(siblings) < 2 {
+		return nil, nil
+	}
+	// Fast zero-allocation pre-scan: an LOD group requires at least one sibling
+	// with an explicit _LOD<N> suffix.
+	anySuffixed := false
+	for _, ni := range siblings {
+		if ni < 0 || ni >= len(doc.Nodes) || exclude[ni] {
+			continue
+		}
+		gn := &doc.Nodes[ni]
+		if len(gn.LODs) > 0 || gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
+			continue
+		}
+		if _, _, ok := gltf.ParseLODNodeName(gn.Name); ok {
+			anySuffixed = true
+			break
+		}
+	}
+	if !anySuffixed {
+		return nil, nil
+	}
+
 	type group struct {
 		cands []lodCandidate
 	}

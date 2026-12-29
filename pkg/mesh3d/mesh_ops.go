@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -94,10 +95,10 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 		if (len(m.Tangents) > 0) != hasTangents {
 			return Mesh{}, fmt.Errorf("%w: merge mesh %d has inconsistent Tangents presence", ErrInvalidMesh, i)
 		}
-		if !slices.Equal(extraUVPresentMask(m.ExtraUVs), extraUVSlots) {
+		if !extraUVMatchesMask(m.ExtraUVs, extraUVSlots) {
 			return Mesh{}, fmt.Errorf("%w: merge mesh %d has inconsistent ExtraUVs presence", ErrInvalidMesh, i)
 		}
-		if !slices.Equal(extraColorPresentMask(m.ExtraColors), extraColorSlots) {
+		if !extraColorMatchesMask(m.ExtraColors, extraColorSlots) {
 			return Mesh{}, fmt.Errorf("%w: merge mesh %d has inconsistent ExtraColors presence", ErrInvalidMesh, i)
 		}
 		if len(m.Custom) != len(customNames) {
@@ -223,13 +224,23 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 		var elemCount uint32
 		if anyIndexed {
 			if m.Indexed() {
-				for _, idx := range m.Indices {
-					out.Indices = append(out.Indices, idx+vertOffset)
+				if vertOffset == 0 {
+					out.Indices = append(out.Indices, m.Indices...)
+				} else {
+					base := len(out.Indices)
+					out.Indices = out.Indices[:base+len(m.Indices)]
+					dst := out.Indices[base:]
+					for j, idx := range m.Indices {
+						dst[j] = idx + vertOffset
+					}
 				}
 				elemCount = uint32(len(m.Indices))
 			} else {
-				for j := range m.Positions {
-					out.Indices = append(out.Indices, vertOffset+uint32(j))
+				base := len(out.Indices)
+				out.Indices = out.Indices[:base+len(m.Positions)]
+				dst := out.Indices[base:]
+				for j := range dst {
+					dst[j] = vertOffset + uint32(j)
 				}
 				elemCount = uint32(len(m.Positions))
 			}
@@ -294,6 +305,49 @@ func extraColorPresentMask(sets [][]math3d.Vec4) []bool {
 	return mask
 }
 
+func extraUVMatchesMask(sets [][]math3d.Vec2, mask []bool) bool {
+	last := -1
+	for k, set := range sets {
+		if len(set) > 0 {
+			last = k
+		}
+	}
+	if last+1 != len(mask) {
+		return false
+	}
+	for k, want := range mask {
+		if (len(sets[k]) > 0) != want {
+			return false
+		}
+	}
+	return true
+}
+
+func extraColorMatchesMask(sets [][]math3d.Vec4, mask []bool) bool {
+	last := -1
+	for k, set := range sets {
+		if len(set) > 0 {
+			last = k
+		}
+	}
+	if last+1 != len(mask) {
+		return false
+	}
+	for k, want := range mask {
+		if (len(sets[k]) > 0) != want {
+			return false
+		}
+	}
+	return true
+}
+
+type weldScratch struct {
+	visited []uint32
+	slots   []uint32
+}
+
+var weldScratchPool = sync.Pool{New: func() any { return new(weldScratch) }}
+
 // WeldVertices deduplicates vertices whose positions lie within Euclidean distance posTol
 // and whose present per-vertex attributes match, converting a non-indexed mesh to indexed
 // and preserving triangle order and [Mesh.Groups].
@@ -320,6 +374,7 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 	}
 
 	n := len(m.Positions)
+	indexed := m.Indexed()
 	hasNormals := len(m.Normals) == n
 	hasUVs := len(m.UVs) == n
 	hasUV2s := len(m.UV2s) == n
@@ -339,41 +394,51 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 			extraColorSets = append(extraColorSets, k)
 		}
 	}
-	customNames := slices.Sorted(maps.Keys(m.Custom))
+	var customNames []string
+	if len(m.Custom) > 0 {
+		customNames = slices.Sorted(maps.Keys(m.Custom))
+	}
 
 	elemCount := n
-	if m.Indexed() {
+	if indexed {
 		elemCount = len(m.Indices)
 	}
 
-	outPos := make([]math3d.Vec3, 0, n)
+	// Non-indexed triangle soups typically share each vertex across 4-6 corners;
+	// starting at n/3 avoids massive over-allocation while growing cleanly if unique.
+	initCap := n
+	if !indexed && n > 192 {
+		initCap = n / 3
+	}
+
+	outPos := make([]math3d.Vec3, 0, initCap)
 	var outNrm []math3d.Vec3
 	if hasNormals {
-		outNrm = make([]math3d.Vec3, 0, n)
+		outNrm = make([]math3d.Vec3, 0, initCap)
 	}
 	var outUV []math3d.Vec2
 	if hasUVs {
-		outUV = make([]math3d.Vec2, 0, n)
+		outUV = make([]math3d.Vec2, 0, initCap)
 	}
 	var outUV2 []math3d.Vec2
 	if hasUV2s {
-		outUV2 = make([]math3d.Vec2, 0, n)
+		outUV2 = make([]math3d.Vec2, 0, initCap)
 	}
 	var outColors []core.Color
 	if hasColors {
-		outColors = make([]core.Color, 0, n)
+		outColors = make([]core.Color, 0, initCap)
 	}
 	var outLinearColors []math3d.Vec4
 	if hasLinearColors {
-		outLinearColors = make([]math3d.Vec4, 0, n)
+		outLinearColors = make([]math3d.Vec4, 0, initCap)
 	}
 	var outTangents []math3d.Vec4
 	if hasTangents {
-		outTangents = make([]math3d.Vec4, 0, n)
+		outTangents = make([]math3d.Vec4, 0, initCap)
 	}
 	var srcVerts []uint32
 	if len(extraSets) > 0 || len(extraColorSets) > 0 || len(customNames) > 0 {
-		srcVerts = make([]uint32, 0, n)
+		srcVerts = make([]uint32, 0, initCap)
 	}
 	outIndices := make([]uint32, elemCount)
 
@@ -404,11 +469,22 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 		return id
 	}
 
-	// Cache old-vertex -> new-vertex remapping when an indexed mesh visits the same source index repeatedly.
-	visited := make([]uint32, n)
+	sc := weldScratchPool.Get().(*weldScratch)
+	defer func() {
+		if cap(sc.visited) <= 131072 && cap(sc.slots) <= 262144 {
+			weldScratchPool.Put(sc)
+		}
+	}()
+
+	// Cache old-vertex -> new-vertex remapping only for indexed meshes, where the same
+	// source vertex index is visited across multiple triangles.
 	const unvisited = ^uint32(0)
-	for i := range visited {
-		visited[i] = unvisited
+	var visited []uint32
+	if indexed {
+		visited = mikkResizeNoZero(&sc.visited, n)
+		for i := range visited {
+			visited[i] = unvisited
+		}
 	}
 
 	if posTol == 0 {
@@ -417,45 +493,61 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 		extraColorKeys := extraColorVertexKeys(m.ExtraColors, n)
 		simpleAttrs := !hasUV2s && !hasColors && !hasLinearColors && !hasTangents && customKeys == nil && extraUVKeys == nil && extraColorKeys == nil
 		if simpleAttrs {
-			type simpleExactKey struct {
-				px, py, pz uint32
-				nx, ny, nz uint32
-				u, v       uint32
-			}
-			vertMap := make(map[simpleExactKey]uint32, n)
-			indexed := m.Indexed()
+			slots := mikkResize(&sc.slots, mikkNextPow2(initCap*2))
+			mask := uint64(len(slots) - 1)
+			positions := m.Positions
+			normals := m.Normals
+			uvs := m.UVs
+			indices := m.Indices
 			for k := range elemCount {
 				orig := uint32(k)
 				if indexed {
-					orig = m.Indices[k]
+					orig = indices[k]
+					if mapped := visited[orig]; mapped != unvisited {
+						outIndices[k] = mapped
+						continue
+					}
 				}
-				if mapped := visited[orig]; mapped != unvisited {
-					outIndices[k] = mapped
-					continue
-				}
-				pos := cleanMeshVec3(m.Positions[orig])
-				key := simpleExactKey{
-					px: math.Float32bits(pos.X),
-					py: math.Float32bits(pos.Y),
-					pz: math.Float32bits(pos.Z),
-				}
+				pos := cleanMeshVec3(positions[orig])
+				var nrm math3d.Vec3
 				if hasNormals {
-					nrm := cleanMeshVec3(m.Normals[orig])
-					key.nx = math.Float32bits(nrm.X)
-					key.ny = math.Float32bits(nrm.Y)
-					key.nz = math.Float32bits(nrm.Z)
+					nrm = cleanMeshVec3(normals[orig])
 				}
+				var uv math3d.Vec2
 				if hasUVs {
-					uv := cleanMeshVec2(m.UVs[orig])
-					key.u = math.Float32bits(uv.X)
-					key.v = math.Float32bits(uv.Y)
+					uv = cleanMeshVec2(uvs[orig])
 				}
-				id, ok := vertMap[key]
-				if !ok {
-					id = appendVertex(orig)
-					vertMap[key] = id
+				if len(outPos)*2 >= len(slots) {
+					slots = rehashCleanVertSlots(slots, outPos, outNrm, outUV, hasNormals, hasUVs)
+					sc.slots = slots
+					mask = uint64(len(slots) - 1)
 				}
-				visited[orig] = id
+				h := hashCleanVertPNU(pos, nrm, uv) & mask
+				var id uint32
+				for {
+					entry := slots[h]
+					if entry == 0 {
+						id = uint32(len(outPos))
+						slots[h] = id + 1
+						outPos = append(outPos, pos)
+						if hasNormals {
+							outNrm = append(outNrm, nrm)
+						}
+						if hasUVs {
+							outUV = append(outUV, uv)
+						}
+						break
+					}
+					cand := entry - 1
+					if outPos[cand] == pos && (!hasNormals || outNrm[cand] == nrm) && (!hasUVs || outUV[cand] == uv) {
+						id = cand
+						break
+					}
+					h = (h + 1) & mask
+				}
+				if indexed {
+					visited[orig] = id
+				}
 				outIndices[k] = id
 			}
 		} else {
@@ -471,16 +563,15 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 				extraUV            uint32
 				extraColor         uint32
 			}
-			vertMap := make(map[exactKey]uint32, n)
-			indexed := m.Indexed()
+			vertMap := make(map[exactKey]uint32, initCap)
 			for k := range elemCount {
 				orig := uint32(k)
 				if indexed {
 					orig = m.Indices[k]
-				}
-				if mapped := visited[orig]; mapped != unvisited {
-					outIndices[k] = mapped
-					continue
+					if mapped := visited[orig]; mapped != unvisited {
+						outIndices[k] = mapped
+						continue
+					}
 				}
 				pos := cleanMeshVec3(m.Positions[orig])
 				key := exactKey{
@@ -535,7 +626,9 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 					id = appendVertex(orig)
 					vertMap[key] = id
 				}
-				visited[orig] = id
+				if indexed {
+					visited[orig] = id
+				}
 				outIndices[k] = id
 			}
 		}
@@ -624,12 +717,12 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 
 		for k := range elemCount {
 			orig := uint32(k)
-			if m.Indexed() {
+			if indexed {
 				orig = m.Indices[k]
-			}
-			if mapped := visited[orig]; mapped != unvisited {
-				outIndices[k] = mapped
-				continue
+				if mapped := visited[orig]; mapped != unvisited {
+					outIndices[k] = mapped
+					continue
+				}
 			}
 			p := m.Positions[orig]
 			px, py, pz := float64(p.X), float64(p.Y), float64(p.Z)
@@ -677,7 +770,9 @@ func (m *Mesh) WeldVertices(posTol float32) error {
 				ck := cellKey{x: ax, y: ay, z: az}
 				grid[ck] = append(grid[ck], repEntry{outIdx: matchedID, origIdx: orig})
 			}
-			visited[orig] = matchedID
+			if indexed {
+				visited[orig] = matchedID
+			}
 			outIndices[k] = matchedID
 		}
 	}
@@ -902,17 +997,52 @@ func (m Mesh) BoundingSphere() math3d.Sphere {
 	if len(m.Positions) == 0 {
 		return math3d.Sphere{Radius: -1}
 	}
-	b := m.Bounds()
-	if b.Empty() || !b.IsFinite() {
+	positions := m.Positions
+	p0 := positions[0]
+	if !finite3(p0) {
 		return math3d.Sphere{Radius: -1}
+	}
+	minX, maxX := 0, 0
+	minY, maxY := 0, 0
+	minZ, maxZ := 0, 0
+	minV, maxV := p0, p0
+	for i := 1; i < len(positions); i++ {
+		p := positions[i]
+		if !finite3(p) {
+			return math3d.Sphere{Radius: -1}
+		}
+		if p.X < minV.X {
+			minV.X = p.X
+			minX = i
+		}
+		if p.X > maxV.X {
+			maxV.X = p.X
+			maxX = i
+		}
+		if p.Y < minV.Y {
+			minV.Y = p.Y
+			minY = i
+		}
+		if p.Y > maxV.Y {
+			maxV.Y = p.Y
+			maxY = i
+		}
+		if p.Z < minV.Z {
+			minV.Z = p.Z
+			minZ = i
+		}
+		if p.Z > maxV.Z {
+			maxV.Z = p.Z
+			maxZ = i
+		}
 	}
 
 	// Candidate 1: AABB center + exact max vertex distance.
-	acx := 0.5 * (float64(b.Min.X) + float64(b.Max.X))
-	acy := 0.5 * (float64(b.Min.Y) + float64(b.Max.Y))
-	acz := 0.5 * (float64(b.Min.Z) + float64(b.Max.Z))
+	acx := 0.5 * (float64(minV.X) + float64(maxV.X))
+	acy := 0.5 * (float64(minV.Y) + float64(maxV.Y))
+	acz := 0.5 * (float64(minV.Z) + float64(maxV.Z))
 	var aMaxSq float64
-	for _, p := range m.Positions {
+	for _, p := range positions {
 		dx := float64(p.X) - acx
 		dy := float64(p.Y) - acy
 		dz := float64(p.Z) - acz
@@ -923,32 +1053,8 @@ func (m Mesh) BoundingSphere() math3d.Sphere {
 	aRad := math.Sqrt(aMaxSq)
 
 	// Candidate 2: Ritter's bounding sphere seeded from the widest axis-extreme pair.
-	minX, maxX := 0, 0
-	minY, maxY := 0, 0
-	minZ, maxZ := 0, 0
-	for i := 1; i < len(m.Positions); i++ {
-		p := m.Positions[i]
-		if p.X < m.Positions[minX].X {
-			minX = i
-		}
-		if p.X > m.Positions[maxX].X {
-			maxX = i
-		}
-		if p.Y < m.Positions[minY].Y {
-			minY = i
-		}
-		if p.Y > m.Positions[maxY].Y {
-			maxY = i
-		}
-		if p.Z < m.Positions[minZ].Z {
-			minZ = i
-		}
-		if p.Z > m.Positions[maxZ].Z {
-			maxZ = i
-		}
-	}
 	pairDistSq := func(i, j int) float64 {
-		a, b := m.Positions[i], m.Positions[j]
+		a, b := positions[i], positions[j]
 		dx := float64(b.X) - float64(a.X)
 		dy := float64(b.Y) - float64(a.Y)
 		dz := float64(b.Z) - float64(a.Z)

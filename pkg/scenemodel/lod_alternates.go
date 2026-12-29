@@ -403,8 +403,10 @@ func (g *gltfObject) buildLODAlternates(ni int, at *scene3d.Node, coarse []int, 
 			if err := g.nodeWithConsumedInSocket(c, under, true, consumed, nil, inSocket, light, shadow); err != nil {
 				return err
 			}
-			if n := g.nodes[c]; under == at && n != nil && levels[alt] > 0 {
-				n.SetAttachment(lodBelowKey, levels[alt])
+			if c >= 0 && c < len(g.nodes) {
+				if n := g.nodes[c]; under == at && n != nil && levels[alt] > 0 {
+					n.SetAttachment(lodBelowKey, levels[alt])
+				}
 			}
 		}
 	}

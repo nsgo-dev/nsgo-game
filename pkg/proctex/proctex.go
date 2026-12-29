@@ -103,7 +103,13 @@ func Generate(p resource.ProceduralTexture) (*image.NRGBA, error) {
 		return nil, err
 	}
 	p = p.Resolved()
-	stops := make([]color.NRGBA, len(p.Colors))
+	var stopsBuf [8]color.NRGBA
+	var stops []color.NRGBA
+	if len(p.Colors) <= len(stopsBuf) {
+		stops = stopsBuf[:len(p.Colors)]
+	} else {
+		stops = make([]color.NRGBA, len(p.Colors))
+	}
 	for i, s := range p.Colors {
 		c, err := csscolor.Parse(s)
 		if err != nil {
@@ -186,7 +192,7 @@ func Generate(p resource.ProceduralTexture) (*image.NRGBA, error) {
 					dy := float64(y) + 0.5 - half
 					dy2 := float64(dy * dy)
 					rowTop := out.Pix[y*stride : (y+1)*stride]
-					for x := range halfInt {
+					for x := y; x < halfInt; x++ {
 						dx := float64(x) + 0.5 - half
 						t := min(math.Sqrt(float64(dx*dx)+dy2)/half, 1)
 						c := ramp(stops, t)
@@ -200,6 +206,19 @@ func Generate(p resource.ProceduralTexture) (*image.NRGBA, error) {
 						rowTop[offR+1] = c.G
 						rowTop[offR+2] = c.B
 						rowTop[offR+3] = c.A
+						if x != y {
+							rowT := out.Pix[x*stride : (x+1)*stride]
+							offTL := y * 4
+							rowT[offTL] = c.R
+							rowT[offTL+1] = c.G
+							rowT[offTL+2] = c.B
+							rowT[offTL+3] = c.A
+							offTR := (size - 1 - y) * 4
+							rowT[offTR] = c.R
+							rowT[offTR+1] = c.G
+							rowT[offTR+2] = c.B
+							rowT[offTR+3] = c.A
+						}
 					}
 					copy(out.Pix[(size-1-y)*stride:(size-y)*stride], rowTop)
 				}

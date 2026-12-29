@@ -343,6 +343,9 @@ func (b *builder) loadTerrain(path string) (*TerrainAsset, error) {
 	if ta == nil || ta.Doc == nil || ta.Heightmap == nil {
 		return nil, fmt.Errorf("terrain %q: the TerrainResolver returned an incomplete terrain", path)
 	}
+	if b.terrains == nil {
+		b.terrains = make(map[string]*TerrainAsset)
+	}
 	b.terrains[path] = ta
 	return ta, nil
 }

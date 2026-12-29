@@ -171,6 +171,9 @@ func (g *gltfObject) gltfPartLightmap(mi int) (*PartLightmap, *gltf.LightmapRef,
 			RGBMMaxRange: ref.RGBMMaxRange,
 			Sampler:      samp,
 		}
+		if g.gltfLightmaps == nil {
+			g.gltfLightmaps = make(map[gltfLightmapKey]*LightmapTexture)
+		}
 		g.gltfLightmaps[key] = lt
 	}
 	plm := &PartLightmap{

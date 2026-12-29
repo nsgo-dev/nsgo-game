@@ -154,12 +154,15 @@ func (g *gltfObject) recordSockets(objNode *scene3d.Node) {
 		return
 	}
 	for _, ns := range g.doc.SocketNodes() {
+		if ns.NodeIndex < 0 || ns.NodeIndex >= len(g.nodes) {
+			continue
+		}
 		sockNode := g.nodes[ns.NodeIndex]
 		if sockNode == nil {
 			continue
 		}
 		var boneNode *scene3d.Node
-		if ns.BoneIndex >= 0 {
+		if ns.BoneIndex >= 0 && ns.BoneIndex < len(g.nodes) {
 			boneNode = g.nodes[ns.BoneIndex]
 		}
 		extraMat, hasExtra := ns.ExtraMatrix()

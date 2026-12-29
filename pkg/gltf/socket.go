@@ -94,14 +94,13 @@ func matchSocketName(name string) (socketName string, ok bool) {
 		return "", false
 	}
 	candidate := stripBlenderDuplicateSuffix(trimmed)
-	lower := strings.ToLower(candidate)
-	if strings.HasPrefix(lower, socketPrefix) {
+	if len(candidate) > len(socketPrefix) && strings.EqualFold(candidate[:len(socketPrefix)], socketPrefix) {
 		rest := strings.TrimSpace(candidate[len(socketPrefix):])
 		if rest != "" {
 			return rest, true
 		}
 	}
-	if strings.HasSuffix(lower, socketSuffix) {
+	if len(candidate) > len(socketSuffix) && strings.EqualFold(candidate[len(candidate)-len(socketSuffix):], socketSuffix) {
 		base := strings.TrimSpace(candidate[:len(candidate)-len(socketSuffix)])
 		if base != "" {
 			return base, true
@@ -433,51 +432,63 @@ func (d *Document) SocketNodes() []NodeSocket {
 		return nil
 	}
 
-	n := len(d.Nodes)
-	parents := make([]int, n)
-	for i := range parents {
-		if d.Nodes[i].Parent >= 0 && d.Nodes[i].Parent < n {
-			parents[i] = d.Nodes[i].Parent
-		} else {
-			parents[i] = -1
-		}
-	}
-	// Fill in parent indices from Children when ComputeWorldMatrices has not been run.
-	for p := range d.Nodes {
-		for _, c := range d.Nodes[p].Children {
-			if c >= 0 && c < n && c != p && parents[c] == -1 {
-				parents[c] = p
-			}
-		}
-	}
-
 	type jointRef struct {
 		nodeIndex int
 		skinIndex int
 	}
-	jointSkin := make(map[int]int)
-	jointByName := make(map[string]jointRef)
-	for si, skin := range d.Skins {
-		for _, jn := range skin.Joints {
-			if jn < 0 || jn >= n {
-				continue
+
+	n := len(d.Nodes)
+	var (
+		initialized bool
+		parents     []int
+		jointSkin   map[int]int
+		jointByName map[string]jointRef
+		nodeByName  map[string]int
+	)
+	ensureLookupTables := func() {
+		if initialized {
+			return
+		}
+		initialized = true
+		parents = make([]int, n)
+		for i := range parents {
+			if d.Nodes[i].Parent >= 0 && d.Nodes[i].Parent < n {
+				parents[i] = d.Nodes[i].Parent
+			} else {
+				parents[i] = -1
 			}
-			if _, exists := jointSkin[jn]; !exists {
-				jointSkin[jn] = si
-			}
-			if name := strings.TrimSpace(d.Nodes[jn].Name); name != "" {
-				if _, exists := jointByName[name]; !exists {
-					jointByName[name] = jointRef{nodeIndex: jn, skinIndex: si}
+		}
+		// Fill in parent indices from Children when ComputeWorldMatrices has not been run.
+		for p := range d.Nodes {
+			for _, c := range d.Nodes[p].Children {
+				if c >= 0 && c < n && c != p && parents[c] == -1 {
+					parents[c] = p
 				}
 			}
 		}
-	}
-
-	nodeByName := make(map[string]int, n)
-	for i := range d.Nodes {
-		if name := strings.TrimSpace(d.Nodes[i].Name); name != "" {
-			if _, exists := nodeByName[name]; !exists {
-				nodeByName[name] = i
+		jointSkin = make(map[int]int)
+		jointByName = make(map[string]jointRef)
+		for si, skin := range d.Skins {
+			for _, jn := range skin.Joints {
+				if jn < 0 || jn >= n {
+					continue
+				}
+				if _, exists := jointSkin[jn]; !exists {
+					jointSkin[jn] = si
+				}
+				if name := strings.TrimSpace(d.Nodes[jn].Name); name != "" {
+					if _, exists := jointByName[name]; !exists {
+						jointByName[name] = jointRef{nodeIndex: jn, skinIndex: si}
+					}
+				}
+			}
+		}
+		nodeByName = make(map[string]int, n)
+		for i := range d.Nodes {
+			if name := strings.TrimSpace(d.Nodes[i].Name); name != "" {
+				if _, exists := nodeByName[name]; !exists {
+					nodeByName[name] = i
+				}
 			}
 		}
 	}
@@ -516,6 +527,7 @@ func (d *Document) SocketNodes() []NodeSocket {
 		if err != nil || !ok {
 			continue
 		}
+		ensureLookupTables()
 		info.NodeIndex = ni
 		info.ParentNode = parents[ni]
 		info.BoneIndex = -1

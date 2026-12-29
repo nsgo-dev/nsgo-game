@@ -132,20 +132,22 @@ func ParseLODNodeName(name string) (baseName string, level int, ok bool) {
 	}
 
 	// Find the last "_lod" (case-insensitive) followed exclusively by ASCII digits.
-	lower := strings.ToLower(candidate)
-	idx := strings.LastIndex(lower, "_lod")
-	if idx <= 0 {
+	end := len(candidate)
+	digitStart := end
+	for digitStart > 0 && candidate[digitStart-1] >= '0' && candidate[digitStart-1] <= '9' {
+		digitStart--
+	}
+	if digitStart == end || digitStart <= 4 {
 		return "", 0, false
 	}
-	digits := candidate[idx+4:]
-	if len(digits) == 0 {
+	idx := digitStart - 4
+	if candidate[idx] != '_' ||
+		(candidate[idx+1]|0x20) != 'l' ||
+		(candidate[idx+2]|0x20) != 'o' ||
+		(candidate[idx+3]|0x20) != 'd' {
 		return "", 0, false
 	}
-	for i := 0; i < len(digits); i++ {
-		if digits[i] < '0' || digits[i] > '9' {
-			return "", 0, false
-		}
-	}
+	digits := candidate[digitStart:]
 	lv, err := strconv.Atoi(digits)
 	if err != nil || lv < 0 {
 		return "", 0, false

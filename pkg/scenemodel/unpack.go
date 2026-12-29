@@ -16,7 +16,7 @@ var (
 	unpackSRGBOnce        sync.Once
 	unpackSRGBToLinearLUT [256]float64
 	unpackLinearToSRGBThr [255]float64
-	unpackLinearToSRGBCrs [512]uint8
+	unpackLinearToSRGBCrs [4096]uint8
 )
 
 func ensureUnpackSRGBLUTs() {
@@ -38,8 +38,8 @@ func ensureUnpackSRGBLUTs() {
 			}
 		}
 		k := 0
-		for b := range 512 {
-			v := float64(b) / 512.0
+		for b := range 4096 {
+			v := float64(b) / 4096.0
 			for k < 255 && v >= unpackLinearToSRGBThr[k] {
 				k++
 			}
@@ -306,41 +306,49 @@ func downsampleRGBA8BoxInto(dst, src []byte, srcW, srcH, dstW, dstH int, srgb bo
 	// Fast path for even dimensions: exact 2x2 box average.
 	if srcW == dstW*2 && srcH == dstH*2 {
 		if srgb {
+			lut := &unpackSRGBToLinearLUT
 			for dy := range dstH {
-				sy0 := dy * 2 * srcRow
-				sy1 := sy0 + srcRow
-				dOff := dy * dstRow
+				r0 := src[dy*2*srcRow : dy*2*srcRow+srcRow]
+				r1 := src[(dy*2+1)*srcRow : (dy*2+1)*srcRow+srcRow]
+				dr := dst[dy*dstRow : dy*dstRow+dstRow]
+				_ = r0[srcRow-1]
+				_ = r1[srcRow-1]
+				_ = dr[dstRow-1]
 				for dx := range dstW {
-					sx0 := dx * 8
-					i00 := sy0 + sx0
-					i10 := i00 + 4
-					i01 := sy1 + sx0
-					i11 := i01 + 4
-					out := dOff + dx*4
-					dst[out+0] = unpackLinearToSRGBByteFast((unpackSRGBToLinearLUT[src[i00+0]] + unpackSRGBToLinearLUT[src[i10+0]] + unpackSRGBToLinearLUT[src[i01+0]] + unpackSRGBToLinearLUT[src[i11+0]]) * 0.25)
-					dst[out+1] = unpackLinearToSRGBByteFast((unpackSRGBToLinearLUT[src[i00+1]] + unpackSRGBToLinearLUT[src[i10+1]] + unpackSRGBToLinearLUT[src[i01+1]] + unpackSRGBToLinearLUT[src[i11+1]]) * 0.25)
-					dst[out+2] = unpackLinearToSRGBByteFast((unpackSRGBToLinearLUT[src[i00+2]] + unpackSRGBToLinearLUT[src[i10+2]] + unpackSRGBToLinearLUT[src[i01+2]] + unpackSRGBToLinearLUT[src[i11+2]]) * 0.25)
-					sumA := int(src[i00+3]) + int(src[i10+3]) + int(src[i01+3]) + int(src[i11+3])
-					dst[out+3] = byte((sumA + 2) >> 2)
+					sx := dx * 8
+					p0 := r0[sx : sx+8]
+					p1 := r1[sx : sx+8]
+					_ = p0[7]
+					_ = p1[7]
+					out := dr[dx*4 : dx*4+4]
+					_ = out[3]
+					out[0] = unpackLinearToSRGBByteFast((lut[p0[0]] + lut[p0[4]] + lut[p1[0]] + lut[p1[4]]) * 0.25)
+					out[1] = unpackLinearToSRGBByteFast((lut[p0[1]] + lut[p0[5]] + lut[p1[1]] + lut[p1[5]]) * 0.25)
+					out[2] = unpackLinearToSRGBByteFast((lut[p0[2]] + lut[p0[6]] + lut[p1[2]] + lut[p1[6]]) * 0.25)
+					out[3] = byte((int(p0[3]) + int(p0[7]) + int(p1[3]) + int(p1[7]) + 2) >> 2)
 				}
 			}
 			return
 		}
 		for dy := range dstH {
-			sy0 := dy * 2 * srcRow
-			sy1 := sy0 + srcRow
-			dOff := dy * dstRow
+			r0 := src[dy*2*srcRow : dy*2*srcRow+srcRow]
+			r1 := src[(dy*2+1)*srcRow : (dy*2+1)*srcRow+srcRow]
+			dr := dst[dy*dstRow : dy*dstRow+dstRow]
+			_ = r0[srcRow-1]
+			_ = r1[srcRow-1]
+			_ = dr[dstRow-1]
 			for dx := range dstW {
-				sx0 := dx * 8
-				i00 := sy0 + sx0
-				i10 := i00 + 4
-				i01 := sy1 + sx0
-				i11 := i01 + 4
-				out := dOff + dx*4
-				dst[out+0] = byte((int(src[i00+0]) + int(src[i10+0]) + int(src[i01+0]) + int(src[i11+0]) + 2) >> 2)
-				dst[out+1] = byte((int(src[i00+1]) + int(src[i10+1]) + int(src[i01+1]) + int(src[i11+1]) + 2) >> 2)
-				dst[out+2] = byte((int(src[i00+2]) + int(src[i10+2]) + int(src[i01+2]) + int(src[i11+2]) + 2) >> 2)
-				dst[out+3] = byte((int(src[i00+3]) + int(src[i10+3]) + int(src[i01+3]) + int(src[i11+3]) + 2) >> 2)
+				sx := dx * 8
+				p0 := r0[sx : sx+8]
+				p1 := r1[sx : sx+8]
+				_ = p0[7]
+				_ = p1[7]
+				out := dr[dx*4 : dx*4+4]
+				_ = out[3]
+				out[0] = byte((int(p0[0]) + int(p0[4]) + int(p1[0]) + int(p1[4]) + 2) >> 2)
+				out[1] = byte((int(p0[1]) + int(p0[5]) + int(p1[1]) + int(p1[5]) + 2) >> 2)
+				out[2] = byte((int(p0[2]) + int(p0[6]) + int(p1[2]) + int(p1[6]) + 2) >> 2)
+				out[3] = byte((int(p0[3]) + int(p0[7]) + int(p1[3]) + int(p1[7]) + 2) >> 2)
 			}
 		}
 		return
@@ -416,15 +424,17 @@ func unpackLinearToSRGBByteFast(v float64) uint8 {
 	if v >= 1 {
 		return 255
 	}
-	b := int(v * 512.0)
-	if b > 511 {
-		b = 511
+	b := int(v * 4096.0)
+	if b > 4095 {
+		b = 4095
 	}
-	k := int(unpackLinearToSRGBCrs[b])
-	for k < 255 && v >= unpackLinearToSRGBThr[k] {
-		k++
+	// Bucket width 1/4096 (0.000244) < minimum gap between consecutive sRGB thresholds (~0.000304),
+	// so every value resolves to either k or k+1 with at most one comparison.
+	k := unpackLinearToSRGBCrs[b]
+	if k < 255 && v >= unpackLinearToSRGBThr[k] {
+		return k + 1
 	}
-	return uint8(k)
+	return k
 }
 
 func unpackClampByte(v int) uint8 {

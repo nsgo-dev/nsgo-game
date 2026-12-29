@@ -736,6 +736,9 @@ type Part struct {
 	// cpuSkinRequired is set if any Renderer needs this part's CPU skinning attributes at runtime.
 	gpuSkinUploaded bool
 	cpuSkinRequired bool
+	// meshBounds caches Mesh.Bounds() when known from a cached glTF primitive so attach() skips rescanning vertices.
+	meshBounds    math3d.AABB
+	hasMeshBounds bool
 }
 
 // PartVariant is the material a [Part] draws with under one KHR_materials_variants variant. It reads the part's UVs, which follow the base color texture of the part's own Material.
@@ -1820,27 +1823,13 @@ func resolveWorldGravity3D(models ModelResolver) math3d.Vec3 {
 func newBuilder(built *Built, models ModelResolver) *builder {
 	assets, _ := models.(*Assets)
 	return &builder{
-		built:            built,
-		models:           models,
-		assets:           assets,
-		worldGravity3D:   resolveWorldGravity3D(models),
-		docs:             make(map[string]*gltf.Document),
-		gridMaps:         make(map[string]*world3d.GridMapDoc),
-		terrains:         make(map[string]*TerrainAsset),
-		sidecars:         make(map[string]*importsettings.File),
-		sidecarLoaded:    make(map[string]bool),
-		meshIDs:          make(map[meshKey]uint32),
-		matIDs:           make(map[materialKey]uint32),
-		gltfMats:         make(map[materialKey]Material),
-		fileMats:         make(map[string]Material),
-		textures:         make(map[textureKey]*Texture),
-		texturesByDigest: make(map[gltfTextureDigestKey]*Texture),
-		fileTexts:        make(map[fileTexKey]*Texture),
-		gltfLightmaps:    make(map[gltfLightmapKey]*LightmapTexture),
-		simplifiedMeshes: make(map[meshKey]render3d.Mesh),
-		gltfPrimMeshes:   make(map[gltfPrimMeshKey]cachedGLTFPrimMesh),
-		gltfPrimSkins:    make(map[gltfPrimSkinKey]*PartSkin),
-		gltfSkinLoss:     make(map[gltfPrimKey]render3d.SkinInfluenceLoss),
+		built:          built,
+		models:         models,
+		assets:         assets,
+		worldGravity3D: resolveWorldGravity3D(models),
+		docs:           make(map[string]*gltf.Document),
+		meshIDs:        make(map[meshKey]uint32),
+		matIDs:         make(map[materialKey]uint32),
 	}
 }
 
@@ -1878,6 +1867,7 @@ func altGLTFPrimMeshKeys(key gltfPrimMeshKey) [2]gltfPrimMeshKey {
 
 type cachedGLTFPrimMesh struct {
 	mesh        render3d.Mesh
+	bounds      math3d.AABB
 	hasTangents bool
 }
 
@@ -2572,7 +2562,11 @@ func (b *builder) attach(id string, n *scene3d.Node, parts []Part) *Drawable {
 		morphWeights  []float32
 	)
 	for i := range parts {
-		bounds = bounds.Union(parts[i].Mesh.Bounds())
+		if parts[i].hasMeshBounds {
+			bounds = bounds.Union(parts[i].meshBounds)
+		} else {
+			bounds = bounds.Union(parts[i].Mesh.Bounds())
+		}
 		if morphRawNames == nil && parts[i].morph != nil {
 			morphRawNames = slices.Clone(parts[i].morphRawNames)
 			morphWeights = make([]float32, len(parts[i].morph.Targets))
@@ -2702,8 +2696,8 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 	defer func() {
 		if buildErr == nil {
 			g.bindSkins()
-			g.recordModel(n)
 			g.recordSockets(n)
+			g.recordModel(n)
 		}
 	}()
 	if o.Skin != nil {
@@ -2824,6 +2818,9 @@ func (b *builder) loadGridMap(path string) (*world3d.GridMapDoc, error) {
 	}
 	if doc == nil {
 		return nil, fmt.Errorf("gridMap %q: the GridMapResolver returned no document", path)
+	}
+	if b.gridMaps == nil {
+		b.gridMaps = make(map[string]*world3d.GridMapDoc)
 	}
 	b.gridMaps[path] = doc
 	return doc, nil
@@ -2979,7 +2976,7 @@ type gltfObject struct {
 	// nodeMasks holds per-glTF-node 3D light and shadow mask overrides from ObjectDoc.NodeMasks.
 	nodeMasks map[string]sceneformat.NodeMasksDoc
 	// nodes maps each glTF node index built so far to its scene3d node, and skinned lists the drawables of skinned nodes, both for bindSkins.
-	nodes   map[int]*scene3d.Node
+	nodes   []*scene3d.Node
 	skinned []pendingSkin
 	// modelLights reports whether the object adds the KHR_lights_punctual lights of the nodes it builds (ObjectDoc.ModelLights), each with its intensity multiplied by modelLightIntensity.
 	modelLights         bool
@@ -3012,10 +3009,14 @@ func (g *gltfObject) attachDrawable(id string, n *scene3d.Node, parts []Part) *D
 
 // recordModel stores the object's glTF document and its glTF node-index-to-node slice in Built.Models. A glTF node built on the object's own node objNode (a ModelNode selection that is not a joint) maps to nil, so an animation player never overwrites the object's scene placement with the glTF node's local transform.
 func (g *gltfObject) recordModel(objNode *scene3d.Node) {
-	nodes := make([]*scene3d.Node, len(g.doc.Nodes))
-	for ni, node := range g.nodes {
-		if ni >= 0 && ni < len(nodes) && node != objNode {
-			nodes[ni] = node
+	nodes := g.nodes
+	if nodes == nil {
+		nodes = make([]*scene3d.Node, len(g.doc.Nodes))
+	} else {
+		for ni, node := range nodes {
+			if node == objNode {
+				nodes[ni] = nil
+			}
 		}
 	}
 	if g.built.Models == nil {
@@ -3243,7 +3244,7 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		g.lights[gn.Light] = append(g.lights[gn.Light], light)
 	}
 	if g.nodes == nil {
-		g.nodes = make(map[int]*scene3d.Node)
+		g.nodes = make([]*scene3d.Node, len(g.doc.Nodes))
 	}
 	g.nodes[ni] = at
 	// A collision-only node (such as one named *-convcolonly, or with extras.collider.draw false) or a socket node (and any debug helper mesh under it) keeps its scene3d node for transforms and children but draws nothing.
@@ -3461,7 +3462,14 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			applyMorphWeightOverrides(resolvedWeights, rawNames, g.morphWeights, g.matchedMorphKeys)
 		}
 	}
-	var parts []Part
+	triPrims := 0
+	for pi := range gm.Primitives {
+		switch gm.Primitives[pi].Mode {
+		case gltf.ModeTriangles, gltf.ModeTriangleStrip, gltf.ModeTriangleFan:
+			triPrims++
+		}
+	}
+	parts := make([]Part, 0, triPrims)
 	for pi := range gm.Primitives {
 		prim := &gm.Primitives[pi]
 		if prim.Mode != gltf.ModeTriangles && prim.Mode != gltf.ModeTriangleStrip && prim.Mode != gltf.ModeTriangleFan {
@@ -3526,7 +3534,8 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			} else {
 				variantUVRef = ref
 				src := cmp.Or(ref, g.bakedMapRef(prim))
-				refs := g.primitiveMapRefs(prim, ref)
+				var refBuf [slotUVCount + 1]*gltf.TextureRef
+				refs := g.primitiveMapRefs(prim, ref, refBuf[:0])
 				mixed := mixedUVSources(refs)
 				oneUV := plm != nil || drawsMToonExtended(&mat)
 				if (mixed || src == nil) && !oneUV {
@@ -3574,7 +3583,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				written = nil
 			}
 			if !hasTangentDeltas(mm) && !anyNonZero(primWeights) && (needsTangents(&mat) || len(prim.Tangents) > 0) {
-				cachedMesh, _, _, err := g.cachedPrimitiveMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, uvSets, &mat)
+				cachedMesh, _, _, _, err := g.cachedPrimitiveMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, uvSets, &mat)
 				if err != nil {
 					return nil, err
 				}
@@ -3611,13 +3620,13 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			continue
 		}
 		key := makeGLTFMeshKey(g.modelPath, g.doc, mi, pi, uvFrom, "")
-		mesh, colors, hasTangents, err := g.cachedPrimitiveMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, uvSets, &mat)
+		mesh, colors, meshBounds, hasTangents, err := g.cachedPrimitiveMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, uvSets, &mat)
 		if err != nil {
 			return nil, err
 		}
 		key.tangents = hasTangents
 		key.secondUVTangents = hasTangents && tangentUVSet(&mat) == 1
-		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, droppedVariants: droppedVariants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1, meshName: gm.Name}
+		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, droppedVariants: droppedVariants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1, meshName: gm.Name, meshBounds: meshBounds, hasMeshBounds: true}
 		if skin != nil {
 			if part.Skin, err = g.cachedPrimitiveSkin(mi, pi, prim, skin, len(mesh.Positions)); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
@@ -3641,7 +3650,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 // source *gltf.Document (matching Positions, Normals, UVs, and Indices). Callers editing
 // a Part's geometry before Built.GeometryChanged must replace slices rather than mutating
 // elements in place.
-func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, uvFrom int, uvSets gltfUVSets, mat *Material) (render3d.Mesh, []math3d.Vec4, bool, error) {
+func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, uvFrom int, uvSets gltfUVSets, mat *Material) (render3d.Mesh, []math3d.Vec4, math3d.AABB, bool, error) {
 	pmKey := gltfPrimMeshKey{
 		doc:          g.doc,
 		mesh:         mi,
@@ -3656,17 +3665,25 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 
 	buildEntry := func(alt cachedGLTFPrimMesh, hasAlt bool) (cachedGLTFPrimMesh, bool, error) {
 		var (
-			mesh render3d.Mesh
-			err  error
+			mesh   render3d.Mesh
+			bounds math3d.AABB
+			err    error
 		)
 		if hasAlt {
 			mesh = alt.mesh
 			mesh.Tangents = nil
+			bounds = alt.bounds
 		} else {
 			g.primMeshBuilds++
 			mesh, _, err = g.primitiveMesh(prim, uvRef, lmRef)
 			if err != nil {
 				return cachedGLTFPrimMesh{}, false, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, meshName, pi, err)
+			}
+			// Reuse gltf.Primitive.Bounds when Positions were not expanded by flatShaded.
+			if len(mesh.Positions) == len(prim.Positions) && !prim.Bounds.Empty() {
+				bounds = prim.Bounds
+			} else {
+				bounds = mesh.Bounds()
 			}
 		}
 		// A written TANGENT follows TEXCOORD_0 and the authored normals; generate tangents when the base color's UV set or transform replaced the UVs or when normals were flat-shaded.
@@ -3684,19 +3701,19 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 		if generatedTangents {
 			g.primTangentGens++
 		}
-		return cachedGLTFPrimMesh{mesh: mesh, hasTangents: hasTangents}, generatedTangents, nil
+		return cachedGLTFPrimMesh{mesh: mesh, bounds: bounds, hasTangents: hasTangents}, generatedTangents, nil
 	}
 
 	if g.assets != nil {
 		c, _, err := g.assets.gltfPrimMesh(pmKey, buildEntry)
 		if err != nil {
-			return render3d.Mesh{}, nil, false, err
+			return render3d.Mesh{}, nil, math3d.AABB{}, false, err
 		}
-		return c.mesh, c.mesh.LinearColors, c.hasTangents, nil
+		return c.mesh, c.mesh.LinearColors, c.bounds, c.hasTangents, nil
 	}
 
 	if c, ok := g.gltfPrimMeshes[pmKey]; ok {
-		return c.mesh, c.mesh.LinearColors, c.hasTangents, nil
+		return c.mesh, c.mesh.LinearColors, c.bounds, c.hasTangents, nil
 	}
 	var (
 		alt    cachedGLTFPrimMesh
@@ -3710,13 +3727,13 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 	}
 	entry, _, err := buildEntry(alt, hasAlt)
 	if err != nil {
-		return render3d.Mesh{}, nil, false, err
+		return render3d.Mesh{}, nil, math3d.AABB{}, false, err
 	}
 	if g.gltfPrimMeshes == nil {
 		g.gltfPrimMeshes = make(map[gltfPrimMeshKey]cachedGLTFPrimMesh)
 	}
 	g.gltfPrimMeshes[pmKey] = entry
-	return entry.mesh, entry.mesh.LinearColors, entry.hasTangents, nil
+	return entry.mesh, entry.mesh.LinearColors, entry.bounds, entry.hasTangents, nil
 }
 
 // cachedPrimitiveSkin returns the read-only PartSkin for (doc, mi, pi, skin, count), computing primitiveSkin at most once per unique key during a Build or across Builds sharing an *Assets. Returned Joints and Weights slices are shared read-only across instances; DropUploadedData replaces Part.Skin with a fresh empty &PartSkin{} rather than mutating elements.
@@ -4641,6 +4658,9 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		}
 		setGLTFSlotUVs(&m, gm, gltfUVSets{})
 	}
+	if g.gltfMats == nil {
+		g.gltfMats = make(map[materialKey]Material)
+	}
 	g.gltfMats[key] = m
 	return m, g.materialID(key), key, nil
 }
@@ -5036,12 +5056,18 @@ func (g *gltfObject) gltfTexture(ti int, srgb bool) (*Texture, error) {
 		return nil, err
 	}
 	if existing, ok := g.texturesByDigest[prep.digestKey]; ok {
+		if g.textures == nil {
+			g.textures = make(map[textureKey]*Texture)
+		}
 		g.textures[key] = existing
 		return existing, nil
 	}
 	tex, err := finishDecodeGLTFTexture(imgIdx, key, prep)
 	if err != nil {
 		return nil, err
+	}
+	if g.textures == nil {
+		g.textures = make(map[textureKey]*Texture)
 	}
 	g.textures[key] = tex
 	if g.texturesByDigest == nil {
@@ -5068,6 +5094,9 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 	m, err := b.materialFromFile(rm)
 	if err != nil {
 		return Material{}, 0, materialKey{}, &materialBuildError{err: fmt.Errorf("material %q: %w", path, err)}
+	}
+	if b.fileMats == nil {
+		b.fileMats = make(map[string]Material)
 	}
 	b.fileMats[path] = m
 	key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), features: makeMaterialFeatureKey(&m), valid: true}
@@ -5602,6 +5631,9 @@ func (b *builder) materialTexture(key fileTexKey, load func() (*Texture, error))
 	tex, err := load()
 	if err != nil {
 		return nil, err
+	}
+	if b.fileTexts == nil {
+		b.fileTexts = make(map[fileTexKey]*Texture)
 	}
 	b.fileTexts[key] = tex
 	return tex, nil

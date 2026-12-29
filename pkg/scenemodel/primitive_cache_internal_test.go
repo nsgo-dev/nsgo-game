@@ -383,7 +383,7 @@ func TestGLTFPrimitiveCacheKeepsTangentsPerUVSet(t *testing.T) {
 	first, second := Material{NormalTexture: &Texture{}}, Material{NormalTexture: &Texture{}}
 	second.SlotUVs.Normal.UVSet = 1
 	for i, mat := range []*Material{&first, &second, {}, &second, &first} {
-		mesh, _, ok, err := g.cachedPrimitiveMesh(0, 0, "tri", prim, nil, nil, -1, gltfUVSets{}, mat)
+		mesh, _, _, ok, err := g.cachedPrimitiveMesh(0, 0, "tri", prim, nil, nil, -1, gltfUVSets{}, mat)
 		if err != nil {
 			t.Fatal(err)
 		}

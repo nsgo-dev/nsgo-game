@@ -151,7 +151,13 @@ func (d *Document) ComputeWorldMatrices() error {
 	}
 
 	// 0 = unvisited, 1 = visiting, 2 = visited
-	state := make([]uint8, n)
+	var stateBuf [128]uint8
+	var state []uint8
+	if n <= len(stateBuf) {
+		state = stateBuf[:n]
+	} else {
+		state = make([]uint8, n)
+	}
 
 	var visit func(idx int, parentWorld math3d.Mat4) error
 	visit = func(idx int, parentWorld math3d.Mat4) error {

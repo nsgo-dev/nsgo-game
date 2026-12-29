@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
@@ -1132,13 +1134,165 @@ type tri64 struct {
 
 // ToMesh triangulates s, heals T-junctions for watertight boundaries, and
 // returns a deterministic Result with valid finite Positions, Normals, UVs,
+type csgQKey struct{ x, y, z int64 }
+
+type csgCellKey struct{ cx, cy, cz int64 }
+
+type csgQueuedTri struct {
+	tri tri64
+	vid [3]int
+}
+
+type csgEdgeEntry struct {
+	key   uint64 // edgeID + 1 (0 = empty)
+	count int32
+}
+
+type csgCellEntry struct {
+	key  csgCellKey
+	head int32 // 1-based index into uniquePts (0 = empty)
+}
+
+type csgToMeshScratch struct {
+	tris      []tri64
+	vertSlots []uint32
+	qKeys     []csgQKey
+	qSlots    []uint32
+	uniquePts []v3
+	edges     []csgEdgeEntry
+	edgeLen   int
+	queue     []csgQueuedTri
+	cells     []csgCellEntry
+	cellNext  []int32
+	healOut   []tri64
+}
+
+var csgToMeshPool = sync.Pool{New: func() any { return new(csgToMeshScratch) }}
+
+func csgNextPow2(n int) int {
+	if n <= 16 {
+		return 16
+	}
+	return 1 << bits.Len(uint(n-1))
+}
+
+func csgHash3I64(x, y, z int64) uint64 {
+	const k1 = 0x9e3779b97f4a7c15
+	const k2 = 0xbf58476d1ce4e5b9
+	const k3 = 0x94d049bb133111eb
+	h := (uint64(x) * k1) ^ (uint64(y) * k2) ^ (uint64(z) * k3)
+	h ^= h >> 30
+	h *= k2
+	h ^= h >> 27
+	return h
+}
+
+func csgHashU64(k uint64) uint64 {
+	h := k ^ (k >> 30)
+	h *= 0xbf58476d1ce4e5b9
+	h ^= h >> 27
+	h *= 0x94d049bb133111eb
+	h ^= h >> 31
+	return h
+}
+
+func csgHashVertPNU(p, n math3d.Vec3, uv math3d.Vec2) uint64 {
+	const k1 = 0x9e3779b97f4a7c15
+	const k2 = 0xbf58476d1ce4e5b9
+	const k3 = 0x94d049bb133111eb
+	h := uint64(math.Float32bits(p.X)) | (uint64(math.Float32bits(p.Y)) << 32)
+	h = (h ^ (uint64(math.Float32bits(p.Z)) | (uint64(math.Float32bits(n.X)) << 32))) * k1
+	h = (h ^ (uint64(math.Float32bits(n.Y)) | (uint64(math.Float32bits(n.Z)) << 32))) * k2
+	h = (h ^ (uint64(math.Float32bits(uv.X)) | (uint64(math.Float32bits(uv.Y)) << 32))) * k3
+	h ^= h >> 30
+	h *= k2
+	h ^= h >> 27
+	return h
+}
+
+func csgEdgeAdd(table *[]csgEdgeEntry, used *int, id uint64, delta int32) {
+	k := id + 1
+	if (*used)*2 >= len(*table) {
+		next := make([]csgEdgeEntry, len(*table)*2)
+		mask := uint64(len(next) - 1)
+		for _, e := range *table {
+			if e.key == 0 {
+				continue
+			}
+			h := csgHashU64(e.key-1) & mask
+			for next[h].key != 0 {
+				h = (h + 1) & mask
+			}
+			next[h] = e
+		}
+		*table = next
+	}
+	t := *table
+	mask := uint64(len(t) - 1)
+	h := csgHashU64(id) & mask
+	for {
+		ek := t[h].key
+		if ek == 0 {
+			t[h] = csgEdgeEntry{key: k, count: delta}
+			*used++
+			return
+		}
+		if ek == k {
+			t[h].count += delta
+			return
+		}
+		h = (h + 1) & mask
+	}
+}
+
+func csgEdgeGet(t []csgEdgeEntry, id uint64) int32 {
+	k := id + 1
+	mask := uint64(len(t) - 1)
+	h := csgHashU64(id) & mask
+	for {
+		ek := t[h].key
+		if ek == 0 {
+			return 0
+		}
+		if ek == k {
+			return t[h].count
+		}
+		h = (h + 1) & mask
+	}
+}
+
+func csgRehashVertSlots(slots []uint32, pos, nrm []math3d.Vec3, uv []math3d.Vec2) []uint32 {
+	next := make([]uint32, len(slots)*2)
+	mask := uint64(len(next) - 1)
+	for id := range pos {
+		h := csgHashVertPNU(pos[id], nrm[id], uv[id]) & mask
+		for next[h] != 0 {
+			h = (h + 1) & mask
+		}
+		next[h] = uint32(id) + 1
+	}
+	return next
+}
+
 // Indices, and per-triangle MaterialIDs, plus LinearColors when any vertex
 // carries a color other than opaque white.
 func (s *Solid) ToMesh() Result {
 	if s.IsEmpty() {
 		return Result{}
 	}
-	tris := make([]tri64, 0, len(s.polys))
+	sc := csgToMeshPool.Get().(*csgToMeshScratch)
+	defer func() {
+		if cap(sc.tris) <= 65536 && cap(sc.vertSlots) <= 131072 && cap(sc.edges) <= 262144 && cap(sc.queue) <= 65536 {
+			csgToMeshPool.Put(sc)
+		}
+	}()
+
+	if cap(sc.tris) < len(s.polys) {
+		sc.tris = make([]tri64, 0, len(s.polys))
+	} else {
+		sc.tris = sc.tris[:0]
+	}
+	tris := sc.tris
 	for _, p := range s.polys {
 		if len(p.verts) < 3 {
 			continue
@@ -1153,10 +1307,11 @@ func (s *Solid) ToMesh() Result {
 			tris = append(tris, tri64{v: [3]vertex{v0, v1, v2}, matID: p.matID})
 		}
 	}
+	sc.tris = tris
 	if len(tris) == 0 {
 		return Result{}
 	}
-	tris = healTJunctions(tris)
+	tris = healTJunctionsWithScratch(tris, sc)
 
 	colored := false
 	for _, t := range tris {
@@ -1167,11 +1322,6 @@ func (s *Solid) ToMesh() Result {
 	}
 
 	// Deduplicate identical (position, normal, uv, color) vertices deterministically.
-	type plainVertKey struct {
-		px, py, pz uint32
-		nx, ny, nz uint32
-		u, v       uint32
-	}
 	type vertKey struct {
 		px, py, pz uint32
 		nx, ny, nz uint32
@@ -1191,17 +1341,27 @@ func (s *Solid) ToMesh() Result {
 		return math3d.Vec2{X: cleanZero(v.X), Y: cleanZero(v.Y)}
 	}
 
+	vertCap := max(16, len(tris))
 	var res Result
-	res.Mesh.Positions = make([]math3d.Vec3, 0, len(tris)*2)
-	res.Mesh.Normals = make([]math3d.Vec3, 0, len(tris)*2)
-	res.Mesh.UVs = make([]math3d.Vec2, 0, len(tris)*2)
-	var plainMap map[plainVertKey]uint32
+	res.Mesh.Positions = make([]math3d.Vec3, 0, vertCap)
+	res.Mesh.Normals = make([]math3d.Vec3, 0, vertCap)
+	res.Mesh.UVs = make([]math3d.Vec2, 0, vertCap)
+	var vertSlots []uint32
+	var vertMask uint64
 	var vertMap map[vertKey]uint32
 	if colored {
-		res.Mesh.LinearColors = make([]math3d.Vec4, 0, len(tris)*2)
-		vertMap = make(map[vertKey]uint32, len(tris)*2)
+		res.Mesh.LinearColors = make([]math3d.Vec4, 0, vertCap)
+		vertMap = make(map[vertKey]uint32, vertCap)
 	} else {
-		plainMap = make(map[plainVertKey]uint32, len(tris)*2)
+		needSlots := csgNextPow2(vertCap * 2)
+		if cap(sc.vertSlots) < needSlots {
+			sc.vertSlots = make([]uint32, needSlots)
+		} else {
+			sc.vertSlots = sc.vertSlots[:needSlots]
+			clear(sc.vertSlots)
+		}
+		vertSlots = sc.vertSlots
+		vertMask = uint64(len(vertSlots) - 1)
 	}
 	res.Mesh.Indices = make([]uint32, 0, len(tris)*3)
 	res.MaterialIDs = make([]int, 0, len(tris))
@@ -1238,20 +1398,29 @@ func (s *Solid) ToMesh() Result {
 			nrm = cleanVec3(nrm)
 			uv = cleanVec2(uv)
 			var id uint32
-			var ok bool
 			if !colored {
-				key := plainVertKey{
-					px: math.Float32bits(pos.X), py: math.Float32bits(pos.Y), pz: math.Float32bits(pos.Z),
-					nx: math.Float32bits(nrm.X), ny: math.Float32bits(nrm.Y), nz: math.Float32bits(nrm.Z),
-					u: math.Float32bits(uv.X), v: math.Float32bits(uv.Y),
+				if len(res.Mesh.Positions)*2 >= len(vertSlots) {
+					vertSlots = csgRehashVertSlots(vertSlots, res.Mesh.Positions, res.Mesh.Normals, res.Mesh.UVs)
+					sc.vertSlots = vertSlots
+					vertMask = uint64(len(vertSlots) - 1)
 				}
-				id, ok = plainMap[key]
-				if !ok {
-					id = uint32(len(res.Mesh.Positions))
-					plainMap[key] = id
-					res.Mesh.Positions = append(res.Mesh.Positions, pos)
-					res.Mesh.Normals = append(res.Mesh.Normals, nrm)
-					res.Mesh.UVs = append(res.Mesh.UVs, uv)
+				h := csgHashVertPNU(pos, nrm, uv) & vertMask
+				for {
+					entry := vertSlots[h]
+					if entry == 0 {
+						id = uint32(len(res.Mesh.Positions))
+						vertSlots[h] = id + 1
+						res.Mesh.Positions = append(res.Mesh.Positions, pos)
+						res.Mesh.Normals = append(res.Mesh.Normals, nrm)
+						res.Mesh.UVs = append(res.Mesh.UVs, uv)
+						break
+					}
+					cand := entry - 1
+					if res.Mesh.Positions[cand] == pos && res.Mesh.Normals[cand] == nrm && res.Mesh.UVs[cand] == uv {
+						id = cand
+						break
+					}
+					h = (h + 1) & vertMask
 				}
 			} else {
 				vt := t.v[k].tint
@@ -1267,6 +1436,7 @@ func (s *Solid) ToMesh() Result {
 					u: math.Float32bits(uv.X), v: math.Float32bits(uv.Y),
 					tint: [4]uint32{math.Float32bits(vt[0]), math.Float32bits(vt[1]), math.Float32bits(vt[2]), math.Float32bits(vt[3])},
 				}
+				var ok bool
 				id, ok = vertMap[key]
 				if !ok {
 					id = uint32(len(res.Mesh.Positions))
@@ -1295,6 +1465,19 @@ func healTJunctions(tris []tri64) []tri64 {
 	if len(tris) < 2 || len(tris) > maxTJunctionFix {
 		return tris
 	}
+	sc := csgToMeshPool.Get().(*csgToMeshScratch)
+	defer func() {
+		if cap(sc.vertSlots) <= 1<<18 && cap(sc.qSlots) <= 1<<18 && cap(sc.tris) <= 1<<17 {
+			csgToMeshPool.Put(sc)
+		}
+	}()
+	return healTJunctionsWithScratch(tris, sc)
+}
+
+func healTJunctionsWithScratch(tris []tri64, sc *csgToMeshScratch) []tri64 {
+	if len(tris) < 2 || len(tris) > maxTJunctionFix {
+		return tris
+	}
 	// Collect unique 3D vertex positions using a quantized weld grid.
 	const (
 		quant        = 1e5
@@ -1308,9 +1491,8 @@ func healTJunctions(tris []tri64) []tri64 {
 			}
 		}
 	}
-	type qKey struct{ x, y, z int64 }
-	qPos := func(p v3) qKey {
-		return qKey{
+	qPos := func(p v3) csgQKey {
+		return csgQKey{
 			x: int64(math.Round(p.x * quant)),
 			y: int64(math.Round(p.y * quant)),
 			z: int64(math.Round(p.z * quant)),
@@ -1319,30 +1501,105 @@ func healTJunctions(tris []tri64) []tri64 {
 	edgeID := func(a, b int) uint64 {
 		return (uint64(uint32(a)) << 32) | uint64(uint32(b))
 	}
-	type queuedTri struct {
-		tri tri64
-		vid [3]int
+
+	nTris := len(tris)
+	qSlotsNeed := csgNextPow2(nTris * 4)
+	if cap(sc.qSlots) < qSlotsNeed {
+		sc.qSlots = make([]uint32, qSlotsNeed)
+	} else {
+		sc.qSlots = sc.qSlots[:qSlotsNeed]
+		clear(sc.qSlots)
 	}
-	seen := make(map[qKey]int, len(tris)*2)
-	uniquePts := make([]v3, 0, len(tris)*2)
-	edgeCount := make(map[uint64]int32, len(tris)*3)
-	queue := make([]queuedTri, len(tris))
+	qSlots := sc.qSlots
+	qMask := uint64(len(qSlots) - 1)
+	if cap(sc.qKeys) < nTris*2 {
+		sc.qKeys = make([]csgQKey, 0, nTris*2)
+	} else {
+		sc.qKeys = sc.qKeys[:0]
+	}
+	qKeys := sc.qKeys
+	if cap(sc.uniquePts) < nTris*2 {
+		sc.uniquePts = make([]v3, 0, nTris*2)
+	} else {
+		sc.uniquePts = sc.uniquePts[:0]
+	}
+	uniquePts := sc.uniquePts
+
+	edgeSlotsNeed := csgNextPow2(nTris * 6)
+	if cap(sc.edges) < edgeSlotsNeed {
+		sc.edges = make([]csgEdgeEntry, edgeSlotsNeed)
+	} else {
+		sc.edges = sc.edges[:edgeSlotsNeed]
+		clear(sc.edges)
+	}
+	sc.edgeLen = 0
+
+	if cap(sc.queue) < nTris {
+		sc.queue = make([]csgQueuedTri, nTris)
+	} else {
+		sc.queue = sc.queue[:nTris]
+	}
+	queue := sc.queue
+
 	for ti, t := range tris {
 		var vid [3]int
 		for k := range 3 {
 			qk := qPos(t.v[k].pos)
-			id, ok := seen[qk]
-			if !ok {
-				id = len(uniquePts)
-				seen[qk] = id
-				uniquePts = append(uniquePts, t.v[k].pos)
+			if len(qKeys)*2 >= len(qSlots) {
+				next := make([]uint32, len(qSlots)*2)
+				nmask := uint64(len(next) - 1)
+				for id, existing := range qKeys {
+					h := csgHash3I64(existing.x, existing.y, existing.z) & nmask
+					for next[h] != 0 {
+						h = (h + 1) & nmask
+					}
+					next[h] = uint32(id) + 1
+				}
+				qSlots = next
+				sc.qSlots = qSlots
+				qMask = nmask
+			}
+			h := csgHash3I64(qk.x, qk.y, qk.z) & qMask
+			var id int
+			for {
+				entry := qSlots[h]
+				if entry == 0 {
+					id = len(uniquePts)
+					qSlots[h] = uint32(id) + 1
+					qKeys = append(qKeys, qk)
+					uniquePts = append(uniquePts, t.v[k].pos)
+					break
+				}
+				if qKeys[entry-1] == qk {
+					id = int(entry - 1)
+					break
+				}
+				h = (h + 1) & qMask
 			}
 			vid[k] = id
 		}
-		edgeCount[edgeID(vid[0], vid[1])]++
-		edgeCount[edgeID(vid[1], vid[2])]++
-		edgeCount[edgeID(vid[2], vid[0])]++
-		queue[ti] = queuedTri{tri: t, vid: vid}
+		csgEdgeAdd(&sc.edges, &sc.edgeLen, edgeID(vid[0], vid[1]), 1)
+		csgEdgeAdd(&sc.edges, &sc.edgeLen, edgeID(vid[1], vid[2]), 1)
+		csgEdgeAdd(&sc.edges, &sc.edgeLen, edgeID(vid[2], vid[0]), 1)
+		queue[ti] = csgQueuedTri{tri: t, vid: vid}
+	}
+	sc.qKeys = qKeys
+	sc.uniquePts = uniquePts
+
+	// Fast exit for already-watertight solids: if every directed half-edge has
+	// a matching opposite half-edge, no T-junctions can exist.
+	hasUnmatched := false
+	for ti := range queue {
+		vid := queue[ti].vid
+		if (vid[0] != vid[1] && csgEdgeGet(sc.edges, edgeID(vid[1], vid[0])) < csgEdgeGet(sc.edges, edgeID(vid[0], vid[1]))) ||
+			(vid[1] != vid[2] && csgEdgeGet(sc.edges, edgeID(vid[2], vid[1])) < csgEdgeGet(sc.edges, edgeID(vid[1], vid[2]))) ||
+			(vid[2] != vid[0] && csgEdgeGet(sc.edges, edgeID(vid[0], vid[2])) < csgEdgeGet(sc.edges, edgeID(vid[2], vid[0]))) {
+			hasUnmatched = true
+			break
+		}
+	}
+	if !hasUnmatched {
+		return tris
 	}
 
 	// Build a flat linked-list spatial hash over uniquePts so each edge only checks
@@ -1357,21 +1614,52 @@ func healTJunctions(tris []tri64) []tri64 {
 	extent := max(bMax.x-bMin.x, max(bMax.y-bMin.y, bMax.z-bMin.z))
 	cellSize := max(extent/16.0, 0.25)
 	invCell := 1.0 / cellSize
-	type cellKey struct{ cx, cy, cz int64 }
-	cellHead := make(map[cellKey]int32, len(uniquePts))
-	cellNext := make([]int32, len(uniquePts))
+
+	cellSlotsNeed := csgNextPow2(len(uniquePts) * 2)
+	if cap(sc.cells) < cellSlotsNeed {
+		sc.cells = make([]csgCellEntry, cellSlotsNeed)
+	} else {
+		sc.cells = sc.cells[:cellSlotsNeed]
+		clear(sc.cells)
+	}
+	cells := sc.cells
+	cellMask := uint64(len(cells) - 1)
+	if cap(sc.cellNext) < len(uniquePts) {
+		sc.cellNext = make([]int32, len(uniquePts))
+	} else {
+		sc.cellNext = sc.cellNext[:len(uniquePts)]
+	}
+	cellNext := sc.cellNext
+
 	for i := len(uniquePts) - 1; i >= 0; i-- {
 		p := uniquePts[i]
-		ck := cellKey{
+		ck := csgCellKey{
 			cx: int64(math.Floor(p.x * invCell)),
 			cy: int64(math.Floor(p.y * invCell)),
 			cz: int64(math.Floor(p.z * invCell)),
 		}
-		cellNext[i] = cellHead[ck]
-		cellHead[ck] = int32(i + 1)
+		h := csgHash3I64(ck.cx, ck.cy, ck.cz) & cellMask
+		for {
+			if cells[h].head == 0 {
+				cellNext[i] = 0
+				cells[h] = csgCellEntry{key: ck, head: int32(i + 1)}
+				break
+			}
+			if cells[h].key == ck {
+				cellNext[i] = cells[h].head
+				cells[h].head = int32(i + 1)
+				break
+			}
+			h = (h + 1) & cellMask
+		}
 	}
 
-	out := make([]tri64, 0, len(tris))
+	if cap(sc.healOut) < nTris {
+		sc.healOut = make([]tri64, 0, nTris)
+	} else {
+		sc.healOut = sc.healOut[:0]
+	}
+	out := sc.healOut
 	splits := 0
 	const maxSplits = maxTJunctionFix
 
@@ -1386,7 +1674,7 @@ func healTJunctions(tris []tri64) []tri64 {
 				e2 := (e + 2) % 3
 				qa, qb, qc := vid[e], vid[e1], vid[e2]
 				// Only unmatched half-edges can be T-junctions; already-sealed shared edges need no healing and skipping them also prevents split cycles on newly created diagonals.
-				if qa == qb || edgeCount[edgeID(qb, qa)] >= edgeCount[edgeID(qa, qb)] {
+				if qa == qb || csgEdgeGet(sc.edges, edgeID(qb, qa)) >= csgEdgeGet(sc.edges, edgeID(qa, qb)) {
 					continue
 				}
 				va := t.v[e]
@@ -1420,7 +1708,20 @@ func healTJunctions(tris []tri64) []tri64 {
 				for cx := cx0; cx <= cx1; cx++ {
 					for cy := cy0; cy <= cy1; cy++ {
 						for cz := cz0; cz <= cz1; cz++ {
-							for cur := cellHead[cellKey{cx, cy, cz}]; cur != 0; cur = cellNext[cur-1] {
+							ck := csgCellKey{cx, cy, cz}
+							ch := csgHash3I64(cx, cy, cz) & cellMask
+							var cur int32
+							for {
+								if cells[ch].head == 0 {
+									break
+								}
+								if cells[ch].key == ck {
+									cur = cells[ch].head
+									break
+								}
+								ch = (ch + 1) & cellMask
+							}
+							for ; cur != 0; cur = cellNext[cur-1] {
 								pi := int(cur - 1)
 								if pi == qa || pi == qb || pi == qc {
 									continue
@@ -1457,14 +1758,14 @@ func healTJunctions(tris []tri64) []tri64 {
 					n2 := t2.v[1].pos.sub(t2.v[0].pos).cross(t2.v[2].pos.sub(t2.v[0].pos))
 					if n1.lenSq() > minTriAreaSq && n2.lenSq() > minTriAreaSq &&
 						n1.dot(origN) > 0 && n2.dot(origN) > 0 {
-						edgeCount[edgeID(qa, qb)]--
-						edgeCount[edgeID(qa, bestVID)]++
-						edgeCount[edgeID(bestVID, qb)]++
-						edgeCount[edgeID(bestVID, qc)]++
-						edgeCount[edgeID(qc, bestVID)]++
+						csgEdgeAdd(&sc.edges, &sc.edgeLen, edgeID(qa, qb), -1)
+						csgEdgeAdd(&sc.edges, &sc.edgeLen, edgeID(qa, bestVID), 1)
+						csgEdgeAdd(&sc.edges, &sc.edgeLen, edgeID(bestVID, qb), 1)
+						csgEdgeAdd(&sc.edges, &sc.edgeLen, edgeID(bestVID, qc), 1)
+						csgEdgeAdd(&sc.edges, &sc.edgeLen, edgeID(qc, bestVID), 1)
 						queue = append(queue,
-							queuedTri{tri: t1, vid: [3]int{qa, bestVID, qc}},
-							queuedTri{tri: t2, vid: [3]int{bestVID, qb, qc}},
+							csgQueuedTri{tri: t1, vid: [3]int{qa, bestVID, qc}},
+							csgQueuedTri{tri: t2, vid: [3]int{bestVID, qb, qc}},
 						)
 						splits++
 						split = true
@@ -1477,6 +1778,8 @@ func healTJunctions(tris []tri64) []tri64 {
 			out = append(out, t)
 		}
 	}
+	sc.queue = queue
+	sc.healOut = out
 	return out
 }
 

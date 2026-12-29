@@ -57,36 +57,35 @@ type subdivScratch struct {
 	weldSlots []uint32
 	canon     []uint32
 
-	weldCount []uint32
-	weldOff   []uint32
-	weldVerts []uint32
-	cursor    []uint32
+	weldOff []uint32
 
 	posBuf  [2][]math3d.Vec3
 	geoBuf  [2][]uint32
 	attrBuf [2][]uint32
 	skinBuf [2][]skinInfluence
 
-	uvBuf          []math3d.Vec2
-	uv2Buf         []math3d.Vec2
-	colorBuf       []core.Color
-	linearColorBuf []math3d.Vec4
-	customBuf      [][]float32
+	uvBuf             []math3d.Vec2
+	uv2Buf            []math3d.Vec2
+	colorBuf          []core.Color
+	linearColorBuf    []math3d.Vec4
+	customBuf         [][]float32
+	uvMidBuf          []math3d.Vec2
+	uv2MidBuf         []math3d.Vec2
+	colorMidBuf       []core.Color
+	linearColorMidBuf []math3d.Vec4
+	customMidBuf      [][]float32
 
 	edgeSlots []uint32
 	edges     []loopEdgeInfo
 	triEdges  []uint32
 	sum       []math3d.Vec3
-	valence   []uint32
-	creases   []uint32
 	creaseNb  [][2]uint32
 	nbOff     []uint32
 	nbVerts   []uint32
 
 	attrMidSlots []uint32
 	attrMidKeys  []uint64
-
-	attrGeo []uint32
+	seamMap      map[uint64]uint32
 
 	acc *skinAccum
 }
@@ -167,6 +166,50 @@ func Subdivide(in Input, levels int) Output {
 	}
 	if levels <= 0 {
 		return s.buildMesh(sc)
+	}
+	// Pre-size shared topology scratch for the final (largest) subdivision level when levels > 1
+	// so intermediate rounds do not allocate smaller slices that the final round immediately discards.
+	if levels > 1 {
+		baseTris := len(s.geo) / 3
+		finalTris := baseTris << (2 * (levels - 1))
+		finalEstEdges := finalTris*3/2 + finalTris/16 + 16
+		// Vertices at start of the final level: V_0 + sum_{k=0}^{levels-2} E_k ≈ V_0 + (finalTris - baseTris)/2.
+		finalEstVerts := len(s.pos) + (finalTris-baseTris)/2 + 16
+		if cap(sc.edgeSlots) < nextPow2(finalEstEdges*3/2+2) {
+			sc.edgeSlots = make([]uint32, 0, nextPow2(finalEstEdges*3/2+2))
+		}
+		if cap(sc.edges) < finalEstEdges {
+			sc.edges = make([]loopEdgeInfo, 0, finalEstEdges)
+		}
+		if cap(sc.triEdges) < finalTris*3 {
+			sc.triEdges = make([]uint32, 0, finalTris*3)
+		}
+		sumCap := finalEstVerts
+		if s.attr != nil {
+			sumCap = finalEstVerts + finalEstEdges
+		}
+		if cap(sc.sum) < sumCap {
+			sc.sum = make([]math3d.Vec3, 0, sumCap)
+		}
+		if cap(sc.creaseNb) < finalEstVerts {
+			sc.creaseNb = make([][2]uint32, 0, finalEstVerts)
+		}
+		if s.attr != nil {
+			if cap(sc.attrMidKeys) < finalEstEdges {
+				sc.attrMidKeys = make([]uint64, 0, finalEstEdges)
+			}
+			if cap(sc.attrMidSlots) < finalEstEdges {
+				sc.attrMidSlots = make([]uint32, 0, finalEstEdges)
+			}
+		}
+		if len(s.skin) > 0 {
+			if cap(sc.nbOff) < finalEstVerts+1 {
+				sc.nbOff = make([]uint32, 0, finalEstVerts+1)
+			}
+			if cap(sc.nbVerts) < finalEstEdges*2 {
+				sc.nbVerts = make([]uint32, 0, finalEstEdges*2)
+			}
+		}
 	}
 	dstSlot := 1
 	for range levels - 1 {
@@ -444,17 +487,16 @@ func newSkinnedLoopSurface(m Input, joints [][4]uint16, weights []math3d.Vec4, s
 		return s
 	}
 
-	weldCount := resizeZero(&sc.weldCount, nv)
+	weldOff := resizeZero(&sc.weldOff, nv+1)
 	for _, c := range canon {
-		weldCount[c]++
+		weldOff[c+1]++
 	}
-	weldOff := resizeNoZero(&sc.weldOff, nv+1)
-	weldOff[0] = 0
 	for c := range nv {
-		weldOff[c+1] = weldOff[c] + weldCount[c]
+		weldOff[c+1] += weldOff[c]
 	}
-	weldVerts := resizeNoZero(&sc.weldVerts, len(canon))
-	cursor := resizeNoZero(&sc.cursor, nv)
+	// Reuse dead weldSlots for cursor and unused geoBuf[1] for weldVerts.
+	weldVerts := resizeNoZero(&sc.geoBuf[1], len(canon))
+	cursor := resizeNoZero(&sc.weldSlots, nv)
 	copy(cursor, weldOff[:nv])
 	for i, c := range canon {
 		weldVerts[cursor[c]] = uint32(i)
@@ -559,9 +601,17 @@ func (s loopSurface) subdivideTopology(sc *subdivScratch, dstSlot int, directOut
 
 	// Even (old) vertices: Loop's weights over interior neighbors, or the boundary rule over crease neighbors.
 	nv := len(s.pos)
-	sum := resizeZero(&sc.sum, nv)
-	valence := resizeZero(&sc.valence, nv)
-	creases := resizeZero(&sc.creases, nv)
+	totalVerts := nv + numEdges
+	var sum []math3d.Vec3
+	if !directOutput && cap(sc.sum) < totalVerts {
+		sc.sum = make([]math3d.Vec3, nv, totalVerts)
+		sum = sc.sum
+	} else {
+		sum = resizeZero(&sc.sum, nv)
+	}
+	// Reuse dead canon for valence and dead weldSlots for creases.
+	valence := resizeZero(&sc.canon, nv)
+	creases := resizeZero(&sc.weldSlots, nv)
 	creaseNb := resizeNoZero(&sc.creaseNb, nv)
 	for i := range edges {
 		info := &edges[i]
@@ -586,7 +636,6 @@ func (s loopSurface) subdivideTopology(sc *subdivScratch, dstSlot int, directOut
 		creases[b]++
 	}
 
-	totalVerts := nv + len(edges)
 	var nextPos []math3d.Vec3
 	if directOutput {
 		nextPos = make([]math3d.Vec3, totalVerts)
@@ -607,7 +656,8 @@ func (s loopSurface) subdivideTopology(sc *subdivScratch, dstSlot int, directOut
 			nbOff[v+1] = nbOff[v] + valence[v]
 		}
 		nbVerts = resizeNoZero(&sc.nbVerts, int(nbOff[nv]))
-		cursor := resizeNoZero(&sc.cursor, nv)
+		// sc.edgeSlots is dead after the edge loop; reuse it for the scatter cursor.
+		cursor := resizeNoZero(&sc.edgeSlots, nv)
 		copy(cursor, nbOff[:nv])
 		for i := range edges {
 			info := &edges[i]
@@ -757,7 +807,7 @@ func (s loopSurface) subdivide(sc *subdivScratch, dstSlot int) loopSurface {
 	}
 	next.geo = nextGeo
 	if s.attr != nil {
-		next.subdivideAttrs(s, numEdges, sc, dstSlot)
+		next.subdivideAttrs(s, triEdges, numEdges, sc, dstSlot)
 	}
 	return next
 }
@@ -832,96 +882,129 @@ func (s loopSurface) subdivideFinal(sc *subdivScratch, dstSlot int) Output {
 	for _, a := range s.custom {
 		n = max(n, uint32(len(a.Data)/a.Components))
 	}
-	estNew := numEdges + numEdges/8 + 16
+	estNew := numEdges + numEdges/16 + 16
 	needCap := int(n) + estNew
 
-	uv := growAttrSlice(&sc.uvBuf, s.uv, s.ownsAttrs, needCap)
-	uv2 := growAttrSlice(&sc.uv2Buf, s.uv2, s.ownsAttrs, needCap)
-	col := growAttrSlice(&sc.colorBuf, s.color, s.ownsAttrs, needCap)
-	linCol := growAttrSlice(&sc.linearColorBuf, s.linearColor, s.ownsAttrs, needCap)
+	// Store only newly synthesized attribute midpoints (indices >= n) without copying s's base slices.
+	// On level 1 (!s.ownsAttrs), s's slices belong to Input so sc.*Buf is free for midpoints;
+	// on deeper levels (s.ownsAttrs), s's slices live in sc.*Buf so sc.*MidBuf holds the final midpoints.
+	hasUV := len(s.uv) > 0
+	hasUV2 := len(s.uv2) > 0
+	hasColor := len(s.color) > 0
+	hasLinColor := len(s.linearColor) > 0
+	hasCustom := len(s.custom) > 0
+	hasSkin := len(nextSkin) > 0
 
-	var custom []Attribute
-	if len(s.custom) > 0 {
-		if len(sc.customBuf) < len(s.custom) {
+	var (
+		uvMidDst     *[]math3d.Vec2
+		uv2MidDst    *[]math3d.Vec2
+		colMidDst    *[]core.Color
+		linColMidDst *[]math3d.Vec4
+		customMidDst *[][]float32
+	)
+	if !s.ownsAttrs {
+		uvMidDst, uv2MidDst, colMidDst, linColMidDst, customMidDst = &sc.uvBuf, &sc.uv2Buf, &sc.colorBuf, &sc.linearColorBuf, &sc.customBuf
+	} else {
+		uvMidDst, uv2MidDst, colMidDst, linColMidDst, customMidDst = &sc.uvMidBuf, &sc.uv2MidBuf, &sc.colorMidBuf, &sc.linearColorMidBuf, &sc.customMidBuf
+	}
+
+	var midUV []math3d.Vec2
+	if hasUV {
+		midUV = resetCap(uvMidDst, estNew)
+	}
+	var midUV2 []math3d.Vec2
+	if hasUV2 {
+		midUV2 = resetCap(uv2MidDst, estNew)
+	}
+	var midCol []core.Color
+	if hasColor {
+		midCol = resetCap(colMidDst, estNew)
+	}
+	var midLinCol []math3d.Vec4
+	if hasLinColor {
+		midLinCol = resetCap(linColMidDst, estNew)
+	}
+	var midCustom []Attribute
+	if hasCustom {
+		if len(*customMidDst) < len(s.custom) {
 			grown := make([][]float32, len(s.custom))
-			copy(grown, sc.customBuf)
-			sc.customBuf = grown
+			copy(grown, *customMidDst)
+			*customMidDst = grown
 		}
-		custom = make([]Attribute, len(s.custom))
+		midCustom = make([]Attribute, len(s.custom))
 		for i, a := range s.custom {
-			data := growAttrSlice(&sc.customBuf[i], a.Data, s.ownsAttrs, needCap*a.Components)
-			custom[i] = Attribute{Components: a.Components, Data: data}
+			midCustom[i] = Attribute{Components: a.Components, Data: resetCap(&(*customMidDst)[i], estNew*a.Components)}
 		}
 	}
 
-	hasUV := len(uv) > 0
-	hasUV2 := len(uv2) > 0
-	hasColor := len(col) > 0
-	hasLinColor := len(linCol) > 0
-	hasCustom := len(custom) > 0
-	hasSkin := len(nextSkin) > 0
+	// Every distinct unordered attribute edge {a, b} (a != b) lies on one unique geometry edge ei
+	// because attribute indices strictly refine welded geometry indices at every level.
+	// Index directly by ei in O(1), spilling only UV/attribute seam edges to pooled sc.seamMap.
+	edgeMidKey := resizeZero(&sc.attrMidKeys, numEdges)
+	edgeMidIdx := resizeNoZero(&sc.attrMidSlots, numEdges)
+	clear(sc.seamMap)
+	var midCount uint32
 
-	midSlots := resizeZero(&sc.attrMidSlots, nextPow2((numEdges+numEdges/4+1)*2))
-	mask := uint64(len(midSlots) - 1)
-	midKeys := resetCap(&sc.attrMidKeys, estNew)
-
-	midpoint := func(a, b uint32) uint32 {
-		if a > b {
-			a, b = b, a
+	appendMid := func(a, b uint32) {
+		if hasUV {
+			midUV = append(midUV, s.uv[a].Add(s.uv[b]).Scale(0.5))
 		}
+		if hasUV2 {
+			midUV2 = append(midUV2, s.uv2[a].Add(s.uv2[b]).Scale(0.5))
+		}
+		if hasColor {
+			midCol = append(midCol, midColor(s.color[a], s.color[b]))
+		}
+		if hasLinColor {
+			midLinCol = append(midLinCol, midLinearColor(s.linearColor[a], s.linearColor[b]))
+		}
+		if hasCustom {
+			for ci := range midCustom {
+				src := s.custom[ci].Data
+				c := &midCustom[ci]
+				k := c.Components
+				ai, bi := int(a)*k, int(b)*k
+				for j := range k {
+					c.Data = append(c.Data, float32(0.5*(float64(src[ai+j])+float64(src[bi+j]))))
+				}
+			}
+		}
+	}
+
+	midpoint := func(ei, a, b uint32) uint32 {
 		if a == b {
 			return a
 		}
-		key := (uint64(a) << 32) | uint64(b)
-		h := hashPair(a, b) & mask
-		for {
-			entry := midSlots[h]
-			if entry == 0 {
-				if (len(midKeys)+1)*3 >= len(midSlots)*2 {
-					midSlots = rehashAttrMids(&sc.attrMidSlots, midKeys)
-					mask = uint64(len(midSlots) - 1)
-					h = hashPair(a, b) & mask
-					for midSlots[h] != 0 {
-						h = (h + 1) & mask
-					}
-				}
-				idx := uint32(len(midKeys))
-				midKeys = append(midKeys, key)
-				midSlots[h] = idx + 1
-				if hasUV {
-					uv = append(uv, uv[a].Add(uv[b]).Scale(0.5))
-				}
-				if hasUV2 {
-					uv2 = append(uv2, uv2[a].Add(uv2[b]).Scale(0.5))
-				}
-				if hasColor {
-					col = append(col, midColor(col[a], col[b]))
-				}
-				if hasLinColor {
-					linCol = append(linCol, midLinearColor(linCol[a], linCol[b]))
-				}
-				if hasCustom {
-					for ci := range custom {
-						c := &custom[ci]
-						k := c.Components
-						ai, bi := int(a)*k, int(b)*k
-						for j := range k {
-							c.Data = append(c.Data, float32(0.5*(float64(c.Data[ai+j])+float64(c.Data[bi+j]))))
-						}
-					}
-				}
-				return n + idx
-			}
-			if midKeys[entry-1] == key {
-				return n + (entry - 1)
-			}
-			h = (h + 1) & mask
+		if a > b {
+			a, b = b, a
 		}
+		key := (uint64(a) << 32) | uint64(b)
+		if ek := edgeMidKey[ei]; ek == key {
+			return edgeMidIdx[ei]
+		} else if ek == 0 {
+			idx := n + midCount
+			midCount++
+			edgeMidKey[ei] = key
+			edgeMidIdx[ei] = idx
+			appendMid(a, b)
+			return idx
+		}
+		if idx, ok := sc.seamMap[key]; ok {
+			return idx
+		}
+		if sc.seamMap == nil {
+			sc.seamMap = make(map[uint64]uint32, 64)
+		}
+		idx := n + midCount
+		midCount++
+		sc.seamMap[key] = idx
+		appendMid(a, b)
+		return idx
 	}
 
-	// sc.edgeSlots is dead after subdivideTopology; reuse it for attrVert.
+	// sc.edgeSlots and sc.weldSlots are dead after subdivideTopology; reuse them for attrVert and attrGeo.
 	attrVert := resizeZero(&sc.edgeSlots, needCap)
-	attrGeo := resizeNoZero(&sc.attrGeo, needCap)
+	attrGeo := resizeNoZero(&sc.weldSlots, needCap)
 	// Reuse dstSlot buffers to record each unique output vertex's (geo, attr) pair (size nOut, ~6x smaller than 4*len(s.geo)).
 	outGeo := resetCap(&sc.geoBuf[dstSlot], needCap)
 	outAttr := resetCap(&sc.attrBuf[dstSlot], needCap)
@@ -932,9 +1015,10 @@ func (s loopSurface) subdivideFinal(sc *subdivScratch, dstSlot int) Output {
 		tb := t * 3
 		ob := t * 12
 		ga, gb, gc := s.geo[tb], s.geo[tb+1], s.geo[tb+2]
-		gab, gbc, gca := nv32+triEdges[tb], nv32+triEdges[tb+1], nv32+triEdges[tb+2]
+		e0, e1, e2 := triEdges[tb], triEdges[tb+1], triEdges[tb+2]
+		gab, gbc, gca := nv32+e0, nv32+e1, nv32+e2
 		aa, ab, ac := s.attr[tb], s.attr[tb+1], s.attr[tb+2]
-		aab, abc, aca := midpoint(aa, ab), midpoint(ab, ac), midpoint(ac, aa)
+		aab, abc, aca := midpoint(e0, aa, ab), midpoint(e1, ab, ac), midpoint(e2, ac, aa)
 
 		gs := [12]uint32{ga, gab, gca, gab, gb, gbc, gca, gbc, gc, gab, gbc, gca}
 		as := [12]uint32{aa, aab, aca, aab, ab, abc, aca, abc, ac, aab, abc, aca}
@@ -986,30 +1070,29 @@ func (s loopSurface) subdivideFinal(sc *subdivScratch, dstSlot int) Output {
 	}
 
 	sc.edgeSlots = attrVert
-	sc.attrGeo = attrGeo
+	sc.weldSlots = attrGeo
 	sc.geoBuf[dstSlot] = outGeo
 	sc.attrBuf[dstSlot] = outAttr
-	sc.attrMidKeys = midKeys
 	if hasUV {
-		sc.uvBuf = uv
+		*uvMidDst = midUV
 	}
 	if hasUV2 {
-		sc.uv2Buf = uv2
+		*uv2MidDst = midUV2
 	}
 	if hasColor {
-		sc.colorBuf = col
+		*colMidDst = midCol
 	}
 	if hasLinColor {
-		sc.linearColorBuf = linCol
+		*linColMidDst = midLinCol
 	}
-	for ci := range custom {
-		sc.customBuf[ci] = custom[ci].Data
+	for ci := range midCustom {
+		(*customMidDst)[ci] = midCustom[ci].Data
 	}
 
 	out := Output{Indices: outIndices}
 	if hasCustom {
-		out.Custom = make([]Attribute, len(custom))
-		for ci, ca := range custom {
+		out.Custom = make([]Attribute, len(s.custom))
+		for ci, ca := range s.custom {
 			out.Custom[ci].Components = ca.Components
 		}
 	}
@@ -1031,7 +1114,7 @@ func (s loopSurface) subdivideFinal(sc *subdivScratch, dstSlot int) Output {
 	if hasLinColor {
 		out.LinearColors = make([]math3d.Vec4, nOut)
 	}
-	for ci, ca := range custom {
+	for ci, ca := range s.custom {
 		out.Custom[ci].Data = make([]float32, nOut*ca.Components)
 	}
 	if hasSkin {
@@ -1042,21 +1125,41 @@ func (s loopSurface) subdivideFinal(sc *subdivScratch, dstSlot int) Output {
 		g, a := outGeo[v], outAttr[v]
 		out.Positions[v] = nextPos[g]
 		out.Normals[v] = normals[g]
-		if hasUV {
-			out.UVs[v] = uv[a]
-		}
-		if hasUV2 {
-			out.UV2s[v] = uv2[a]
-		}
-		if hasColor {
-			out.Colors[v] = col[a]
-		}
-		if hasLinColor {
-			out.LinearColors[v] = linCol[a]
-		}
-		for ci, ca := range custom {
-			k := ca.Components
-			copy(out.Custom[ci].Data[v*k:v*k+k], ca.Data[int(a)*k:int(a)*k+k])
+		if a < n {
+			if hasUV {
+				out.UVs[v] = s.uv[a]
+			}
+			if hasUV2 {
+				out.UV2s[v] = s.uv2[a]
+			}
+			if hasColor {
+				out.Colors[v] = s.color[a]
+			}
+			if hasLinColor {
+				out.LinearColors[v] = s.linearColor[a]
+			}
+			for ci, ca := range s.custom {
+				k := ca.Components
+				copy(out.Custom[ci].Data[v*k:v*k+k], ca.Data[int(a)*k:int(a)*k+k])
+			}
+		} else {
+			mi := a - n
+			if hasUV {
+				out.UVs[v] = midUV[mi]
+			}
+			if hasUV2 {
+				out.UV2s[v] = midUV2[mi]
+			}
+			if hasColor {
+				out.Colors[v] = midCol[mi]
+			}
+			if hasLinColor {
+				out.LinearColors[v] = midLinCol[mi]
+			}
+			for ci, ca := range midCustom {
+				k := ca.Components
+				copy(out.Custom[ci].Data[v*k:v*k+k], ca.Data[int(mi)*k:int(mi)*k+k])
+			}
 		}
 		if hasSkin {
 			out.Joints[v] = nextSkin[g].joints
@@ -1087,26 +1190,13 @@ func growAttrSlice[T any](buf *[]T, src []T, owns bool, needCap int) []T {
 	return *buf
 }
 
-func rehashAttrMids(slots *[]uint32, keys []uint64) []uint32 {
-	newSlots := resizeZero(slots, len(*slots)*2)
-	mask := uint64(len(newSlots) - 1)
-	for i, key := range keys {
-		h := hashPair(uint32(key>>32), uint32(key)) & mask
-		for newSlots[h] != 0 {
-			h = (h + 1) & mask
-		}
-		newSlots[h] = uint32(i) + 1
-	}
-	return newSlots
-}
-
 // subdivideAttrs fills next's attributes from s: each corner keeps its attribute, and each edge of a triangle gets the midpoint of its two corners' attributes, shared by the triangles whose corners on that edge share both attributes.
-func (next *loopSurface) subdivideAttrs(s loopSurface, numGeoEdges int, sc *subdivScratch, dstSlot int) {
+func (next *loopSurface) subdivideAttrs(s loopSurface, triEdges []uint32, numGeoEdges int, sc *subdivScratch, dstSlot int) {
 	n := uint32(max(len(s.uv), len(s.uv2), len(s.color), len(s.linearColor)))
 	for _, a := range s.custom {
 		n = max(n, uint32(len(a.Data)/a.Components))
 	}
-	estNew := numGeoEdges + numGeoEdges/8 + 16
+	estNew := numGeoEdges + numGeoEdges/16 + 16
 	needCap := int(n) + estNew
 
 	uv := growAttrSlice(&sc.uvBuf, s.uv, s.ownsAttrs, needCap)
@@ -1134,68 +1224,71 @@ func (next *loopSurface) subdivideAttrs(s loopSurface, numGeoEdges int, sc *subd
 	hasLinColor := len(linCol) > 0
 	hasCustom := len(custom) > 0
 
-	midSlots := resizeZero(&sc.attrMidSlots, nextPow2((numGeoEdges+numGeoEdges/4+1)*2))
-	mask := uint64(len(midSlots) - 1)
-	midKeys := resetCap(&sc.attrMidKeys, estNew)
+	edgeMidKey := resizeZero(&sc.attrMidKeys, numGeoEdges)
+	edgeMidIdx := resizeNoZero(&sc.attrMidSlots, numGeoEdges)
+	clear(sc.seamMap)
+	var midCount uint32
 
-	midpoint := func(a, b uint32) uint32 {
-		if a > b {
-			a, b = b, a
+	appendMid := func(a, b uint32) {
+		if hasUV {
+			uv = append(uv, uv[a].Add(uv[b]).Scale(0.5))
 		}
+		if hasUV2 {
+			uv2 = append(uv2, uv2[a].Add(uv2[b]).Scale(0.5))
+		}
+		if hasColor {
+			col = append(col, midColor(col[a], col[b]))
+		}
+		if hasLinColor {
+			linCol = append(linCol, midLinearColor(linCol[a], linCol[b]))
+		}
+		if hasCustom {
+			for ci := range custom {
+				c := &custom[ci]
+				k := c.Components
+				ai, bi := int(a)*k, int(b)*k
+				for j := range k {
+					c.Data = append(c.Data, float32(0.5*(float64(c.Data[ai+j])+float64(c.Data[bi+j]))))
+				}
+			}
+		}
+	}
+
+	midpoint := func(ei, a, b uint32) uint32 {
 		if a == b {
 			return a
 		}
-		key := (uint64(a) << 32) | uint64(b)
-		h := hashPair(a, b) & mask
-		for {
-			entry := midSlots[h]
-			if entry == 0 {
-				if (len(midKeys)+1)*3 >= len(midSlots)*2 {
-					midSlots = rehashAttrMids(&sc.attrMidSlots, midKeys)
-					mask = uint64(len(midSlots) - 1)
-					h = hashPair(a, b) & mask
-					for midSlots[h] != 0 {
-						h = (h + 1) & mask
-					}
-				}
-				idx := uint32(len(midKeys))
-				midKeys = append(midKeys, key)
-				midSlots[h] = idx + 1
-				if hasUV {
-					uv = append(uv, uv[a].Add(uv[b]).Scale(0.5))
-				}
-				if hasUV2 {
-					uv2 = append(uv2, uv2[a].Add(uv2[b]).Scale(0.5))
-				}
-				if hasColor {
-					col = append(col, midColor(col[a], col[b]))
-				}
-				if hasLinColor {
-					linCol = append(linCol, midLinearColor(linCol[a], linCol[b]))
-				}
-				if hasCustom {
-					for ci := range custom {
-						c := &custom[ci]
-						k := c.Components
-						ai, bi := int(a)*k, int(b)*k
-						for j := range k {
-							c.Data = append(c.Data, float32(0.5*(float64(c.Data[ai+j])+float64(c.Data[bi+j]))))
-						}
-					}
-				}
-				return n + idx
-			}
-			if midKeys[entry-1] == key {
-				return n + (entry - 1)
-			}
-			h = (h + 1) & mask
+		if a > b {
+			a, b = b, a
 		}
+		key := (uint64(a) << 32) | uint64(b)
+		if ek := edgeMidKey[ei]; ek == key {
+			return edgeMidIdx[ei]
+		} else if ek == 0 {
+			idx := n + midCount
+			midCount++
+			edgeMidKey[ei] = key
+			edgeMidIdx[ei] = idx
+			appendMid(a, b)
+			return idx
+		}
+		if idx, ok := sc.seamMap[key]; ok {
+			return idx
+		}
+		if sc.seamMap == nil {
+			sc.seamMap = make(map[uint64]uint32, 64)
+		}
+		idx := n + midCount
+		midCount++
+		sc.seamMap[key] = idx
+		appendMid(a, b)
+		return idx
 	}
 
 	nextAttr := resizeNoZero(&sc.attrBuf[dstSlot], len(s.attr)*4)
 	for t := 0; t < len(s.attr); t += 3 {
 		a, b, c := s.attr[t], s.attr[t+1], s.attr[t+2]
-		ab, bc, ca := midpoint(a, b), midpoint(b, c), midpoint(c, a)
+		ab, bc, ca := midpoint(triEdges[t], a, b), midpoint(triEdges[t+1], b, c), midpoint(triEdges[t+2], c, a)
 		ob := t * 4
 		nextAttr[ob] = a
 		nextAttr[ob+1] = ab
@@ -1211,7 +1304,6 @@ func (next *loopSurface) subdivideAttrs(s loopSurface, numGeoEdges int, sc *subd
 		nextAttr[ob+11] = ca
 	}
 
-	sc.attrMidKeys = midKeys
 	if hasUV {
 		sc.uvBuf = uv
 	}
@@ -1305,7 +1397,7 @@ func (s loopSurface) buildMesh(sc *subdivScratch) Output {
 	// Each attribute index pairs with a single welded position except on degenerate triangles,
 	// so a flat direct-indexed array handles the fast path and overflow handles collisions.
 	attrVert := resizeZero(&sc.edgeSlots, nAttr)
-	attrGeo := resizeNoZero(&sc.attrGeo, nAttr)
+	attrGeo := resizeNoZero(&sc.weldSlots, nAttr)
 	var overflow map[[2]uint32]uint32
 	var vertCount uint32
 	for i, g := range s.geo {

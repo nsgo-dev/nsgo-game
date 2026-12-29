@@ -127,9 +127,15 @@ func matchColliderSuffix(name string) (baseName string, kind ColliderKind, draw 
 		}
 	}
 
-	lower := strings.ToLower(candidate)
+	if len(candidate) < 4 {
+		return trimmed, ColliderNone, true, false
+	}
+	last := candidate[len(candidate)-1] | 0x20
+	if last != 'l' && last != 'y' {
+		return trimmed, ColliderNone, true, false
+	}
 	for _, spec := range colliderSuffixes {
-		if strings.HasSuffix(lower, spec.suffix) {
+		if len(candidate) >= len(spec.suffix) && strings.EqualFold(candidate[len(candidate)-len(spec.suffix):], spec.suffix) {
 			return candidate[:len(candidate)-len(spec.suffix)], spec.kind, spec.draw, true
 		}
 	}
@@ -244,6 +250,11 @@ func nodeEffectiveWorldMatrix(n Node) math3d.Mat4 {
 // It returns (info, true, nil) when the node defines a collider, (zero, false, nil)
 // when the node is not a collider, or an error when extras.collider is malformed.
 func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
+	info, ok, _, err := parseNodeCollider(node)
+	return info, ok, err
+}
+
+func parseNodeCollider(node Node) (NodeCollider, bool, *bool, error) {
 	baseName, kind, draw, hasSuffix := matchColliderSuffix(node.Name)
 	info := NodeCollider{
 		NodeIndex:   -1,
@@ -256,15 +267,17 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 	}
 
 	hasCollider := hasSuffix
+	var drawOverride *bool
 
 	trimmedExtras := bytes.TrimSpace(node.Extras)
 	if len(trimmedExtras) > 0 && trimmedExtras[0] == '{' {
 		var top rawColliderExtras
 		if err := json.Unmarshal(trimmedExtras, &top); err != nil {
-			return NodeCollider{}, false, fmt.Errorf("gltf: parse node %q extras: %w", node.Name, err)
+			return NodeCollider{}, false, nil, fmt.Errorf("gltf: parse node %q extras: %w", node.Name, err)
 		}
 		if top.Draw != nil {
 			info.Draw = *top.Draw
+			drawOverride = top.Draw
 		}
 		rawCol := bytes.TrimSpace(top.Collider)
 		if len(rawCol) > 0 && !bytes.Equal(rawCol, []byte("null")) {
@@ -272,10 +285,10 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 			case 't', 'f':
 				var enabled bool
 				if err := json.Unmarshal(rawCol, &enabled); err != nil {
-					return NodeCollider{}, false, fmt.Errorf("gltf: node %q extras.collider: %w", node.Name, err)
+					return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q extras.collider: %w", node.Name, err)
 				}
 				if !enabled {
-					return NodeCollider{}, false, nil
+					return NodeCollider{}, false, drawOverride, nil
 				}
 				if info.Kind == ColliderNone {
 					info.Kind = ColliderTriMesh
@@ -284,21 +297,21 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 			case '"':
 				var shapeStr string
 				if err := json.Unmarshal(rawCol, &shapeStr); err != nil {
-					return NodeCollider{}, false, fmt.Errorf("gltf: node %q extras.collider: %w", node.Name, err)
+					return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q extras.collider: %w", node.Name, err)
 				}
 				parsedKind, err := parseColliderKindString(shapeStr)
 				if err != nil {
-					return NodeCollider{}, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
+					return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: %w", node.Name, err)
 				}
 				if parsedKind == ColliderNone {
-					return NodeCollider{}, false, nil
+					return NodeCollider{}, false, drawOverride, nil
 				}
 				info.Kind = parsedKind
 				hasCollider = true
 			case '{':
 				var spec rawColliderSpec
 				if err := json.Unmarshal(rawCol, &spec); err != nil {
-					return NodeCollider{}, false, fmt.Errorf("gltf: node %q extras.collider: %w", node.Name, err)
+					return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q extras.collider: %w", node.Name, err)
 				}
 				shapeName := spec.Shape
 				if shapeName == "" {
@@ -307,10 +320,10 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 				if shapeName != "" {
 					parsedKind, err := parseColliderKindString(shapeName)
 					if err != nil {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: %w", node.Name, err)
 					}
 					if parsedKind == ColliderNone {
-						return NodeCollider{}, false, nil
+						return NodeCollider{}, false, drawOverride, nil
 					}
 					info.Kind = parsedKind
 				} else if info.Kind == ColliderNone {
@@ -340,7 +353,7 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 				if len(spec.Center) > 0 {
 					v, err := parseVec3Slice(spec.Center, "center")
 					if err != nil {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: %w", node.Name, err)
 					}
 					info.Center = v
 					info.HasCenter = true
@@ -352,20 +365,20 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 				if len(halfExt) > 0 {
 					v, err := parseVec3Slice(halfExt, "halfExtents")
 					if err != nil {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: %w", node.Name, err)
 					}
 					if v.X < 0 || v.Y < 0 || v.Z < 0 {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: extras.collider.halfExtents must be non-negative", node.Name)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: extras.collider.halfExtents must be non-negative", node.Name)
 					}
 					info.HalfExtents = v
 					info.HasHalfExtents = true
 				} else if len(spec.Size) > 0 {
 					v, err := parseVec3Slice(spec.Size, "size")
 					if err != nil {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: %w", node.Name, err)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: %w", node.Name, err)
 					}
 					if v.X < 0 || v.Y < 0 || v.Z < 0 {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: extras.collider.size must be non-negative", node.Name)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: extras.collider.size must be non-negative", node.Name)
 					}
 					info.HalfExtents = v.Scale(0.5)
 					info.HasHalfExtents = true
@@ -373,7 +386,7 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 				if spec.Radius != nil {
 					r := *spec.Radius
 					if math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) || r <= 0 {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: extras.collider.radius must be finite and > 0", node.Name)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: extras.collider.radius must be finite and > 0", node.Name)
 					}
 					info.Radius = r
 					info.HasRadius = true
@@ -381,7 +394,7 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 				if spec.Height != nil {
 					h := *spec.Height
 					if math.IsNaN(float64(h)) || math.IsInf(float64(h), 0) || h <= 0 {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: extras.collider.height must be finite and > 0", node.Name)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: extras.collider.height must be finite and > 0", node.Name)
 					}
 					info.Height = h
 					info.HasHeight = true
@@ -389,7 +402,7 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 				if spec.Friction != nil {
 					f := *spec.Friction
 					if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) || f < 0 {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: extras.collider.friction must be finite and >= 0", node.Name)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: extras.collider.friction must be finite and >= 0", node.Name)
 					}
 					info.Friction = f
 					info.HasFriction = true
@@ -397,7 +410,7 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 				if spec.Restitution != nil {
 					r := *spec.Restitution
 					if math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) || r < 0 || r > 1 {
-						return NodeCollider{}, false, fmt.Errorf("gltf: node %q: extras.collider.restitution must be in [0, 1]", node.Name)
+						return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q: extras.collider.restitution must be in [0, 1]", node.Name)
 					}
 					info.Restitution = r
 					info.HasRestitution = true
@@ -411,13 +424,13 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 					info.HasMask = true
 				}
 			default:
-				return NodeCollider{}, false, fmt.Errorf("gltf: node %q extras.collider must be a string, boolean, or object", node.Name)
+				return NodeCollider{}, false, drawOverride, fmt.Errorf("gltf: node %q extras.collider must be a string, boolean, or object", node.Name)
 			}
 		}
 	}
 
 	if !hasCollider || info.Kind == ColliderNone {
-		return NodeCollider{}, false, nil
+		return NodeCollider{}, false, drawOverride, nil
 	}
 
 	if info.MeshIndex < 0 {
@@ -430,7 +443,7 @@ func ParseNodeCollider(node Node) (NodeCollider, bool, error) {
 			info.Tag = info.NodeName
 		}
 	}
-	return info, true, nil
+	return info, true, drawOverride, nil
 }
 
 // IsDrawable reports whether n should be rendered visually.
@@ -445,16 +458,12 @@ func (n Node) IsDrawable() bool {
 	if n.IsSocket() {
 		return false
 	}
-	if info, ok, err := ParseNodeCollider(n); err == nil && ok {
+	info, ok, drawOverride, err := parseNodeCollider(n)
+	if err == nil && ok {
 		return info.Draw
 	}
-	// Check standalone extras.draw == false even for non-collider nodes.
-	trimmedExtras := bytes.TrimSpace(n.Extras)
-	if len(trimmedExtras) > 0 && trimmedExtras[0] == '{' {
-		var top rawColliderExtras
-		if err := json.Unmarshal(trimmedExtras, &top); err == nil && top.Draw != nil {
-			return *top.Draw
-		}
+	if drawOverride != nil {
+		return *drawOverride
 	}
 	return true
 }

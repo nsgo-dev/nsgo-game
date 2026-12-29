@@ -376,7 +376,12 @@ func (g *gltfObject) attachLODNodes(d *Drawable, ni int, at, parent *scene3d.Nod
 				under := at
 				if child {
 					under = parent
-					g.nodes[cni] = n
+					if g.nodes == nil {
+						g.nodes = make([]*scene3d.Node, len(g.doc.Nodes))
+					}
+					if cni >= 0 && cni < len(g.nodes) {
+						g.nodes[cni] = n
+					}
 				}
 				if err := under.AddChild(n); err != nil {
 					return nil, fmt.Errorf("model node %d (%q): %w", cni, cn.Name, err)

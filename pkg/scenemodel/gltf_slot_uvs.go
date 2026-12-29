@@ -60,7 +60,13 @@ func setGLTFSlotUVs(m *Material, gm *gltf.Material, sets gltfUVSets) {
 	for i, slot := range [...]*render3d.TextureUV{&m.SlotUVs.BaseColor, &m.SlotUVs.MetallicRoughness, &m.SlotUVs.Normal, &m.SlotUVs.Occlusion, &m.SlotUVs.Emissive} {
 		*slot = uvOf(refs[i])
 	}
-	core := slices.DeleteFunc(slices.Clone(refs[:slotUVCoreCount]), func(ref *gltf.TextureRef) bool { return ref == nil })
+	var coreBuf [slotUVCoreCount]*gltf.TextureRef
+	core := coreBuf[:0]
+	for _, ref := range refs[:slotUVCoreCount] {
+		if ref != nil {
+			core = append(core, ref)
+		}
+	}
 	if len(core) > 0 {
 		first := uvOf(core[0])
 		if first.UVSet == 0 && !first.Transform.IsIdentity() && first.Transform.Center == (math3d.Vec2{}) &&
@@ -71,7 +77,8 @@ func setGLTFSlotUVs(m *Material, gm *gltf.Material, sets gltfUVSets) {
 		}
 	}
 	_, vertex := slotTextureUVs(m)
-	lobes, differs := &MaterialLobeUVs{}, false
+	var lobes MaterialLobeUVs
+	differs := false
 	for i, slot := range lobes.slots() {
 		if ref := refs[slotUVCoreCount+i]; ref != nil {
 			*slot = uvOf(ref)
@@ -79,7 +86,8 @@ func setGLTFSlotUVs(m *Material, gm *gltf.Material, sets gltfUVSets) {
 		}
 	}
 	if differs {
-		m.LobeUVs = lobes
+		cp := lobes
+		m.LobeUVs = &cp
 	}
 }
 
@@ -132,9 +140,9 @@ func (s gltfUVSets) primitive(doc *gltf.Document, prim *gltf.Primitive) (*gltf.P
 	return &p, nil
 }
 
-// primitiveMapRefs returns the texture references of the maps of prim's material and of the KHR_materials_variants variants the part keeps for uvRef (partVariants).
-func (g *gltfObject) primitiveMapRefs(prim *gltf.Primitive, uvRef *gltf.TextureRef) []*gltf.TextureRef {
-	var refs []*gltf.TextureRef
+// primitiveMapRefs appends the texture references of the maps of prim's material and of the KHR_materials_variants variants the part keeps for uvRef (partVariants) into dst.
+func (g *gltfObject) primitiveMapRefs(prim *gltf.Primitive, uvRef *gltf.TextureRef, dst []*gltf.TextureRef) []*gltf.TextureRef {
+	refs := dst
 	add := func(gm *gltf.Material) {
 		for _, ref := range gltfMapRefs(gm) {
 			if ref != nil {
@@ -158,12 +166,31 @@ func (g *gltfObject) primitiveMapRefs(prim *gltf.Primitive, uvRef *gltf.TextureR
 
 // mixedUVSources reports whether refs read different UV sets or transforms.
 func mixedUVSources(refs []*gltf.TextureRef) bool {
-	return slices.ContainsFunc(refs, func(ref *gltf.TextureRef) bool { return !sameUVSource(ref, refs[0]) })
+	if len(refs) < 2 {
+		return false
+	}
+	first := refs[0]
+	for _, ref := range refs[1:] {
+		if !sameUVSource(ref, first) {
+			return true
+		}
+	}
+	return false
 }
 
 // orderUVSets returns the order that puts the UV sets refs read, among them one above TEXCOORD_1, into the two a material's maps can choose from: the lower set first when they read two, and base's first when they read more, the rest of which then read base's. ok is false when they read no set above 1.
 func orderUVSets(base *gltf.TextureRef, refs []*gltf.TextureRef) (s gltfUVSets, ok bool) {
-	var used []int
+	maxTC := 0
+	for _, ref := range refs {
+		if tc := ref.EffectiveTexCoord(); tc > maxTC {
+			maxTC = tc
+		}
+	}
+	if maxTC < 2 || maxTC > 255 {
+		return gltfUVSets{}, false
+	}
+	var usedBuf [8]int
+	used := usedBuf[:0]
 	for _, ref := range refs {
 		if tc := ref.EffectiveTexCoord(); !slices.Contains(used, tc) {
 			used = append(used, tc)

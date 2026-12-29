@@ -34,11 +34,17 @@ func (m Mesh) Subdivide(levels int) (Mesh, error) {
 	if err := m.Validate(); err != nil {
 		return Mesh{}, err
 	}
-	customNames := slices.Sorted(maps.Keys(m.Custom))
-	var custom []loopsubdiv.Attribute
-	for _, name := range customNames {
-		a := m.Custom[name]
-		custom = append(custom, loopsubdiv.Attribute{Components: a.Components, Data: a.Data})
+	var (
+		customNames []string
+		custom      []loopsubdiv.Attribute
+	)
+	if len(m.Custom) > 0 {
+		customNames = slices.Sorted(maps.Keys(m.Custom))
+		custom = make([]loopsubdiv.Attribute, len(customNames))
+		for i, name := range customNames {
+			a := m.Custom[name]
+			custom[i] = loopsubdiv.Attribute{Components: a.Components, Data: a.Data}
+		}
 	}
 	in := loopsubdiv.Input{
 		Positions:    m.Positions,
