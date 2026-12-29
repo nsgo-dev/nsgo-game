@@ -1773,7 +1773,7 @@ func mixerBusRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], pal theme
 					settingsSpecButton(pal, fmt.Sprintf("mixer-bus-%d-down", idx), ed.T("audioMixer.down"), ed.T("audioMixer.moveBusDownLabel", l10n.Param("bus", busName)), false, func() bool {
 						return disabled() || idx >= total-1
 					}, func() { ed.report(ed.MoveAudioBus(idx, idx+1)) }),
-					settingsSpecButton(pal, fmt.Sprintf("mixer-bus-%d-delete", idx), ed.T("audioMixer.del"), ed.T("audioMixer.deleteBusLabel", l10n.Param("bus", busName)), false, disabled, func() {
+					settingsSpecButton(pal, "mixer-bus-"+busName+"-delete", ed.T("audioMixer.del"), ed.T("audioMixer.deleteBusLabel", l10n.Param("bus", busName)), false, disabled, func() {
 						ed.report(ed.DeleteAudioBus(busName))
 					}),
 				},
@@ -2552,7 +2552,7 @@ func mixerEffectRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], pal th
 					settingsSpecButton(pal, fmt.Sprintf("mixer-effect-%d-down", ei), ed.T("audioMixer.down"), ed.T("audioMixer.moveEffectDownLabel", l10n.Param("index", ei)), false, func() bool {
 						return disabled() || ei >= total-1
 					}, func() { ed.report(ed.MoveAudioBusEffect(busName, ei, ei+1)) }),
-					settingsSpecButton(pal, fmt.Sprintf("mixer-effect-%d-remove", ei), ed.T("audioMixer.remove"), ed.T("audioMixer.removeEffectLabel", l10n.Param("index", ei)), false, disabled, func() {
+					settingsSpecButton(pal, countedID(fmt.Sprintf("mixer-effect-%d-remove", ei), total), ed.T("audioMixer.remove"), ed.T("audioMixer.removeEffectLabel", l10n.Param("index", ei)), false, disabled, func() {
 						ed.report(ed.RemoveAudioBusEffect(busName, ei))
 					}),
 				},

@@ -1213,7 +1213,7 @@ func agentOfflineAndQueueSection(ed *Editor, p theme.Palette) []core.Node {
 			}
 			if !offline && !ed.AgentCapReached() {
 				rowKids = append(rowKids, core.View{
-					TestID: fmt.Sprintf("agent-queue-send-%d", qi),
+					TestID: "agent-queue-send-" + q.ID,
 					Role:   core.RoleButton,
 					Label:  ed.T("agentStates.sendQueuedLabel", l10n.Param("prompt", fmt.Sprintf("%q", q.Prompt))),
 					Style: core.Style{
@@ -1242,7 +1242,7 @@ func agentOfflineAndQueueSection(ed *Editor, p theme.Palette) []core.Node {
 				})
 			}
 			rowKids = append(rowKids, core.View{
-				TestID: fmt.Sprintf("agent-queue-remove-%d", qi),
+				TestID: "agent-queue-remove-" + q.ID,
 				Role:   core.RoleButton,
 				Label:  ed.T("agentStates.removeQueuedLabel", l10n.Param("prompt", q.Prompt)),
 				Style: core.Style{

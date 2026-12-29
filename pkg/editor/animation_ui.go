@@ -1050,7 +1050,7 @@ func trackLane(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Signal[uin
 				Children: markers,
 			},
 			specPanelButton(p, specPanelButtonSpec{
-				TestID:     fmt.Sprintf("anim-track-%d-remove", ti),
+				TestID:     countedID(fmt.Sprintf("anim-track-%d-remove", ti), len(ed.clip.Tracks)),
 				Text:       ed.T("anim.remove"),
 				Icon:       lucide.Trash,
 				Label:      ed.T("anim.removeTrack", l10n.Param("name", name)),
@@ -1203,7 +1203,7 @@ func frameTrackLane(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Signa
 				Children: cells,
 			},
 			specPanelButton(p, specPanelButtonSpec{
-				TestID:     fmt.Sprintf("anim-track-%d-remove", ti),
+				TestID:     countedID(fmt.Sprintf("anim-track-%d-remove", ti), len(ed.clip.Tracks)),
 				Text:       ed.T("anim.remove"),
 				Icon:       lucide.Trash,
 				Label:      ed.T("anim.removeTrack", l10n.Param("name", name)),
@@ -1318,7 +1318,7 @@ func colorTrackLane(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Signa
 				Children: markers,
 			},
 			specPanelButton(p, specPanelButtonSpec{
-				TestID:     fmt.Sprintf("anim-track-%d-remove", ti),
+				TestID:     countedID(fmt.Sprintf("anim-track-%d-remove", ti), len(ed.clip.Tracks)),
 				Text:       ed.T("anim.remove"),
 				Icon:       lucide.Trash,
 				Label:      ed.T("anim.removeTrack", l10n.Param("name", name)),

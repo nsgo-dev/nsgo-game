@@ -1622,7 +1622,7 @@ func inspectorExtendedObjectSections(
 							},
 						},
 						ui.Button{
-							TestID:  "inspector-path3d-remove-pt",
+							TestID:  countedID("inspector-path3d-remove-pt", len(obj.Path3D.Points)),
 							Text:    ed.T("inspectorExt.removePoint"),
 							Size:    ui.SizeSmall,
 							Variant: ui.ButtonGhost,

@@ -2172,7 +2172,7 @@ func particles3DBurstEditorView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 							ed.report(ed.SetParticles3DBurst(idx, b))
 						},
 					),
-					p3dButton(cx, ed, fmt.Sprintf("particles3d-burst-remove-%d", idx), func() string {
+					p3dButton(cx, ed, countedID(fmt.Sprintf("particles3d-burst-remove-%d", idx), len(ed.particles3D.bursts)), func() string {
 						return ed.T("particles.remove")
 					}, false, disabled, func() {
 						ed.report(ed.RemoveParticles3DBurst(idx))
@@ -2809,7 +2809,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 						ed.report(ed.SetParticles3DAttractor(idx, a))
 					},
 				),
-				p3dButton(cx, ed, fmt.Sprintf("particles3d-att-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
+				p3dButton(cx, ed, countedID(fmt.Sprintf("particles3d-att-remove-%d", idx), len(cfg.Attractors)), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DAttractor(idx))
 				}),
 			},
@@ -2988,7 +2988,7 @@ func particles3DForcesSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 						ed.report(ed.SetParticles3DCollider(idx, col))
 					},
 				),
-				p3dButton(cx, ed, fmt.Sprintf("particles3d-col-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
+				p3dButton(cx, ed, countedID(fmt.Sprintf("particles3d-col-remove-%d", idx), len(cfg.Colliders)), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DCollider(idx))
 				}),
 			},
@@ -3297,7 +3297,7 @@ func particles3DRenderSectionView(cx *core.Scope, ed *Editor, cfgRev *core.Memo[
 						ed.report(ed.SetParticles3DDrawPass(idx, dp))
 					},
 				),
-				p3dButton(cx, ed, fmt.Sprintf("particles3d-dp-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
+				p3dButton(cx, ed, countedID(fmt.Sprintf("particles3d-dp-remove-%d", idx), len(cfg.DrawPasses)), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DDrawPass(idx))
 				}),
 			},
@@ -3429,7 +3429,7 @@ func particles3DSubEmittersSectionView(cx *core.Scope, ed *Editor, cfgRev *core.
 					next := append(ed.Particles3DTargetPath(), idx)
 					ed.report(ed.SetParticles3DTargetPath(next))
 				}),
-				p3dButton(cx, ed, fmt.Sprintf("particles3d-sub-remove-%d", idx), func() string { return ed.T("particles.remove") }, false, disabled, func() {
+				p3dButton(cx, ed, countedID(fmt.Sprintf("particles3d-sub-remove-%d", idx), len(cfg.SubEmitters)), func() string { return ed.T("particles.remove") }, false, disabled, func() {
 					ed.report(ed.RemoveParticles3DSubEmitter(idx))
 				}),
 			},

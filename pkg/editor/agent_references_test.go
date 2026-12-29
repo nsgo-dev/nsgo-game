@@ -296,7 +296,7 @@ func TestAgentPasteAndDropFormatsAndUnsupportedRefusal(t *testing.T) {
 	}
 
 	// Remove the middle chip via its × button.
-	app.Press("id:agent-image-remove-1")
+	app.Press("id:agent-image-remove-" + imgs[1].ID)
 	app.Settle()
 	if len(ed.AgentAttachedImages()) != 2 {
 		t.Fatalf("after remove attached images = %d, want 2", len(ed.AgentAttachedImages()))

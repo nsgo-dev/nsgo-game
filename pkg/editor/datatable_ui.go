@@ -806,7 +806,7 @@ func dataTableDataRow(cx *core.Scope, p theme.Palette, ed *Editor, rev *core.Sig
 				},
 			}),
 			specPanelButton(p, specPanelButtonSpec{
-				TestID:     fmt.Sprintf("datatable-row-%d-delete", docRow),
+				TestID:     countedID(fmt.Sprintf("datatable-row-%d-delete", docRow), ed.table.doc.RowCount()),
 				Icon:       lucide.Trash,
 				Label:      ed.T("datatable.deleteRow", l10n.Param("row", docRow+1)),
 				Tooltip:    ed.T("datatable.deleteRow", l10n.Param("row", docRow+1)),

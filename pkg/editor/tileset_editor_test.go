@@ -359,7 +359,7 @@ func TestTilesetEditorCollisionShapesCustomDataAndUndo(t *testing.T) {
 		t.Fatalf("tile 0 collision = %+v", info0)
 	}
 	// Verify polygon shape removal is undoable.
-	app.Press("id:tileset-shape-remove-1")
+	app.Press("id:tileset-shape-remove-1-of-2")
 	info0, _ = ed.TilesetTileInfo(0)
 	if len(info0.Shapes) != 1 {
 		t.Fatalf("shapes after remove = %d, want 1", len(info0.Shapes))

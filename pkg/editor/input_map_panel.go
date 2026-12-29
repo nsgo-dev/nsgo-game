@@ -1627,7 +1627,7 @@ func inputActionsTab(
 										}
 										return pal.Panel
 									}),
-									settingsSpecButton(pal, fmt.Sprintf("input-action-%d-delete", idx), "×", ed.T("inputMap.deleteActionLabel", l10n.Param("action", actName)), false, disabled, func() {
+									settingsSpecButton(pal, "input-action-"+actName+"-delete", "×", ed.T("inputMap.deleteActionLabel", l10n.Param("action", actName)), false, disabled, func() {
 										ed.report(ed.DeleteInputAction(actName))
 									}),
 								},
@@ -1751,7 +1751,7 @@ func inputActionsTab(
 										}
 										rows := make([]core.Node, 0, len(binds))
 										for bi, bind := range binds {
-											rows = append(rows, inputBindingRow(cx, ed, rev, actName, bi, bind.Kind, disabled))
+											rows = append(rows, inputBindingRow(cx, ed, rev, actName, bi, len(binds), bind.Kind, disabled))
 										}
 										return core.View{Style: core.Style{Gap: 4}, Children: rows}
 									}),
@@ -1861,7 +1861,7 @@ func keyCaptureBanner(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 	}
 }
 
-func inputBindingRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], actName string, bi int, kind string, disabled func() bool) core.Node {
+func inputBindingRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], actName string, bi, total int, kind string, disabled func() bool) core.Node {
 	readBinding := func() (project.Binding, bool) {
 		ai := ed.findInputActionIndex(actName)
 		if ai < 0 || bi < 0 || bi >= len(ed.Project.Input.Actions[ai].Bindings) {
@@ -2011,7 +2011,7 @@ func inputBindingRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], actNa
 	rowChildren = append(rowChildren, editorControls...)
 	rowChildren = append(rowChildren,
 		core.View{Style: core.Style{FlexGrow: 1}},
-		settingsSpecButton(pal, fmt.Sprintf("input-binding-%d-remove", bi), ed.T("inputMap.remove"), ed.T("inputMap.removeBindingLabel", l10n.Param("index", bi)), false, disabled, func() {
+		settingsSpecButton(pal, countedID(fmt.Sprintf("input-binding-%d-remove", bi), total), ed.T("inputMap.remove"), ed.T("inputMap.removeBindingLabel", l10n.Param("index", bi)), false, disabled, func() {
 			ed.report(ed.RemoveInputBinding(actName, bi))
 		}),
 	)
@@ -2509,7 +2509,7 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 											},
 										},
 									},
-									settingsSpecButton(pal, fmt.Sprintf("input-axis-%d-delete", idx), "×", ed.T("inputMap.deleteAxisLabel", l10n.Param("axis", axName)), false, disabled, func() {
+									settingsSpecButton(pal, "input-axis-"+axName+"-delete", "×", ed.T("inputMap.deleteAxisLabel", l10n.Param("axis", axName)), false, disabled, func() {
 										ed.report(ed.DeleteInputAxis(idx))
 									}),
 								},
@@ -2662,7 +2662,7 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 													ed.report(ed.SetInputMotionAxis(idx, next))
 												},
 											},
-											settingsSpecButton(pal, fmt.Sprintf("input-motion-%d-delete", idx), "×", ed.T("inputMap.deleteMotionLabel", l10n.Param("axis", mName)), false, disabled, func() {
+											settingsSpecButton(pal, "input-motion-"+mName+"-delete", "×", ed.T("inputMap.deleteMotionLabel", l10n.Param("axis", mName)), false, disabled, func() {
 												ed.report(ed.DeleteInputMotionAxis(idx))
 											}),
 										},
@@ -2850,7 +2850,7 @@ func inputAxesTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disabled
 													ed.report(ed.SetInputGamepadAxis(idx, next))
 												},
 											},
-											settingsSpecButton(pal, fmt.Sprintf("input-gamepad-axis-%d-delete", idx), "×", ed.T("inputMap.deleteGamepadLabel", l10n.Param("axis", gName)), false, disabled, func() {
+											settingsSpecButton(pal, "input-gamepad-axis-"+gName+"-delete", "×", ed.T("inputMap.deleteGamepadLabel", l10n.Param("axis", gName)), false, disabled, func() {
 												ed.report(ed.DeleteInputGamepadAxis(idx))
 											}),
 										},
@@ -3141,7 +3141,7 @@ func inputContextsTab(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disa
 													ed.report(ed.SetInputContext(idx, next))
 												},
 											},
-											settingsSpecButton(pal, fmt.Sprintf("input-context-%d-delete", idx), ed.T("inputMap.remove"), ed.T("inputMap.deleteContextLabel", l10n.Param("context", ctxName)), false, disabled, func() {
+											settingsSpecButton(pal, "input-context-"+ctxName+"-delete", ed.T("inputMap.remove"), ed.T("inputMap.deleteContextLabel", l10n.Param("context", ctxName)), false, disabled, func() {
 												ed.report(ed.DeleteInputContext(idx))
 											}),
 										},

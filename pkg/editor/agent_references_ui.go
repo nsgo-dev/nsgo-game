@@ -753,7 +753,7 @@ func agentAttachedImageChipsView(ed *Editor, p theme.Palette) []core.Node {
 					Trigger: pinBtn,
 				},
 				core.View{
-					TestID: fmt.Sprintf("agent-image-remove-%d", idx),
+					TestID: "agent-image-remove-" + item.ID,
 					Role:   core.RoleButton,
 					Label:  strings.ReplaceAll(ed.T("agent.ref.removeImage"), "{name}", item.Name),
 					Style: core.Style{

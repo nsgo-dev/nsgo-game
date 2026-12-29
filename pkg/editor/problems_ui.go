@@ -238,7 +238,7 @@ func ProblemsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				}))
 			}
 			rowLine = append(rowLine, specPanelButton(p, specPanelButtonSpec{
-				TestID:  fmt.Sprintf("problems-row-ignore-%d", i),
+				TestID:  "problems-row-ignore-" + problemID(item),
 				Text:    ed.T("problems.ignore"),
 				Label:   ed.T("problems.ignore"),
 				Variant: specBtnGhost,
@@ -618,6 +618,8 @@ func ProblemAgentPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 							Children: diffNodes,
 						},
 						core.View{
+							// The card shows the next problem once this one is applied or ignored, and the focus must not follow it there.
+							TestID: "problem-fix-actions-" + fixID,
 							Style: core.Style{
 								Direction:   core.Row,
 								AlignItems:  core.AlignCenter,
@@ -717,7 +719,8 @@ func ProblemAgentPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 			} else {
 				targetProb := prob
 				body = append(body, core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+					TestID: "problem-fix-actions-" + problemID(targetProb),
+					Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
 						core.View{
 							TestID:    "problem-fix-show",
@@ -991,4 +994,9 @@ func ProblemAgentPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 			}
 		},
 	}
+}
+
+// problemID names a problem in a TestID by all that tells it from the others, as IgnoreProblem does.
+func problemID(p assetcheck.Problem) string {
+	return fmt.Sprintf("%s-%d-%d-%s-%s", p.File, p.Line, p.Column, p.Object, p.Message)
 }

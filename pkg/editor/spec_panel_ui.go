@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"strconv"
+
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -249,6 +251,13 @@ func specSectionLabel(p theme.Palette, text string) core.Node {
 			FlexShrink:    core.NoShrink,
 		},
 	}
+}
+
+// countedID ends the TestID of a button that takes an item out of its list with the list's length n, for an item with no ID or unique name to put there.
+// A Dynamic that runs again hands the keyboard focus on to the button with the same TestID, or to the next one without any, so with the index alone a second Enter would take out the next item too.
+// Taking an item out changes n, so the focus leaves instead, even between equal items.
+func countedID(id string, n int) string {
+	return id + "-of-" + strconv.Itoa(n)
 }
 
 // specPanelButton renders a real base.Button on theme.Palette tokens, heights (28/30), radius (8),

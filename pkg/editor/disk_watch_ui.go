@@ -129,6 +129,8 @@ func diskConflictBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], c
 					},
 				},
 				core.View{
+					// The next conflict takes the bar once this one is settled, and the focus must not follow it there.
+					TestID:   "disk-conflict-actions-" + string(kind),
 					Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 					Children: actions,
 				},

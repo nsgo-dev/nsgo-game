@@ -2362,12 +2362,12 @@ func agentQueuedRequestsView(ed *Editor, queued []AgentQueuedRequest, limitReach
 			},
 		}
 		if !limitReached {
-			rowChildren = append(rowChildren, settingsSpecButton(p, fmt.Sprintf("agent-queued-send-%d", idx), ed.T("composer.send"), ed.T("agentUI.sendQueuedLabel"), true, nil, func() {
+			rowChildren = append(rowChildren, settingsSpecButton(p, "agent-queued-send-"+item.ID, ed.T("composer.send"), ed.T("agentUI.sendQueuedLabel"), true, nil, func() {
 				ed.report(ed.SendQueuedAgentRequest(item.ID))
 			}))
 		}
 		rowChildren = append(rowChildren, ui.Button{
-			TestID:  fmt.Sprintf("agent-queued-remove-%d", idx),
+			TestID:  "agent-queued-remove-" + item.ID,
 			Label:   ed.T("agentUI.removeFromQueue", l10n.Param("prompt", fmt.Sprintf("%q", item.Prompt))),
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSmall,

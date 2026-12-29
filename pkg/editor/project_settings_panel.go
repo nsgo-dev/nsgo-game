@@ -1795,7 +1795,7 @@ func psAutoloadSection(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dis
 				n := len(ed.Project.Autoload.Scenes)
 				rows := make([]core.Node, 0, n)
 				for i := range n {
-					rows = append(rows, psAutoloadEntryRow(cx, ed, rev, "scene", i, disabled, sceneFiles, pathOptionsWithCurrent,
+					rows = append(rows, psAutoloadEntryRow(cx, ed, rev, "scene", i, n, disabled, sceneFiles, pathOptionsWithCurrent,
 						func(idx int) (project.Entry, bool) {
 							if ed.Project == nil || ed.Project.Autoload == nil || idx >= len(ed.Project.Autoload.Scenes) {
 								return project.Entry{}, false
@@ -1880,7 +1880,7 @@ func psAutoloadSection(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dis
 				n := len(ed.Project.Autoload.Resources)
 				rows := make([]core.Node, 0, n)
 				for i := range n {
-					rows = append(rows, psAutoloadEntryRow(cx, ed, rev, "resource", i, disabled, resourceFiles, pathOptionsWithCurrent,
+					rows = append(rows, psAutoloadEntryRow(cx, ed, rev, "resource", i, n, disabled, resourceFiles, pathOptionsWithCurrent,
 						func(idx int) (project.Entry, bool) {
 							if ed.Project == nil || ed.Project.Autoload == nil || idx >= len(ed.Project.Autoload.Resources) {
 								return project.Entry{}, false
@@ -1961,7 +1961,7 @@ func psAutoloadEntryRow(
 	ed *Editor,
 	rev *core.Signal[uint64],
 	kind string,
-	idx int,
+	idx, total int,
 	disabled func() bool,
 	files *core.Memo[[]string],
 	pathOptions func([]string, string) []ui.Option[string],
@@ -2086,7 +2086,7 @@ func psAutoloadEntryRow(
 							},
 						},
 					},
-					settingsSpecButton(ed.Palette(cx), prefix+"-remove", ed.T("projectSettings.remove"), ed.T("projectSettings.autoload.entryRemoveLabel", l10n.Param("kind", kindLabel), l10n.Param("index", idx)), false, disabled, func() {
+					settingsSpecButton(ed.Palette(cx), countedID(prefix+"-remove", total), ed.T("projectSettings.remove"), ed.T("projectSettings.autoload.entryRemoveLabel", l10n.Param("kind", kindLabel), l10n.Param("index", idx)), false, disabled, func() {
 						if err := remove(idx); err != nil {
 							rowErr.Set(err.Error())
 							ed.report(err)

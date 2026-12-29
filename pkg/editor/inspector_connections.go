@@ -780,7 +780,7 @@ func connectionsSection(
 				OnPress:  func() { openEdit(en) },
 			},
 			ui.IconButton{
-				TestID:   rowID + "-remove",
+				TestID:   countedID(rowID+"-remove", len(ed.Doc.Connections)),
 				Icon:     lucide.X,
 				Label:    ed.T("inspector.removeConnection"),
 				Size:     20,

@@ -311,7 +311,7 @@ func briefSettingsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 									Style:   core.Style{FontSize: 12, Color: p.TextPrimary},
 								},
 								ui.Button{
-									TestID:   fmt.Sprintf("%s-remove-%d", testPrefix, i),
+									TestID:   testPrefix + "-remove-" + val,
 									Text:     "×",
 									Label:    ed.T("settings.briefRemoveItem", l10n.Param("item", val)),
 									Size:     ui.SizeSmall,
@@ -791,7 +791,7 @@ func briefSettingsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 												basisSelect(fmt.Sprintf("brief-target-basis-%d", i), "settings.briefTargetBasisLabel",
 													func() string { return t.Basis }, func(basis string) { setTargetBasis(t, basis) }),
 												ui.Button{
-													TestID:   fmt.Sprintf("brief-target-remove-%d", i),
+													TestID:   fmt.Sprintf("brief-target-remove-%s-%s", t.Metric, t.Scene),
 													Text:     "×",
 													Label:    ed.T("settings.briefRemoveTarget", l10n.Param("metric", t.Metric)),
 													Size:     ui.SizeSmall,

@@ -81,7 +81,7 @@ func TestAnimationPanelSpecStatesAndKeyboardActivation(t *testing.T) {
 	}
 
 	// Verify real button roles and >= 28x28 hit targets on animation keys, events, and header controls.
-	for _, id := range []string{"anim-play", "anim-loop", "anim-save", "anim-close", "anim-key-0-0", "anim-key-0-1", "anim-event-0", "anim-track-0-remove"} {
+	for _, id := range []string{"anim-play", "anim-loop", "anim-save", "anim-close", "anim-key-0-0", "anim-key-0-1", "anim-event-0", "anim-track-0-remove-of-1"} {
 		assertSpecButtonControl(t, app2, id)
 	}
 
@@ -190,7 +190,7 @@ func TestDataTablePanelSpecStatesAndKeyboardActivation(t *testing.T) {
 	})
 	app.Settle()
 
-	for _, id := range []string{"datatable-add-row", "datatable-save", "datatable-close", "datatable-col-hp", "datatable-row-0-up", "datatable-row-0-down", "datatable-row-0-delete"} {
+	for _, id := range []string{"datatable-add-row", "datatable-save", "datatable-close", "datatable-col-hp", "datatable-row-0-up", "datatable-row-0-down", "datatable-row-0-delete-of-3"} {
 		assertSpecButtonControl(t, app, id)
 	}
 

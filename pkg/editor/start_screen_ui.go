@@ -552,7 +552,7 @@ func startRecentRow(p theme.Palette, ed *Editor, index int, entry RecentProjectE
 				When: func() bool { return entryMissing },
 				Then: func(cx *core.Scope) core.Node {
 					return ui.Button{
-						TestID:  fmt.Sprintf("start-recent-remove-%d", index),
+						TestID:  "start-recent-remove-" + entry.Path,
 						Icon:    lucide.X,
 						Label:   ed.T("startScreen.removeMissingLabel", l10n.Param("name", entry.Name)),
 						Variant: ui.ButtonGhost,

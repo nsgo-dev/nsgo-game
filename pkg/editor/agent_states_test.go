@@ -616,7 +616,7 @@ func TestAgentStateOfflineQueueManualToolsAndManualSendBackOnline(t *testing.T) 
 	}
 
 	// Remove the first queued request.
-	app.Press("id:agent-queue-remove-0")
+	app.Press("id:agent-queue-remove-" + ed.AgentQueuedRequests()[0].ID)
 	app.Settle()
 	if hdr := agentViewText(t, app, "id:agent-queue-header"); hdr != "QUEUED · 1" {
 		t.Fatalf("queue header after remove = %q, want QUEUED · 1", hdr)
@@ -628,11 +628,11 @@ func TestAgentStateOfflineQueueManualToolsAndManualSendBackOnline(t *testing.T) 
 	if len(sentPrompts) != 0 {
 		t.Fatal("queued request ran automatically upon coming back online")
 	}
-	if !app.Exists("id:agent-queue-send-0") {
+	if !app.Exists("id:agent-queue-send-" + ed.AgentQueuedRequests()[0].ID) {
 		t.Fatal("Send button not shown for waiting queued request once back online")
 	}
 
-	app.Press("id:agent-queue-send-0")
+	app.Press("id:agent-queue-send-" + ed.AgentQueuedRequests()[0].ID)
 	app.WaitUntil(5*time.Second, func() bool {
 		return len(sentPrompts) == 1
 	})

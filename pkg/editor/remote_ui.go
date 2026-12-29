@@ -1673,7 +1673,7 @@ func remoteLiveChangesSection(cx *core.Scope, ed *Editor) core.Node {
 						},
 					},
 					ui.Button{
-						TestID:  fmt.Sprintf("remote-change-revert-%d", idx),
+						TestID:  fmt.Sprintf("remote-change-revert-%s-%s-%s", ref, comp, field),
 						Text:    ed.T("remote.undo"),
 						Label:   ed.T("remote.undoLabel"),
 						Size:    ui.SizeSmall,

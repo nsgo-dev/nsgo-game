@@ -488,7 +488,7 @@ func TestAnimationPanelKeysAndEditsThroughTheUI(t *testing.T) {
 	if got := len(ed.Clip().Tracks[0].Keys); got != 2 {
 		t.Fatalf("keys after undoing the delete = %d", got)
 	}
-	app.Press("id:anim-track-0-remove")
+	app.Press("id:anim-track-0-remove-of-1")
 	if len(ed.Clip().Tracks) != 0 || app.Exists("id:anim-track-0-label") {
 		t.Fatal("the track is still there after Remove")
 	}

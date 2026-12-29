@@ -182,7 +182,7 @@ func TestAgentWeeklyLimitQueuesAndRefusesAgentRaise(t *testing.T) {
 	}
 
 	// Person sends the queued request from the queue list.
-	app.Press("id:agent-queued-send-0")
+	app.Press("id:agent-queued-send-" + ed.AgentQueuedRequests()[0].ID)
 	app.WaitUntil(5*time.Second, func() bool { return !ed.AgentWorking() && apiHits.Load() == 3 })
 	app.Settle()
 	if len(ed.AgentQueuedRequests()) != 0 {

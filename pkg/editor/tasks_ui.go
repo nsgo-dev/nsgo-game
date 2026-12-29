@@ -1126,6 +1126,8 @@ func taskDetailView(ed *Editor, p theme.Palette, focused AgentTask, hasFocused b
 	}
 	if len(actionRow) > 0 {
 		detailKids = append(detailKids, core.View{
+			// The next task takes the detail's place once this one is dismissed, and the focus must not follow it there.
+			TestID: "tasks-detail-actions-" + id,
 			Style: core.Style{
 				Direction: core.Row,
 				Gap:       8,

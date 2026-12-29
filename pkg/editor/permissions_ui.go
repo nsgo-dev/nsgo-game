@@ -897,7 +897,7 @@ func permissionsMainPaneView(
 							orderBtn(fmt.Sprintf("perm-rule-%d-down", rowIdx), ed.T("permissions.moveDown"), lucide.ChevronDown(), rowIdx == len(perms.Rules)-1, false, func() {
 								ed.report(ed.MovePermissionRule(rowIdx, 1))
 							}),
-							orderBtn(fmt.Sprintf("perm-rule-%d-remove", rowIdx), ed.T("permissions.removeRule"), lucide.X(), false, true, func() {
+							orderBtn(countedID(fmt.Sprintf("perm-rule-%d-remove", rowIdx), len(perms.Rules)), ed.T("permissions.removeRule"), lucide.X(), false, true, func() {
 								ed.report(ed.RemovePermissionRule(rowIdx))
 							}),
 						},
@@ -1009,7 +1009,7 @@ func permissionsMainPaneView(
 						},
 						specDecisionBadge(p, h.IncomingDecision, false),
 						ui.Button{
-							TestID:  fmt.Sprintf("perm-held-reject-%d", i),
+							TestID:  "perm-held-reject-" + hID,
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
 							Text:    ed.T("permissions.keepStricter"),
@@ -1031,7 +1031,7 @@ func permissionsMainPaneView(
 							},
 						},
 						ui.Button{
-							TestID:  fmt.Sprintf("perm-held-confirm-%d", i),
+							TestID:  "perm-held-confirm-" + hID,
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
 							Text:    ed.T("permissions.confirmRule"),

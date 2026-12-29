@@ -667,7 +667,7 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 					},
 				),
 				ui.Button{
-					TestID:   fmt.Sprintf("particles-burst-remove-%d", idx),
+					TestID:   countedID(fmt.Sprintf("particles-burst-remove-%d", idx), len(cfg.Bursts)),
 					Text:     ed.T("particles.remove"),
 					Size:     ui.SizeSmall,
 					Variant:  ui.ButtonGhost,
@@ -957,7 +957,7 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 			Children: []core.Node{
 				core.Text{Content: fmt.Sprintf("#%d %s", idx+1, kind), Style: core.Style{FontSize: 11, Color: colors.Muted()}},
 				ui.Button{
-					TestID:   fmt.Sprintf("particles-collider-remove-%d", idx),
+					TestID:   countedID(fmt.Sprintf("particles-collider-remove-%d", idx), len(colList)),
 					Text:     ed.T("particles.remove"),
 					Label:    ed.T("particles.remove"),
 					Size:     ui.SizeSmall,
@@ -1203,7 +1203,7 @@ func particleFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 					},
 				},
 				ui.Button{
-					TestID:   fmt.Sprintf("particles-sub-remove-%d", idx),
+					TestID:   countedID(fmt.Sprintf("particles-sub-remove-%d", idx), len(cfg.SubEmitters)),
 					Text:     ed.T("particles.remove"),
 					Size:     ui.SizeSmall,
 					Variant:  ui.ButtonGhost,

@@ -139,7 +139,7 @@ func SceneTabsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.No
 										Children: labelChildren,
 									},
 									ui.IconButton{
-										TestID:   fmt.Sprintf("scene-tab-close-%d", idx),
+										TestID:   fmt.Sprintf("scene-tab-close-%d", t.ID),
 										Icon:     lucide.X,
 										Size:     18,
 										IconSize: 11,

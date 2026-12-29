@@ -94,6 +94,10 @@ func viewportSketchOverlayView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 					_ = rev.Get()
 					return ed.SelectedSketchMark()
 				})
+				markCount := core.NewMemo(cx, func() int {
+					_ = rev.Get()
+					return len(ed.SketchMarks())
+				})
 
 				return core.View{
 					TestID:        "viewport-sketch-overlay-wrap",
@@ -343,7 +347,7 @@ func viewportSketchOverlayView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 												},
 											}),
 											ui.Button{
-												TestID:   "sketch-mark-delete",
+												TestID:   countedID(fmt.Sprintf("sketch-mark-delete-%d", num), markCount.Get()),
 												Icon:     lucide.Trash,
 												IconSize: 13,
 												Label:    ed.T("sketchExtra.deleteMark", l10n.Param("num", m.Number)),

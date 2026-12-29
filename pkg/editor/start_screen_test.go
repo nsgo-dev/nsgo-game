@@ -285,14 +285,14 @@ func TestStartScreenFolderPickerAndMissingRecentUI(t *testing.T) {
 	}
 	app.Post(func() { ed.SetStartScreenOpen(true) })
 	app.Settle()
-	if !app.Exists("id:start-recent-missing-0") || !app.Exists("id:start-recent-remove-0") {
+	if !app.Exists("id:start-recent-missing-0") || !app.Exists("id:start-recent-remove-"+ed.RecentProjects()[0].Path) {
 		t.Fatal("missing recent project badge or remove button did not render")
 	}
 	app.Press("id:start-recent-0")
 	if !ed.StartScreenOpen() || !strings.Contains(ed.Status, "missing") {
 		t.Fatalf("pressing missing recent project: startOpen=%v status=%q", ed.StartScreenOpen(), ed.Status)
 	}
-	app.Press("id:start-recent-remove-0")
+	app.Press("id:start-recent-remove-" + ed.RecentProjects()[0].Path)
 	if len(ed.RecentProjects()) != 0 || app.Exists("id:start-recent-section") {
 		t.Fatalf("after removing last recent project: count=%d sectionExists=%v", len(ed.RecentProjects()), app.Exists("id:start-recent-section"))
 	}

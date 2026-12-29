@@ -169,7 +169,7 @@ func psPhysicsSection(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disa
 						Content: ed.T("projectSettings.physics.layerItem", l10n.Param("bit", l.Bit), l10n.Param("name", l.Name)),
 						Style:   core.Style{FontSize: 12.5, Color: pal.TextSecondary, FlexGrow: 1},
 					},
-					settingsSpecButton(pal, "project-settings-physics-layer-remove-"+strconv.Itoa(idx), ed.T("projectSettings.remove"), ed.T("projectSettings.physics.removeLayerLabel", l10n.Param("name", l.Name)), false, disabled, func() {
+					settingsSpecButton(pal, "project-settings-physics-layer-remove-"+strconv.Itoa(l.Bit), ed.T("projectSettings.remove"), ed.T("projectSettings.physics.removeLayerLabel", l10n.Param("name", l.Name)), false, disabled, func() {
 						if err := ed.RemoveProjectPhysicsLayer(idx); err != nil {
 							layerErr.Set(err.Error())
 							ed.report(err)

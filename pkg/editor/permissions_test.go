@@ -241,7 +241,7 @@ func TestPermissionsSettingsUIProfilesArrowsBlockedLinkAndAlwaysToast(t *testing
 	if ed.PermissionsFocusedRule() != lastIdx-1 {
 		t.Fatalf("after move up: focused = %d, want %d", ed.PermissionsFocusedRule(), lastIdx-1)
 	}
-	app.Press("id:perm-rule-6-remove")
+	app.Press("id:perm-rule-6-remove-of-8")
 	if got := len(ed.Permissions().Rules); got != beforeCount {
 		t.Fatalf("after remove rule: count = %d, want %d", got, beforeCount)
 	}

@@ -653,7 +653,7 @@ func TestConnectionsEditOnceRemoveAndJump(t *testing.T) {
 	}
 
 	// Remove via UI, Undo puts it back, Redo removes it again.
-	app.Press("id:inspector-conn-out-0-remove")
+	app.Press("id:inspector-conn-out-0-remove-of-1")
 	if len(ed.Doc.Connections) != 0 {
 		t.Fatalf("connections after remove = %+v, want empty", ed.Doc.Connections)
 	}

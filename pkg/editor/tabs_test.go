@@ -2,6 +2,7 @@ package editor_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -380,7 +381,7 @@ func TestSceneTabsUIAndOpenInstancedBaseButtons(t *testing.T) {
 	if ed.ActiveTab() != 0 || ed.ScenePath != "scenes/level.scene.yaml" {
 		t.Fatalf("clicking scene-tab-0: active=%d path=%q", ed.ActiveTab(), ed.ScenePath)
 	}
-	app.Press("id:scene-tab-close-1")
+	app.Press(tabCloseID(ed, 1))
 	app.Settle()
 	if !app.Exists("id:unsaved-dialog") {
 		t.Fatal("closing dirty inactive tab 1 did not prompt")
@@ -400,14 +401,14 @@ func TestSceneTabsUIAndOpenInstancedBaseButtons(t *testing.T) {
 	}
 
 	// Closing a clean tab closes immediately without prompting.
-	app.Press("id:scene-tab-close-1")
+	app.Press(tabCloseID(ed, 1))
 	app.Settle()
 	if app.Exists("id:unsaved-dialog") || ed.TabCount() != 1 {
 		t.Fatalf("closing clean tab 1: prompt=%v tabs=%d", app.Exists("id:unsaved-dialog"), ed.TabCount())
 	}
 
 	// Closing the last remaining tab replaces it cleanly with an untitled tab.
-	app.Press("id:scene-tab-close-0")
+	app.Press(tabCloseID(ed, 0))
 	app.Settle()
 	if ed.TabCount() != 1 || ed.Doc == nil || ed.ScenePath != "" || ed.SceneLabel() != "Untitled" {
 		t.Fatalf("after closing last tab: tabs=%d doc=%v path=%q label=%q", ed.TabCount(), ed.Doc != nil, ed.ScenePath, ed.SceneLabel())
@@ -674,4 +675,9 @@ func TestSaveAllReturnsErrNoRoomsFileWhenUntitledRoomsDirty(t *testing.T) {
 	if err := ed.SaveAll(); !errors.Is(err, editor.ErrNoRoomsFile) {
 		t.Fatalf("SaveAll() = %v, want ErrNoRoomsFile", err)
 	}
+}
+
+// tabCloseID selects the close button of the scene tab at index.
+func tabCloseID(ed *editor.Editor, index int) string {
+	return fmt.Sprintf("id:scene-tab-close-%d", ed.Tabs()[index].ID)
 }

@@ -1521,7 +1521,7 @@ func btSidebar(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.Pal
 						core.Text{Content: kName + defStr, Style: core.Style{FlexGrow: 1, FontSize: 11.5, FontWeight: 600, Color: curPal.TextPrimary}},
 						core.Text{Content: string(entry.Type), Style: core.Style{FontSize: 11, FontFamily: core.FontMonospace, Color: curPal.TextMuted}},
 						specPanelButton(curPal, specPanelButtonSpec{
-							TestID:  fmt.Sprintf("bt-bb-del-%d", i),
+							TestID:  "bt-bb-del-" + kName,
 							Icon:    lucide.X,
 							Label:   ed.T("bt.removeBlackboardKey", l10n.Param("key", kName)),
 							Variant: specBtnQuiet,

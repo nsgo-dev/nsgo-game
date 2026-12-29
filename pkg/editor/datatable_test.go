@@ -409,7 +409,7 @@ func TestDataTableRegisteredRowTypeRefusesInvalidEditsInGrid(t *testing.T) {
 	if v, _ := ed.DataTable().Cell(2, "enemy_id"); v.Text != "" {
 		t.Fatalf("moved new row not at index 2: %+v", v)
 	}
-	app.Press("id:datatable-row-2-delete")
+	app.Press("id:datatable-row-2-delete-of-4")
 	app.Settle()
 	if ed.DataTable().RowCount() != 3 {
 		t.Fatalf("RowCount after delete = %d", ed.DataTable().RowCount())

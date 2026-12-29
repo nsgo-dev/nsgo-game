@@ -1,6 +1,7 @@
 package editor_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,10 +362,10 @@ func TestSettingsFourPagesTabReachableWithFocusRings(t *testing.T) {
 				"input-add-action",
 				"input-action-0-select",
 				"input-action-1-select",
-				"input-action-0-delete",
+				"input-action-" + ed.Project.Input.Actions[0].Name + "-delete",
 				"input-capture-key",
 				"input-binding-0-select",
-				"input-binding-0-remove",
+				fmt.Sprintf("input-binding-0-remove-of-%d", len(ed.Project.Input.Actions[0].Bindings)),
 				"input-map-close",
 			},
 		},
@@ -380,7 +381,7 @@ func TestSettingsFourPagesTabReachableWithFocusRings(t *testing.T) {
 				"mixer-bus-1-select",
 				"mixer-bus-0-volume",
 				"mixer-bus-0-down",
-				"mixer-bus-0-delete",
+				"mixer-bus-" + ed.AudioBuses()[0].Name + "-delete",
 				"mixer-add-effect",
 				"mixer-close",
 			},

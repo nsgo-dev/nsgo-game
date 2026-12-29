@@ -464,7 +464,7 @@ func TestOpenFromTheFileBrowserOpensTabs(t *testing.T) {
 	}
 
 	// Closing the dirty tab asks: Cancel keeps it open and dirty, Save saves it and closes it.
-	app.Press("id:scene-tab-close-1")
+	app.Press(tabCloseID(ed, 1))
 	app.Settle()
 	if !app.Exists("id:unsaved-dialog") {
 		t.Fatal("closing a dirty tab did not ask")
@@ -475,7 +475,7 @@ func TestOpenFromTheFileBrowserOpensTabs(t *testing.T) {
 		t.Fatalf("after Cancel: prompt %v, tabs %d, tab1 dirty %v", app.Exists("id:unsaved-dialog"), ed.TabCount(), ed.TabDirty(1))
 	}
 
-	app.Press("id:scene-tab-close-1")
+	app.Press(tabCloseID(ed, 1))
 	app.Settle()
 	app.Press("id:unsaved-save")
 	app.Settle()
@@ -503,7 +503,7 @@ func TestOpenFromTheFileBrowserOpensTabs(t *testing.T) {
 	app.Settle()
 	app.DoublePress("id:files-row-scenes/other.scene.yaml")
 	app.Settle()
-	app.Press("id:scene-tab-close-0")
+	app.Press(tabCloseID(ed, 0))
 	app.Settle()
 	app.Press("id:unsaved-discard")
 	app.Settle()

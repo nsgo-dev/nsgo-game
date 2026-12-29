@@ -386,7 +386,7 @@ func TestAudioMixerBusAndEffectChainOperationsAndValidation(t *testing.T) {
 	}
 
 	// Delete "alpha" via UI delete button.
-	app.Press("id:mixer-bus-1-delete")
+	app.Press("id:mixer-bus-" + ed.AudioBuses()[1].Name + "-delete")
 	app.Settle()
 	if got := ed.AudioBuses(); len(got) != 1 || got[0].Name != "bgm" {
 		t.Fatalf("buses after UI delete = %+v, want [bgm]", got)

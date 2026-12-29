@@ -658,7 +658,7 @@ func TestPath3DInspectorEditingYAMLRoundTripGuardsAndPrefabOverride(t *testing.T
 		"id:inspector-path3d-closed",
 		"id:inspector-path3d-add-pt",
 		"id:inspector-path3d-insert-pt",
-		"id:inspector-path3d-remove-pt",
+		"id:inspector-path3d-remove-pt-of-3",
 		"id:inspector-path3d-knot-0",
 		"id:inspector-path3d-knot-1",
 		"id:inspector-path3d-knot-2",
@@ -1201,7 +1201,7 @@ layers:
 	// After adding knot #3 in ViewMode2D (triggering |PT:3 -> |PT:4 remount), removing should delete knot #3 (not knot #0!).
 	oBeforeRem, _ := ed2.FindResolvedObject(id2)
 	origKnot0Pos := oBeforeRem.Path3D.Points[0].P
-	app.Press("id:inspector-path3d-remove-pt")
+	app.Press("id:inspector-path3d-remove-pt-of-4")
 	app.Settle()
 	oAfterRem, _ := ed2.FindResolvedObject(id2)
 	if len(oAfterRem.Path3D.Points) != 3 {

@@ -1046,7 +1046,7 @@ func tilesetCollisionTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled f
 					Style:   core.Style{FontSize: 11, Color: p.TextSecondary, FlexGrow: 1},
 				},
 				ui.Button{
-					TestID:   fmt.Sprintf("tileset-shape-remove-%d", idx),
+					TestID:   countedID(fmt.Sprintf("tileset-shape-remove-%d", idx), len(info.Shapes)),
 					Text:     "×",
 					Label:    ed.T("tilesetEditor.shapeRemoveLabel", l10n.Param("index", idx)),
 					Size:     ui.SizeSmall,
@@ -1146,7 +1146,7 @@ func tilesetAnimationTab(ed *Editor, p theme.Palette, disabled func() bool, tile
 					Style: core.Style{FontSize: 11, Color: p.TextSecondary, FlexGrow: 1},
 				},
 				ui.Button{
-					TestID:   fmt.Sprintf("tileset-anim-remove-%d", idx),
+					TestID:   countedID(fmt.Sprintf("tileset-anim-remove-%d", idx), len(info.Animation)),
 					Text:     "×",
 					Label:    ed.T("tilesetEditor.animRemoveLabel", l10n.Param("index", idx)),
 					Size:     ui.SizeSmall,
