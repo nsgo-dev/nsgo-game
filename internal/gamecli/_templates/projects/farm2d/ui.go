@@ -259,14 +259,19 @@ func (a *app) node() core.Node {
 			a.size = b.Size
 			a.touch.Resize(b.Size, a.env.SafeArea())
 		},
-		// A tap or click on a tile next to the player turns to it and uses the held item there.
-		OnPressDown: func(ev core.PressEvent) {
-			if a.g.mode != modeField || !a.onStage(ev.Position) {
+		// A tap or click on a tile next to the player turns to it and uses the held item there. It is read from the finger, which the mouse is too, as a finger walking with the stick cancels the stage's presses.
+		OnTouch: func(ev core.TouchEvent) {
+			if ev.Phase != core.TouchStart || a.g.mode != modeField {
 				return
 			}
-			if p, ok := a.viewport.ViewToGame(a.size, ev.Position); ok {
-				if c, ok := a.g.c.farm.stageCell(p); ok {
-					a.tap = &c
+			for _, t := range ev.Touches {
+				if !t.Changed || !a.onStage(t.Position) {
+					continue
+				}
+				if p, ok := a.viewport.ViewToGame(a.size, t.Position); ok {
+					if c, ok := a.g.c.farm.stageCell(p); ok {
+						a.tap = &c
+					}
 				}
 			}
 		},

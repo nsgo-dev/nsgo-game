@@ -512,6 +512,8 @@ func (t *TouchControls) Tracker() *DeviceTracker {
 }
 
 // Attach wires t's device tracking and touch responder onto v, chaining v's existing callbacks, so a touch anywhere on v shows the controls, a touch on one of t's controls claims the responder without LetNative (blocking native page/scroll-view drags while the finger is down), and a key v hears hides them. Call it after Actions.Attach. It hears touches and keys alone: a press synthesized from a touch can report Keyboard when a key was the last input, which must not hide the controls the finger is using.
+//
+// Since NSGo v0.8.0 a claim cancels the press under it, so while a finger, or the mouse, is on one of t's controls, drawn or not, neither it nor any other finger presses v, a view inside v or a view around v. Put buttons in a view beside v, laid over it, and read taps on v itself from OnTouch. A game whose view has no scroll view around it can set v.Responder to nil after Attach instead, which gives up only the blocking.
 func (t *TouchControls) Attach(v *core.View) {
 	if v == nil {
 		return

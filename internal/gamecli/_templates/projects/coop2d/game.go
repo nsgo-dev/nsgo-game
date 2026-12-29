@@ -236,24 +236,16 @@ func (c *roomClient) room(*core.Scope) core.Node {
 	for i := range Coop.MaxPlayers {
 		rows = append(rows, core.Text{TestID: fmt.Sprintf("player-%d", i), ContentFunc: func() string { _ = c.frame.Get(); return c.playerLine(i) }, Style: core.Style{Color: core.RGB(colorText)}})
 	}
-	rows = append(rows, core.View{
+	buttons := core.View{
 		Style: core.Style{Direction: core.Row, Gap: 8},
 		Children: []core.Node{
 			ui.Button{TestID: "pause-button", Text: "Menu", Variant: ui.ButtonSecondary, OnPress: func() { c.paused.Set(true) }},
 			ui.Button{TestID: "leave", Text: "Leave", Variant: ui.ButtonSecondary, OnPress: c.leave},
 		},
-	})
+	}
 	roomView := core.View{
-		TestID: "room-view",
-		Style: core.Style{
-			Position:       core.Absolute,
-			Top:            core.Pt(0),
-			Right:          core.Pt(0),
-			Bottom:         core.Pt(0),
-			Left:           core.Pt(0),
-			AlignItems:     core.AlignCenter,
-			JustifyContent: core.JustifyCenter,
-		},
+		TestID:   "room-view",
+		Style:    core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)},
 		OnLayout: func(b core.Bounds) { c.touch.Resize(b.Size, c.env.SafeArea()) },
 		Children: []core.Node{
 			core.Canvas{
@@ -266,13 +258,23 @@ func (c *roomClient) room(*core.Scope) core.Node {
 					c.touch.Draw(d)
 				},
 			},
-			core.View{Style: core.Style{AlignItems: core.AlignCenter, Gap: 8, Padding: core.All(24)}, Children: rows},
 		},
 	}
 	c.actions.Attach(&roomView)
 	// After Actions.Attach so a touch shows the on-screen controls before they hear it.
 	c.touch.Attach(&roomView)
-	return roomView
+	return core.Group{
+		roomView,
+		// Beside roomView rather than in it, as a finger on roomView's touch controls cancels the press of a button inside it.
+		core.View{
+			PointerEvents: core.PointerEventsBoxNone,
+			Style:         core.Style{AlignItems: core.AlignCenter, Gap: 8, Padding: core.All(24)},
+			Children: []core.Node{
+				core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{AlignItems: core.AlignCenter, Gap: 8}, Children: rows},
+				buttons,
+			},
+		},
+	}
 }
 
 func (c *roomClient) pauseOverlay(*core.Scope) core.Node {

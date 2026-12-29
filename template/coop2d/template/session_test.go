@@ -554,6 +554,31 @@ func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
 	})
 }
 
+// TestRoomScreenTakesATapOnMenuWhileMoving holds the on-screen pad with one finger and taps Menu with another.
+func TestRoomScreenTakesATapOnMenuWhileMoving(t *testing.T) {
+	srv := startServer(t, netConfig)
+	var client *roomClient
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return roomScreenWithHook(cx, Launch{Server: srv.url}, func(rc *roomClient) { client = rc })
+	}, nsgotest.Size(844, 390), nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
+	app.Press("create")
+	waitView(t, app, "room-view")
+	pad := client.touch.Controls()[0].Frame
+	finger := app.Touch("id:room-view", core.Point{X: pad.Origin.X + pad.Size.Width*0.85, Y: pad.Origin.Y + pad.Size.Height/2})
+	if client.touch.DPad("move").Direction() == 0 {
+		t.Fatal("the finger does not hold the pad")
+	}
+	button := app.Find("id:pause-button").Frame.Size
+	app.Touch("id:pause-button", core.Point{X: button.Width / 2, Y: button.Height / 2}).Lift()
+	finger.Lift()
+	if !client.paused.Get() {
+		t.Fatal("a tap on Menu did nothing while another finger held the pad")
+	}
+}
+
 // validateLaunchRoomJoin checks that root joins the room named by the ?room= parameter of its launch link on start. When savedRoom is non-empty, it seeds core.Storage with a saved session for that other room on the same server, verifying the launch link takes precedence. It returns a non-nil error if the client fails to join the link's room and appear in the host's view within timeout.
 func validateLaunchRoomJoin(t *testing.T, root func(*core.Scope) core.Node, timeout time.Duration, savedRoom string) error {
 	t.Helper()

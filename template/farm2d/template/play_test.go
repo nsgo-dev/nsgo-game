@@ -407,6 +407,22 @@ func TestTapAwayFromThePlayerDoesNothing(t *testing.T) {
 	}
 }
 
+// TestTapATileWhileAFingerRestsOnTheStick taps the tile in front with a second finger.
+func TestTapATileWhileAFingerRestsOnTheStick(t *testing.T) {
+	p := startApp(t, func(app *nsgotest.App, a *app) controls { return &touch{t: t, app: app, a: a} },
+		nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
+	p.work()
+	finger := p.app.Touch("id:stage", p.a.touch.Stick("move").Center)
+	if !p.a.touch.Stick("move").Active() {
+		t.Fatal("the finger does not hold the stick")
+	}
+	p.useFacing()
+	finger.Lift()
+	if len(p.g.plots) != 1 {
+		t.Fatalf("a tap on the tile in front tilled %v", p.g.plots)
+	}
+}
+
 // TestShopAndWorkbenchThroughMenus buys seeds at the shop once it opens and makes a recipe at the workbench, with the keyboard.
 func TestShopAndWorkbenchThroughMenus(t *testing.T) {
 	p := startApp(t, func(app *nsgotest.App, _ *app) controls { return &keyboard{app: app} })
