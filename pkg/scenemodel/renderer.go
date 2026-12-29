@@ -5947,24 +5947,24 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		passTarget = &r.shadowTarget
 	}
 	fc := r.activeCapture()
-	// caster returns the mesh item i casts its shadow with, or nil when it casts none. For an alpha-masked or alpha-hashed part it also returns the mesh and alpha it is drawn with as a cutout caster, so its shadow has the holes the main pass discards (#3800).
-	caster := func(i int) (gm *render3d.GPUMesh, cutMesh render3d.ShadowCutoutMesh, cut render3d.ShadowCutout) {
+	// caster returns the mesh item i casts its shadow with (plain GPUMesh or GPUColoredMesh when no duplicate plain mesh exists), or nil when it casts none. For an alpha-masked or alpha-hashed part it also returns the mesh and alpha it is drawn with as a cutout caster, so its shadow has the holes the main pass discards (#3800).
+	caster := func(i int) (gm *render3d.GPUMesh, gcm *render3d.GPUColoredMesh, cutMesh render3d.ShadowCutoutMesh, cut render3d.ShadowCutout) {
 		it := &r.items[i]
 		if it.PipelineID == fogVolumePipelineID {
-			return nil, nil, cut
+			return nil, nil, nil, cut
 		}
 		hSlot, pIdx := splitDrawItemID(it.ID)
 		if hSlot < 0 || hSlot >= len(r.handles) {
-			return nil, nil, cut
+			return nil, nil, nil, cut
 		}
 		he := &r.handles[hSlot]
 		if !he.alive || !he.ready || he.preparedSeq != r.planSeq || pIdx >= len(he.parts) {
-			return nil, nil, cut
+			return nil, nil, nil, cut
 		}
 		pr := &he.parts[pIdx]
 		// A culled skinned part keeps an old pose, which no shadow may draw.
 		if pr.skin != nil && (pr.skin.culled || pr.skin.gpuActive()) {
-			return nil, nil, cut
+			return nil, nil, nil, cut
 		}
 		// Prepare draws a transmissive part with BlendAlphaBlend only to sort it into the transparent list, so its own material's blend decides whether it casts a shadow, as it did before it was transmissive.
 		blend := it.Blend
@@ -5972,18 +5972,24 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 			blend = drawBlendMode(pr.part.Material)
 		}
 		if blend == render3d.BlendAlphaBlend {
-			return nil, nil, cut
+			return nil, nil, nil, cut
 		}
 		if int(it.MeshID) >= len(r.meshes) || r.meshes[it.MeshID] == nil {
-			return nil, nil, cut
+			return nil, nil, nil, cut
 		}
 		sm := r.meshes[it.MeshID]
 		_, _, clipShadow := r.partShadowClip(pr)
 		if (blend != render3d.BlendAlphaMask && !clipShadow) || pr.part == nil {
-			return sm.gpu, nil, cut
+			if sm.gpu != nil {
+				return sm.gpu, nil, nil, cut
+			}
+			return nil, sm.colored, nil, cut
 		}
 		cutMesh, cut = r.shadowCutout(pr, sm)
-		return sm.gpu, cutMesh, cut
+		if sm.gpu != nil {
+			return sm.gpu, nil, cutMesh, cut
+		}
+		return nil, sm.colored, cutMesh, cut
 	}
 	if r.dirShadowActive && r.dirShadow != nil {
 		pushDebugGroup(target, "render3d.shadow.directional")
@@ -6019,8 +6025,8 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					r.drawGPUSkinnedDirShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
 					continue
 				}
-				gm, cutMesh, cut := caster(i)
-				if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+				gm, gcm, cutMesh, cut := caster(i)
+				if (gm == nil && gcm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 					continue
 				}
 				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional", cutMesh != nil)) {
@@ -6028,12 +6034,18 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}
 				it := &r.items[i]
 				mirrored := it.PipelineID&mirroredPipeline != 0
-				if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
-					r.dirShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
-					continue
+				if gm != nil {
+					if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
+						r.dirShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
+						continue
+					}
 				}
 				if cutMesh != nil {
 					r.dirShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
+					continue
+				}
+				if gcm != nil {
+					r.dirShadow.DrawColoredCasterWithWinding(pass, gcm, it.Transform, it.Shadow, mirrored)
 					continue
 				}
 				r.dirShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)
@@ -6093,20 +6105,28 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					r.drawGPUSkinnedCSMShadow(pass, skin, r.items[i].Transform)
 					continue
 				}
-				gm, cutMesh, cut := caster(i)
-				if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+				gm, gcm, cutMesh, cut := caster(i)
+				if (gm == nil && gcm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 					continue
 				}
 				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade), cutMesh != nil)) {
 					continue
 				}
-				if cc, ok := r.shadowCustomCaster(pass, &r.items[i], gm); ok {
-					r.csm.DrawCustomCaster(pass, cc, r.items[i].Shadow)
-					continue
+				if gm != nil {
+					if cc, ok := r.shadowCustomCaster(pass, &r.items[i], gm); ok {
+						r.csm.DrawCustomCaster(pass, cc, r.items[i].Shadow)
+						continue
+					}
 				}
 				if cutMesh != nil {
 					if r.items[i].Shadow.CastsShadow() {
 						r.csm.DrawCutoutCaster(pass, cutMesh, r.items[i].Transform, cut)
+					}
+					continue
+				}
+				if gcm != nil {
+					if r.items[i].Shadow.CastsShadow() {
+						r.csm.DrawColoredCaster(pass, gcm, r.items[i].Transform)
 					}
 					continue
 				}
@@ -6160,8 +6180,8 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 						r.drawGPUSkinnedSpotShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
 						continue
 					}
-					gm, cutMesh, cut := caster(i)
-					if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
+					gm, gcm, cutMesh, cut := caster(i)
+					if (gm == nil && gcm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
 						continue
 					}
 					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile), cutMesh != nil)) {
@@ -6169,12 +6189,18 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					}
 					it := &r.items[i]
 					mirrored := it.PipelineID&mirroredPipeline != 0
-					if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
-						r.spotShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
-						continue
+					if gm != nil {
+						if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
+							r.spotShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
+							continue
+						}
 					}
 					if cutMesh != nil {
 						r.spotShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
+						continue
+					}
+					if gcm != nil {
+						r.spotShadow.DrawColoredCasterWithWinding(pass, gcm, it.Transform, it.Shadow, mirrored)
 						continue
 					}
 					r.spotShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)
@@ -6228,8 +6254,8 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 							r.drawGPUSkinnedPointShadow(pass, skin, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0)
 							continue
 						}
-						gm, cutMesh, cut := caster(i)
-						if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], mask) {
+						gm, gcm, cutMesh, cut := caster(i)
+						if (gm == nil && gcm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], mask) {
 							continue
 						}
 						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.t%d.face%d", tile, face), cutMesh != nil)) {
@@ -6237,12 +6263,18 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 						}
 						it := &r.items[i]
 						mirrored := it.PipelineID&mirroredPipeline != 0
-						if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
-							r.pointShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
-							continue
+						if gm != nil {
+							if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
+								r.pointShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
+								continue
+							}
 						}
 						if cutMesh != nil {
 							r.pointShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
+							continue
+						}
+						if gcm != nil {
+							r.pointShadow.DrawColoredCasterWithWinding(pass, gcm, it.Transform, it.Shadow, mirrored)
 							continue
 						}
 						r.pointShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)

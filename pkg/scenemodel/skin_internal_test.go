@@ -203,7 +203,7 @@ func TestSkinnedPoseReachesTheShadowFit(t *testing.T) {
 	}
 }
 
-// TestSkinnedVertexColorPipelineAndBufferBookkeeping verifies zero colored overhead for uncolored skinned meshes, colored-only buffer upload when neither shadows nor SSR are active, and synchronized sm.gpu + sm.colored updates when shadows are active (#3600).
+// TestSkinnedVertexColorPipelineAndBufferBookkeeping verifies zero colored overhead for uncolored skinned meshes and colored-only buffer upload (sm.gpu == nil) both without and with shadows active (#3600, #5244).
 func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 	// 1. Uncolored skinned model keeps sm.colored == nil and coloredPipeGroups == 0.
 	t.Run("uncolored_zero_overhead", func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 		}
 	})
 
-	// 2. Colored skinned model without shadows/SSR uploads only sm.colored (sm.gpu == nil); with shadows uploads both and keeps both synced across poses.
+	// 2. Colored skinned model uploads only sm.colored (sm.gpu == nil) both without and with shadows, keeping sm.colored synced across poses without duplicating an uncolored geometry buffer.
 	for _, withShadow := range []bool{false, true} {
 		name := "colored_no_shadows"
 		if withShadow {
@@ -321,16 +321,16 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 			if sm.colored == nil {
 				t.Fatal("sm.colored = nil, want uploaded GPUColoredMesh")
 			}
-			if (sm.gpu != nil) != withShadow {
-				t.Fatalf("sm.gpu != nil is %v, want %v", sm.gpu != nil, withShadow)
+			if sm.gpu != nil {
+				t.Fatalf("sm.gpu != nil (withShadow=%v), want nil so VertexColors meshes do not upload a duplicate uncolored buffer", withShadow)
 			}
 			if skinPR.skin.coloredWritten != sm.colored || skinPR.skin.coloredDirty {
 				t.Fatalf("after bind PrepareScene: coloredWritten=%v coloredDirty=%v", skinPR.skin.coloredWritten == sm.colored, skinPR.skin.coloredDirty)
 			}
-			if withShadow && (skinPR.skin.written != sm.gpu || skinPR.skin.dirty) {
-				t.Fatalf("after bind PrepareScene: written=%v dirty=%v", skinPR.skin.written == sm.gpu, skinPR.skin.dirty)
+			if skinPR.skin.written != nil {
+				t.Fatalf("after bind PrepareScene: written=%v, want nil", skinPR.skin.written != nil)
 			}
-			// Move a joint and confirm both active buffers are rewritten cleanly.
+			// Move a joint and confirm sm.colored is rewritten cleanly with no duplicate uncolored write.
 			bone := built.Objects["man"].FindByName("Bone.001")
 			loc := bone.Local
 			loc.Rot = loc.Rot.Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, 0.7))
@@ -341,8 +341,8 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 			if skinPR.skin.coloredWritten != sm.colored || skinPR.skin.coloredDirty {
 				t.Fatalf("after posed PrepareScene: coloredWritten=%v coloredDirty=%v", skinPR.skin.coloredWritten == sm.colored, skinPR.skin.coloredDirty)
 			}
-			if withShadow && (skinPR.skin.written != sm.gpu || skinPR.skin.dirty) {
-				t.Fatalf("after posed PrepareScene: written=%v dirty=%v", skinPR.skin.written == sm.gpu, skinPR.skin.dirty)
+			if skinPR.skin.written != nil {
+				t.Fatalf("after posed PrepareScene: written=%v, want nil", skinPR.skin.written != nil)
 			}
 		})
 	}

@@ -2,14 +2,17 @@ package render3d
 
 import (
 	"bytes"
-	"compress/zlib"
 	"encoding/binary"
 	"fmt"
 	"image"
 	"io"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+
+	"github.com/klauspost/compress/zlib"
 )
 
 // --- OpenEXR scanline panoramas ---
@@ -374,16 +377,86 @@ func decodeEXRScanlines(data []byte, want []string, outPixelBytes int64, begin f
 		return err
 	}
 	table := data[r.pos:tableEnd]
-	raw := make([]byte, lineBytes*min(linesPerChunk, height))
-	var scratch []byte
-	var piz *pizDecoder
-	var zr io.ReadCloser
-	var zsrc bytes.Reader
-	defer func() {
-		if zr != nil {
-			_ = zr.Close()
+	decodeRange := func(lo, hi int) error {
+		raw := make([]byte, lineBytes*min(linesPerChunk, height))
+		var scratch []byte
+		var piz *pizDecoder
+		var zr io.ReadCloser
+		var zsrc bytes.Reader
+		defer func() {
+			if zr != nil {
+				_ = zr.Close()
+			}
+		}()
+		for ci := lo; ci < hi; ci++ {
+			off := binary.LittleEndian.Uint64(table[ci*8:])
+			if off < uint64(tableEnd) || off > uint64(len(data))-8 {
+				return fmt.Errorf("EXR chunk %d offset %d is outside the file", ci, off)
+			}
+			y := int32(binary.LittleEndian.Uint32(data[off:]))
+			size := int32(binary.LittleEndian.Uint32(data[off+4:]))
+			row := ci * linesPerChunk
+			if int64(y) != int64(yMin)+int64(row) {
+				return fmt.Errorf("EXR chunk %d starts at line %d, want %d", ci, y, int64(yMin)+int64(row))
+			}
+			lines := min(linesPerChunk, height-row)
+			out := raw[:lineBytes*lines]
+			if size < 0 || int64(size) > int64(len(data))-int64(off)-8 {
+				return fmt.Errorf("truncated EXR chunk %d: %d bytes declared", ci, size)
+			}
+			payload := data[off+8 : off+8+uint64(size)]
+			switch {
+			case len(payload) == len(out):
+				copy(out, payload)
+			case len(payload) > len(out) || compression == exrNone:
+				return fmt.Errorf("EXR chunk %d holds %d bytes, want %d", ci, len(payload), len(out))
+			case compression == exrPIZ:
+				if piz == nil {
+					piz = &pizDecoder{}
+				}
+				if err := piz.decode(payload, out, chans, width, lines); err != nil {
+					return fmt.Errorf("EXR chunk %d: PIZ: %w", ci, err)
+				}
+			default:
+				if cap(scratch) < len(out) {
+					scratch = make([]byte, len(raw))
+				}
+				tmp := scratch[:len(out)]
+				var err error
+				if compression == exrRLE {
+					err = exrUnRLE(payload, tmp)
+				} else {
+					err = exrUnzipReuse(&zr, &zsrc, payload, tmp)
+				}
+				if err != nil {
+					return fmt.Errorf("EXR chunk %d: %s: %w", ci, exrCompressionName(byte(compression)), err)
+				}
+				exrUnpredict(tmp, out)
+			}
+			for l := range lines {
+				line := out[l*lineBytes:]
+				for i, c := range chans {
+					n := width * c.bytes()
+					samples := line[:n]
+					line = line[n:]
+					if slots[i] < 0 {
+						continue
+					}
+					if err := emit(row+l, slots[i], c, samples); err != nil {
+						return err
+					}
+				}
+			}
 		}
-	}()
+		return nil
+	}
+
+	workers := min(runtime.GOMAXPROCS(0), chunks)
+	if workers <= 1 || chunks < 8 || compression == exrNone || int64(width)*int64(height) < 32768 {
+		return decodeRange(0, chunks)
+	}
+	// Validate chunk headers sequentially before spawning workers so corrupt
+	// or truncated files fail fast without extra allocations.
 	for ci := range chunks {
 		off := binary.LittleEndian.Uint64(table[ci*8:])
 		if off < uint64(tableEnd) || off > uint64(len(data))-8 {
@@ -396,52 +469,28 @@ func decodeEXRScanlines(data []byte, want []string, outPixelBytes int64, begin f
 			return fmt.Errorf("EXR chunk %d starts at line %d, want %d", ci, y, int64(yMin)+int64(row))
 		}
 		lines := min(linesPerChunk, height-row)
-		out := raw[:lineBytes*lines]
 		if size < 0 || int64(size) > int64(len(data))-int64(off)-8 {
 			return fmt.Errorf("truncated EXR chunk %d: %d bytes declared", ci, size)
 		}
-		payload := data[off+8 : off+8+uint64(size)]
-		switch {
-		case len(payload) == len(out):
-			copy(out, payload)
-		case len(payload) > len(out) || compression == exrNone:
-			return fmt.Errorf("EXR chunk %d holds %d bytes, want %d", ci, len(payload), len(out))
-		case compression == exrPIZ:
-			if piz == nil {
-				piz = &pizDecoder{}
-			}
-			if err := piz.decode(payload, out, chans, width, lines); err != nil {
-				return fmt.Errorf("EXR chunk %d: PIZ: %w", ci, err)
-			}
-		default:
-			if cap(scratch) < len(out) {
-				scratch = make([]byte, len(raw))
-			}
-			tmp := scratch[:len(out)]
-			var err error
-			if compression == exrRLE {
-				err = exrUnRLE(payload, tmp)
-			} else {
-				err = exrUnzipReuse(&zr, &zsrc, payload, tmp)
-			}
-			if err != nil {
-				return fmt.Errorf("EXR chunk %d: %s: %w", ci, exrCompressionName(byte(compression)), err)
-			}
-			exrUnpredict(tmp, out)
+		if int(size) > lineBytes*lines {
+			return fmt.Errorf("EXR chunk %d holds %d bytes, want %d", ci, size, lineBytes*lines)
 		}
-		for l := range lines {
-			line := out[l*lineBytes:]
-			for i, c := range chans {
-				n := width * c.bytes()
-				samples := line[:n]
-				line = line[n:]
-				if slots[i] < 0 {
-					continue
-				}
-				if err := emit(row+l, slots[i], c, samples); err != nil {
-					return err
-				}
-			}
+	}
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for wi := range workers {
+		lo := wi * chunks / workers
+		hi := (wi + 1) * chunks / workers
+		go func(idx, start, end int) {
+			defer wg.Done()
+			errs[idx] = decodeRange(start, end)
+		}(wi, lo, hi)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
 	return nil

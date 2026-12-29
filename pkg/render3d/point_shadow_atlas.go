@@ -716,6 +716,38 @@ func (a *PointShadowAtlas) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPU
 	return true
 }
 
+// DrawColoredCaster records a shadow caster draw for a [GPUColoredMesh] into the active (tile, face) pass.
+func (a *PointShadowAtlas) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4) bool {
+	return a.DrawColoredCasterWithMode(pass, mesh, model, ShadowOn)
+}
+
+// DrawColoredCasterWithMode records one shadow caster draw for a [GPUColoredMesh] into the active (tile, face) honoring mode.
+func (a *PointShadowAtlas) DrawColoredCasterWithMode(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return a.DrawColoredCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawColoredCasterWithWinding is [PointShadowAtlas.DrawCasterWithWinding] for a [GPUColoredMesh], reading positions directly from its 48-byte stride vertex buffer without requiring a separate uncolored [GPUMesh].
+func (a *PointShadowAtlas) DrawColoredCasterWithWinding(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
+	if a == nil || pass == nil || a.passDev == nil || a.passDev.IsLost() || !a.updated || !a.Valid() || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	tile := a.activeTile
+	face := a.activeFace
+	if tile >= a.uniforms.TileCount || tile >= a.maxLights || face >= PointShadowFaceCount {
+		return false
+	}
+	if a.tileFaceSlot[tile][face] >= a.cfg.MaxCasters {
+		return false
+	}
+	if !a.res.setColoredCasterPipeline(a.passDev, pass, mode, mirrored) {
+		return false
+	}
+	slot := (tile*PointShadowFaceCount+uint32(face))*a.cfg.MaxCasters + a.tileFaceSlot[tile][face]
+	a.res.drawColoredCaster(a.passDev, pass, a.casterScratch[:], slot, a.faceViewProj[tile][face], model, mesh)
+	a.tileFaceSlot[tile][face]++
+	return true
+}
+
 // DrawCutoutCaster records an alpha-masked or alpha-hashed caster into the active (tile, face) pass.
 func (a *PointShadowAtlas) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutoutMesh, model math3d.Mat4, mode ShadowMode, mirrored bool, cut ShadowCutout) bool {
 	if a == nil || pass == nil || a.passDev == nil || a.passDev.IsLost() || !a.updated || !a.Valid() || mesh == nil || !mesh.Valid() || !mode.CastsShadow() {

@@ -747,6 +747,37 @@ func (a *SpotShadowAtlas) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUM
 	return true
 }
 
+// DrawColoredCaster records a shadow caster draw for a [GPUColoredMesh] into the active tile pass.
+func (a *SpotShadowAtlas) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4) bool {
+	return a.DrawColoredCasterWithMode(pass, mesh, model, ShadowOn)
+}
+
+// DrawColoredCasterWithMode records one shadow caster draw for a [GPUColoredMesh] into the active tile honoring mode.
+func (a *SpotShadowAtlas) DrawColoredCasterWithMode(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return a.DrawColoredCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawColoredCasterWithWinding is [SpotShadowAtlas.DrawCasterWithWinding] for a [GPUColoredMesh], reading positions directly from its 48-byte stride vertex buffer without requiring a separate uncolored [GPUMesh].
+func (a *SpotShadowAtlas) DrawColoredCasterWithWinding(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
+	if a == nil || pass == nil || a.passDev == nil || !a.updated || !a.Valid() || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	tile := a.activeTile
+	if tile >= a.uniforms.TileCount || tile >= MaxShadowedSpotLights {
+		return false
+	}
+	if a.tileSlot[tile] >= a.cfg.MaxCasters {
+		return false
+	}
+	if !a.res.setColoredCasterPipeline(a.passDev, pass, mode, mirrored) {
+		return false
+	}
+	slot := tile*a.cfg.MaxCasters + a.tileSlot[tile]
+	a.res.drawColoredCaster(a.passDev, pass, a.casterScratch[:], slot, a.uniforms.Tiles[tile].ViewProj, model, mesh)
+	a.tileSlot[tile]++
+	return true
+}
+
 // DrawCutoutCaster is [SpotShadowAtlas.DrawCasterWithWinding] for an alpha-masked or alpha-hashed caster: the fragments cut's alpha leaves out write no depth, so light passes through the caster's holes as the main pass shows them (#3800). It draws with a depth pipeline that samples cut.Texture, which the atlas creates on its first cutout caster; [SpotShadowAtlas.DrawCaster] keeps the vertex-only pipeline for opaque casters. It returns false and draws nothing for the same reasons as DrawCasterWithWinding, or when the cutout pipeline or cut's texture cannot be bound.
 func (a *SpotShadowAtlas) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutoutMesh, model math3d.Mat4, mode ShadowMode, mirrored bool, cut ShadowCutout) bool {
 	if a == nil || pass == nil || a.passDev == nil || !a.updated || !a.Valid() || mesh == nil || !mesh.Valid() || !mode.CastsShadow() {

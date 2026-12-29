@@ -110,40 +110,83 @@ func (m ColoredMesh) IndexDataSize() int { return m.Mesh().IndexDataSize() }
 
 // AppendVertexData appends m's vertices to dst in the little-endian interleaved layout of [ColoredVertexLayout] and returns the extended slice. Missing normals and UVs are written as zeros; missing vertex colors are written as linear white (1, 1, 1, 1). It allocates only when dst lacks capacity for [ColoredMesh.VertexDataSize] more bytes. Call [ColoredMesh.Validate] first.
 func (m ColoredMesh) AppendVertexData(dst []byte) []byte {
-	start := len(dst)
-	dst = grow(dst, m.VertexDataSize())
-	out := dst[start:]
 	n := len(m.Positions)
+	if n == 0 {
+		return dst
+	}
+	start := len(dst)
+	dst = grow(dst, n*ColoredVertexStride)
+	out := dst[start:]
+	pos := m.Positions
 	hasNormals := len(m.Normals) == n
 	hasUVs := len(m.UVs) == n
 	hasColors := len(m.Colors) == n
+
+	if hasNormals && hasUVs && hasColors {
+		nrm := m.Normals[:n]
+		uvs := m.UVs[:n]
+		cols := m.Colors[:n]
+		_ = out[n*ColoredVertexStride-1]
+		for i, p := range pos {
+			nr := nrm[i]
+			uv := uvs[i]
+			c := cols[i]
+			v := out[:ColoredVertexStride:ColoredVertexStride]
+			_ = v[47]
+			binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+			binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+			binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
+			binary.LittleEndian.PutUint32(v[12:16], math.Float32bits(nr.X))
+			binary.LittleEndian.PutUint32(v[16:20], math.Float32bits(nr.Y))
+			binary.LittleEndian.PutUint32(v[20:24], math.Float32bits(nr.Z))
+			binary.LittleEndian.PutUint32(v[24:28], math.Float32bits(uv.X))
+			binary.LittleEndian.PutUint32(v[28:32], math.Float32bits(uv.Y))
+			binary.LittleEndian.PutUint32(v[32:36], math.Float32bits(c.X))
+			binary.LittleEndian.PutUint32(v[36:40], math.Float32bits(c.Y))
+			binary.LittleEndian.PutUint32(v[40:44], math.Float32bits(c.Z))
+			binary.LittleEndian.PutUint32(v[44:48], math.Float32bits(c.W))
+			out = out[ColoredVertexStride:]
+		}
+		return dst
+	}
+
 	oneBits := math.Float32bits(1)
-	for i, p := range m.Positions {
-		v := out[i*ColoredVertexStride : (i+1)*ColoredVertexStride]
-		putVec3(v[ColoredPositionOffset:], p)
+	_ = out[n*ColoredVertexStride-1]
+	for i, p := range pos {
+		v := out[:ColoredVertexStride:ColoredVertexStride]
+		_ = v[47]
+		binary.LittleEndian.PutUint32(v[0:4], math.Float32bits(p.X))
+		binary.LittleEndian.PutUint32(v[4:8], math.Float32bits(p.Y))
+		binary.LittleEndian.PutUint32(v[8:12], math.Float32bits(p.Z))
 		if hasNormals {
-			putVec3(v[ColoredNormalOffset:], m.Normals[i])
+			nr := m.Normals[i]
+			binary.LittleEndian.PutUint32(v[12:16], math.Float32bits(nr.X))
+			binary.LittleEndian.PutUint32(v[16:20], math.Float32bits(nr.Y))
+			binary.LittleEndian.PutUint32(v[20:24], math.Float32bits(nr.Z))
 		} else {
-			clear(v[ColoredNormalOffset:ColoredUVOffset])
+			binary.LittleEndian.PutUint64(v[12:20], 0)
+			binary.LittleEndian.PutUint32(v[20:24], 0)
 		}
 		if hasUVs {
-			binary.LittleEndian.PutUint32(v[ColoredUVOffset:], math.Float32bits(m.UVs[i].X))
-			binary.LittleEndian.PutUint32(v[ColoredUVOffset+4:], math.Float32bits(m.UVs[i].Y))
+			uv := m.UVs[i]
+			binary.LittleEndian.PutUint32(v[24:28], math.Float32bits(uv.X))
+			binary.LittleEndian.PutUint32(v[28:32], math.Float32bits(uv.Y))
 		} else {
-			clear(v[ColoredUVOffset:ColoredColorOffset])
+			binary.LittleEndian.PutUint64(v[24:32], 0)
 		}
 		if hasColors {
 			c := m.Colors[i]
-			binary.LittleEndian.PutUint32(v[ColoredColorOffset:], math.Float32bits(c.X))
-			binary.LittleEndian.PutUint32(v[ColoredColorOffset+4:], math.Float32bits(c.Y))
-			binary.LittleEndian.PutUint32(v[ColoredColorOffset+8:], math.Float32bits(c.Z))
-			binary.LittleEndian.PutUint32(v[ColoredColorOffset+12:], math.Float32bits(c.W))
+			binary.LittleEndian.PutUint32(v[32:36], math.Float32bits(c.X))
+			binary.LittleEndian.PutUint32(v[36:40], math.Float32bits(c.Y))
+			binary.LittleEndian.PutUint32(v[40:44], math.Float32bits(c.Z))
+			binary.LittleEndian.PutUint32(v[44:48], math.Float32bits(c.W))
 		} else {
-			binary.LittleEndian.PutUint32(v[ColoredColorOffset:], oneBits)
-			binary.LittleEndian.PutUint32(v[ColoredColorOffset+4:], oneBits)
-			binary.LittleEndian.PutUint32(v[ColoredColorOffset+8:], oneBits)
-			binary.LittleEndian.PutUint32(v[ColoredColorOffset+12:], oneBits)
+			binary.LittleEndian.PutUint32(v[32:36], oneBits)
+			binary.LittleEndian.PutUint32(v[36:40], oneBits)
+			binary.LittleEndian.PutUint32(v[40:44], oneBits)
+			binary.LittleEndian.PutUint32(v[44:48], oneBits)
 		}
+		out = out[ColoredVertexStride:]
 	}
 	return dst
 }
@@ -264,27 +307,42 @@ func UploadColoredMesh(cx *core.Scope, dev *gpu.Device, m ColoredMesh, opts Mesh
 		groups:          slices.Clone(m.Groups),
 		hasVertexColors: m.HasVertexColors(),
 	}
+	bp := meshStagingPool.Get().(*[]byte)
+	staging := m.AppendVertexData((*bp)[:0])
 	var err error
 	g.vertices, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label:    bufferLabel(opts.Label, "colored vertices"),
 		Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
-		Data:     m.AppendVertexData(nil),
+		Data:     staging,
 		Retained: opts.Retained,
 	})
 	if err != nil {
+		if cap(staging) <= maxPooledStagingBytes {
+			*bp = staging[:0]
+			meshStagingPool.Put(bp)
+		}
 		return nil, err
 	}
 	if m.Indexed() {
+		staging = m.AppendIndexData(staging[:0])
 		g.indices, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 			Label:    bufferLabel(opts.Label, "colored indices"),
 			Usage:    gpu.UsageIndex | gpu.UsageCopyDst,
-			Data:     m.AppendIndexData(nil),
+			Data:     staging,
 			Retained: opts.Retained,
 		})
 		if err != nil {
+			if cap(staging) <= maxPooledStagingBytes {
+				*bp = staging[:0]
+				meshStagingPool.Put(bp)
+			}
 			_ = g.vertices.Close()
 			return nil, err
 		}
+	}
+	if cap(staging) <= maxPooledStagingBytes {
+		*bp = staging[:0]
+		meshStagingPool.Put(bp)
 	}
 	g.track(cx, opts.Label)
 	return g, nil

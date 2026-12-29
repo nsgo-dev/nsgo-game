@@ -1315,6 +1315,7 @@ type CascadedShadowMap struct {
 	cutoutSlots map[csmCutoutSlotKey]uint32
 
 	depthPipe *gpu.Pipeline
+	colored   *coloredCasterPipelines
 	cutout    *shadowCutoutCasters
 	custom    *shadowCustomCasters
 	// curPipe is the pipeline the open cascade pass has set and activeCascade its cascade, whose group the pass binds again after switching pipelines.
@@ -1562,6 +1563,7 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 		cleanup()
 		return nil, err
 	}
+	c.colored = newColoredCasterPipelines(cx, depthDesc)
 	c.cutout = newShadowCutoutCasters(cx, label, csmCutoutCasterWGSL, c.casterBuf, csmCutoutCasterSize, depthDesc, c.cascadeLayout)
 	c.custom = newShadowCustomCasters(cx, label, c.casterBuf, depthDesc)
 
@@ -1638,14 +1640,40 @@ func (c *CascadedShadowMap) BeginCascadePass(enc RenderPassStarter, cascadeIdx i
 	return pass
 }
 
-// setDepthPipeline sets the vertex-only depth pipeline again after a cutout caster switched pass to its own, binding the active cascade's group with it.
-func (c *CascadedShadowMap) setDepthPipeline(pass *gpu.RenderPass) {
-	if c.curPipe == c.depthPipe {
+// setCasterPipeline switches the open cascade pass to pipe and rebinds the active cascade's group 0 when curPipe differs.
+func (c *CascadedShadowMap) setCasterPipeline(pass *gpu.RenderPass, pipe *gpu.Pipeline) {
+	if c.curPipe == pipe {
 		return
 	}
-	pass.SetPipeline(c.depthPipe)
+	pass.SetPipeline(pipe)
 	pass.SetBindGroup(0, c.cascadeGroups[c.activeCascade])
-	c.curPipe = c.depthPipe
+	c.curPipe = pipe
+}
+
+// setDepthPipeline sets the vertex-only depth pipeline again after a cutout or colored caster switched pass to its own, binding the active cascade's group with it.
+func (c *CascadedShadowMap) setDepthPipeline(pass *gpu.RenderPass) {
+	c.setCasterPipeline(pass, c.depthPipe)
+}
+
+func (c *CascadedShadowMap) allocCasterSlot(model math3d.Mat4) (uint32, bool) {
+	if model == (math3d.Mat4{}) || model == math3d.Mat4Identity() {
+		return 0, true
+	}
+	if off, ok := c.casterSlots[model]; ok {
+		return off, true
+	}
+	if c.casterSlot >= c.maxCasters || c.dev == nil {
+		return 0, false
+	}
+	encodeMat4Into(c.matScratch[:], model)
+	byteOff := uint64(c.casterSlot) * c.casterStride
+	c.dev.WriteBuffer(c.casterBuf, byteOff, c.matScratch[:])
+	off := uint32(byteOff)
+	c.casterSlot++
+	if finiteMat4(model) {
+		c.casterSlots[model] = off
+	}
+	return off, true
 }
 
 // DrawCaster renders mesh as a shadow caster inside a pass opened by [CascadedShadowMap.BeginCascadePass], transforming its vertices by model, and reports whether it drew.
@@ -1655,25 +1683,30 @@ func (c *CascadedShadowMap) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, mode
 	if c == nil || pass == nil || !c.Valid() || !mesh.Valid() {
 		return false
 	}
-	var dynOffset uint32
-	if model != (math3d.Mat4{}) && model != math3d.Mat4Identity() {
-		off, ok := c.casterSlots[model]
-		if !ok {
-			if c.casterSlot >= c.maxCasters || c.dev == nil {
-				return false
-			}
-			encodeMat4Into(c.matScratch[:], model)
-			byteOff := uint64(c.casterSlot) * c.casterStride
-			c.dev.WriteBuffer(c.casterBuf, byteOff, c.matScratch[:])
-			off = uint32(byteOff)
-			c.casterSlot++
-			if finiteMat4(model) {
-				c.casterSlots[model] = off
-			}
-		}
-		dynOffset = off
+	dynOffset, ok := c.allocCasterSlot(model)
+	if !ok {
+		return false
 	}
 	c.setDepthPipeline(pass)
+	pass.SetBindGroup(1, c.casterGroup, dynOffset)
+	mesh.Draw(pass)
+	return true
+}
+
+// DrawColoredCaster is [CascadedShadowMap.DrawCaster] for a [GPUColoredMesh], reading positions directly from its 48-byte stride vertex buffer without requiring a separate uncolored [GPUMesh].
+func (c *CascadedShadowMap) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4) bool {
+	if c == nil || pass == nil || c.dev == nil || !c.Valid() || !mesh.Valid() {
+		return false
+	}
+	pipe := c.colored.pipeline(c.dev, ShadowOn, false)
+	if pipe == nil {
+		return false
+	}
+	dynOffset, ok := c.allocCasterSlot(model)
+	if !ok {
+		return false
+	}
+	c.setCasterPipeline(pass, pipe)
 	pass.SetBindGroup(1, c.casterGroup, dynOffset)
 	mesh.Draw(pass)
 	return true
@@ -1913,6 +1946,9 @@ func (c *CascadedShadowMap) Close() error {
 		if err := cl.Close(); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := c.colored.close(); err != nil {
+		errs = append(errs, err)
 	}
 	if err := c.cutout.close(); err != nil {
 		errs = append(errs, err)

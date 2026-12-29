@@ -2784,21 +2784,8 @@ func (r *Renderer) ensureCPUSkinMeshSlot(pr *partRecord, li int) error {
 			r.releaseTangents(sm)
 			return err
 		}
-		var geomGPU *render3d.GPUMesh
-		if r.needsUncoloredGeometry() {
-			geomGPU, err = render3d.UploadMesh(nil, r.dev, meshUV, render3d.MeshUpload{
-				Label:    fmt.Sprintf("%s.mesh.%d.geom", r.label, slot),
-				Retained: r.opts.Retained,
-			})
-			if err != nil {
-				_ = gcm.Close()
-				r.releaseTangents(sm)
-				return err
-			}
-		}
 		sm.colored = gcm
-		sm.gpu = geomGPU
-		r.residentBufferBytes += gcm.ByteSize() + geomGPU.ByteSize()
+		r.residentBufferBytes += gcm.ByteSize()
 	} else {
 		gm, err := render3d.UploadMesh(nil, r.dev, meshUV, render3d.MeshUpload{
 			Label:    fmt.Sprintf("%s.mesh.%d", r.label, slot),

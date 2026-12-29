@@ -889,6 +889,7 @@ type localShadowResources struct {
 	depthPipe            *gpu.Pipeline
 	depthPipeDoubleSided *gpu.Pipeline
 	mirror               *mirroredCasterPipeline
+	colored              *coloredCasterPipelines
 	cutout               *shadowCutoutCasters
 	custom               *shadowCustomCasters
 	curPipe              *gpu.Pipeline
@@ -1023,6 +1024,7 @@ func newLocalShadowResources(cx *core.Scope, dev *gpu.Device, label string, widt
 		}
 		r.mirror = newMirroredCasterPipeline(cx, pipeDesc)
 	}
+	r.colored = newColoredCasterPipelines(cx, pipeDesc)
 	r.cutout = newShadowCutoutCasters(cx, label, localCutoutCasterWGSL, r.casterBuf, localCutoutCasterSize, pipeDesc)
 	r.custom = newShadowCustomCasters(cx, label, r.casterBuf, pipeDesc)
 	return r, nil
@@ -1031,6 +1033,18 @@ func newLocalShadowResources(cx *core.Scope, dev *gpu.Device, label string, widt
 // setCasterPipeline binds the depth pipeline casterPipeline picks for a caster with mode and winding mirrored, and reports false when it cannot be created.
 func (r *localShadowResources) setCasterPipeline(dev *gpu.Device, pass *gpu.RenderPass, mode ShadowMode, mirrored bool) bool {
 	pipe := casterPipeline(dev, r.depthPipe, r.depthPipeDoubleSided, r.mirror, mode, mirrored)
+	if pipe == nil {
+		return false
+	}
+	if pipe != r.curPipe {
+		pass.SetPipeline(pipe)
+		r.curPipe = pipe
+	}
+	return true
+}
+
+func (r *localShadowResources) setColoredCasterPipeline(dev *gpu.Device, pass *gpu.RenderPass, mode ShadowMode, mirrored bool) bool {
+	pipe := r.colored.pipeline(dev, mode, mirrored)
 	if pipe == nil {
 		return false
 	}
@@ -1063,6 +1077,7 @@ func (r *localShadowResources) close() error {
 		closeOne(r.mirror.pipe)
 		r.mirror.pipe = nil
 	}
+	err = errors.Join(err, r.colored.close())
 	err = errors.Join(err, r.cutout.close())
 	err = errors.Join(err, r.custom.close())
 	if r.depthPipeDoubleSided != nil {
@@ -1100,6 +1115,14 @@ func (r *localShadowResources) close() error {
 
 // drawCaster writes lightVP and model into caster slot and records mesh with that slot bound.
 func (r *localShadowResources) drawCaster(dev *gpu.Device, pass *gpu.RenderPass, scratch []byte, slot uint32, lightVP, model math3d.Mat4, mesh *GPUMesh) {
+	offset := uint64(slot) * localShadowCasterSlotStride
+	encodeLocalShadowCaster(scratch, lightVP, model)
+	dev.WriteBuffer(r.casterBuf, offset, scratch)
+	pass.SetBindGroup(0, r.casterGroup, uint32(offset))
+	mesh.Draw(pass)
+}
+
+func (r *localShadowResources) drawColoredCaster(dev *gpu.Device, pass *gpu.RenderPass, scratch []byte, slot uint32, lightVP, model math3d.Mat4, mesh *GPUColoredMesh) {
 	offset := uint64(slot) * localShadowCasterSlotStride
 	encodeLocalShadowCaster(scratch, lightVP, model)
 	dev.WriteBuffer(r.casterBuf, offset, scratch)
@@ -1312,6 +1335,32 @@ func (s *SpotShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMes
 		return false
 	}
 	s.res.drawCaster(s.passDev, pass, s.casterScratch[:], s.casterSlot, s.uniforms.ViewProj, model, mesh)
+	s.casterSlot++
+	return true
+}
+
+// DrawColoredCaster records a shadow caster draw for a [GPUColoredMesh] inside the pass started by [SpotShadowMap.BeginShadowPass].
+func (s *SpotShadowMap) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4) bool {
+	return s.DrawColoredCasterWithMode(pass, mesh, model, ShadowOn)
+}
+
+// DrawColoredCasterWithMode records one shadow caster draw for a [GPUColoredMesh] honoring mode.
+func (s *SpotShadowMap) DrawColoredCasterWithMode(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return s.DrawColoredCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawColoredCasterWithWinding is [SpotShadowMap.DrawCasterWithWinding] for a [GPUColoredMesh], reading positions directly from its 48-byte stride vertex buffer without requiring a separate uncolored [GPUMesh].
+func (s *SpotShadowMap) DrawColoredCasterWithWinding(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
+	if s == nil || pass == nil || s.passDev == nil || !s.updated || !s.Valid() || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	if s.casterSlot >= s.cfg.MaxCasters {
+		return false
+	}
+	if !s.res.setColoredCasterPipeline(s.passDev, pass, mode, mirrored) {
+		return false
+	}
+	s.res.drawColoredCaster(s.passDev, pass, s.casterScratch[:], s.casterSlot, s.uniforms.ViewProj, model, mesh)
 	s.casterSlot++
 	return true
 }
@@ -1591,6 +1640,34 @@ func (p *PointShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMe
 	}
 	slot := uint32(face)*p.cfg.MaxCasters + p.faceSlot[face]
 	p.res.drawCaster(p.passDev, pass, p.casterScratch[:], slot, p.faceViewProj[face], model, mesh)
+	p.faceSlot[face]++
+	return true
+}
+
+// DrawColoredCaster records a shadow caster draw for a [GPUColoredMesh] into the face pass most recently started by [PointShadowMap.BeginFacePass].
+func (p *PointShadowMap) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4) bool {
+	return p.DrawColoredCasterWithMode(pass, mesh, model, ShadowOn)
+}
+
+// DrawColoredCasterWithMode records one shadow caster draw for a [GPUColoredMesh] into the active cube face honoring mode.
+func (p *PointShadowMap) DrawColoredCasterWithMode(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return p.DrawColoredCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawColoredCasterWithWinding is [PointShadowMap.DrawCasterWithWinding] for a [GPUColoredMesh], reading positions directly from its 48-byte stride vertex buffer without requiring a separate uncolored [GPUMesh].
+func (p *PointShadowMap) DrawColoredCasterWithWinding(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
+	if p == nil || pass == nil || p.passDev == nil || !p.updated || !p.Valid() || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	face := p.activeFace
+	if p.faceSlot[face] >= p.cfg.MaxCasters {
+		return false
+	}
+	if !p.res.setColoredCasterPipeline(p.passDev, pass, mode, mirrored) {
+		return false
+	}
+	slot := uint32(face)*p.cfg.MaxCasters + p.faceSlot[face]
+	p.res.drawColoredCaster(p.passDev, pass, p.casterScratch[:], slot, p.faceViewProj[face], model, mesh)
 	p.faceSlot[face]++
 	return true
 }

@@ -354,6 +354,7 @@ type VSMShadowMap struct {
 	casterPipe      *gpu.Pipeline
 	casterPipeDS    *gpu.Pipeline
 	mirror          *mirroredCasterPipeline
+	colored         *coloredCasterPipelines
 	custom          *shadowCustomCasters
 	casterBuf       *gpu.Buffer
 	casterLayout    *gpu.BindGroupLayout
@@ -572,6 +573,7 @@ func NewVSMShadowMap(cx *core.Scope, dev *gpu.Device, cfg VSMShadowConfig) (*VSM
 		}
 		m.mirror = newMirroredCasterPipeline(cx, casterPipeDesc)
 	}
+	m.colored = newColoredCasterPipelines(cx, casterPipeDesc)
 	m.custom = newShadowCustomCasters(cx, label, m.casterBuf, casterPipeDesc)
 
 	m.blurLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
@@ -840,6 +842,44 @@ func (m *VSMShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMesh
 	return true
 }
 
+// DrawColoredCaster records one opaque moment caster draw for a [GPUColoredMesh] into the active VSM pass.
+func (m *VSMShadowMap) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4) bool {
+	return m.DrawColoredCasterWithMode(pass, mesh, model, ShadowOn)
+}
+
+// DrawColoredCasterWithMode records one moment caster draw for a [GPUColoredMesh] honoring mode.
+func (m *VSMShadowMap) DrawColoredCasterWithMode(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return m.DrawColoredCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawColoredCasterWithWinding is [VSMShadowMap.DrawCasterWithWinding] for a [GPUColoredMesh], reading positions directly from its 48-byte stride vertex buffer without requiring a separate uncolored [GPUMesh].
+func (m *VSMShadowMap) DrawColoredCasterWithWinding(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
+	if m == nil || pass == nil || m.passDev == nil || m.passDev.IsLost() || !m.Valid() || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	if m.casterSlot >= m.maxCasters {
+		return false
+	}
+	pipe := m.colored.pipeline(m.passDev, mode, mirrored)
+	if pipe == nil {
+		return false
+	}
+	if pipe != m.curPipe {
+		pass.SetPipeline(pipe)
+		m.curPipe = pipe
+	}
+	lightMVP := m.uniforms.LightViewProj.Mul(model)
+	for i, f := range lightMVP {
+		binary.LittleEndian.PutUint32(m.casterScratch[i*4:], math.Float32bits(f))
+	}
+	offset := uint64(m.casterSlot) * m.casterAlign
+	m.passDev.WriteBuffer(m.casterBuf, offset, m.casterScratch[:])
+	pass.SetBindGroup(0, m.casterBG, uint32(offset))
+	mesh.Draw(pass)
+	m.casterSlot++
+	return true
+}
+
 // DrawCustomCaster records c.Mesh as a moment caster drawn through c.Material's shadow entry ([CustomMaterial.ShadowEntry]), so a material whose vertex stage displaces vertices casts the shadow of the displaced shape (#4247). It binds the light at group 0 as [CustomShaderDesc].ShadowEntry describes, with c.Frame's frame block when the material reads one, the material's (or c.Instance's) parameters at group 1 and c.Inputs at [VertexInputSlot]; the caller binds groups 2 and 3 when the material was created with DrawLayout or ExtraLayout, as for the main pass. The moments are written from the fragment depth. mode and mirrored select face culling as for [VSMShadowMap.DrawCasterWithWinding], and the light takes one of the pass's caster slots. It returns false and draws nothing when an argument is invalid (see [CustomCaster]), the slots are exhausted, or the pipeline cannot be created.
 func (m *VSMShadowMap) DrawCustomCaster(pass *gpu.RenderPass, c CustomCaster, mode ShadowMode, mirrored bool) bool {
 	if m == nil || pass == nil || m.passDev == nil || m.passDev.IsLost() || !m.Valid() || !customCasterArgsValid(c, mode) {
@@ -1034,6 +1074,8 @@ func (m *VSMShadowMap) Close() error {
 		m.mirror.pipe = nil
 	}
 	m.mirror = nil
+	record(m.colored.close())
+	m.colored = nil
 	record(m.custom.close())
 	if m.casterPipeDS != nil {
 		record(m.casterPipeDS.Close())

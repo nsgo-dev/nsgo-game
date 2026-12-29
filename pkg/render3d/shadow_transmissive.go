@@ -289,25 +289,27 @@ type TransmissiveShadowMap struct {
 	depthBias   float32
 	normalBias  float32
 
-	rt            *gpu.RenderTarget
-	pipeNoDepth   *gpu.Pipeline
-	pipeWithDepth *gpu.Pipeline
-	pipeNoDepthDS *gpu.Pipeline
-	pipeDepthDS   *gpu.Pipeline
-	casterBuf     *gpu.Buffer
-	casterLayout  *gpu.BindGroupLayout
-	casterBG      *gpu.BindGroup
-	uniformBuf    *gpu.Buffer
-	sampleLayout  *gpu.BindGroupLayout
-	sampleBG      *gpu.BindGroup
-	uniforms      TransmissiveShadowUniforms
-	passDev       *gpu.Device
-	passHasDepth  bool
-	casterSlot    uint32
-	curPipe       *gpu.Pipeline
-	uniformBytes  [TransmissiveShadowUniformSize]byte
-	casterScratch [transmissiveCasterUniformSize]byte
-	tracked       trackedResourceSet
+	rt               *gpu.RenderTarget
+	pipeNoDepth      *gpu.Pipeline
+	pipeWithDepth    *gpu.Pipeline
+	pipeNoDepthDS    *gpu.Pipeline
+	pipeDepthDS      *gpu.Pipeline
+	coloredNoDepth   *coloredCasterPipelines
+	coloredWithDepth *coloredCasterPipelines
+	casterBuf        *gpu.Buffer
+	casterLayout     *gpu.BindGroupLayout
+	casterBG         *gpu.BindGroup
+	uniformBuf       *gpu.Buffer
+	sampleLayout     *gpu.BindGroupLayout
+	sampleBG         *gpu.BindGroup
+	uniforms         TransmissiveShadowUniforms
+	passDev          *gpu.Device
+	passHasDepth     bool
+	casterSlot       uint32
+	curPipe          *gpu.Pipeline
+	uniformBytes     [TransmissiveShadowUniformSize]byte
+	casterScratch    [transmissiveCasterUniformSize]byte
+	tracked          trackedResourceSet
 }
 
 // NewTransmissiveShadowMap validates cfg and allocates GPU resources for RGB transmissive shadow mapping on dev, scoped to cx.
@@ -476,6 +478,8 @@ func NewTransmissiveShadowMap(cx *core.Scope, dev *gpu.Device, cfg TransmissiveS
 			return nil, err
 		}
 	}
+	m.coloredNoDepth = newColoredCasterPipelines(cx, baseDesc)
+	m.coloredWithDepth = newColoredCasterPipelines(cx, depthDesc)
 
 	m.sampleLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
 		Label: label + ".sample_layout",
@@ -588,6 +592,35 @@ func (m *TransmissiveShadowMap) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, 
 	} else if mode.DoubleSided() && m.pipeNoDepthDS != nil {
 		pipe = m.pipeNoDepthDS
 	}
+	m.bindCasterWithPipe(pass, pipe, model, caster)
+	mesh.Draw(pass)
+	m.casterSlot++
+	return true
+}
+
+// DrawColoredCaster is [TransmissiveShadowMap.DrawCaster] for a [GPUColoredMesh], reading positions directly from its 48-byte stride vertex buffer without requiring a separate uncolored [GPUMesh].
+func (m *TransmissiveShadowMap) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, caster TransmissiveShadowCaster, mode ShadowMode) bool {
+	if m == nil || pass == nil || m.passDev == nil || m.passDev.IsLost() || !m.Valid() || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	if m.casterSlot >= m.maxCasters {
+		return false
+	}
+	cp := m.coloredNoDepth
+	if m.passHasDepth {
+		cp = m.coloredWithDepth
+	}
+	pipe := cp.pipeline(m.passDev, mode, false)
+	if pipe == nil {
+		return false
+	}
+	m.bindCasterWithPipe(pass, pipe, model, caster)
+	mesh.Draw(pass)
+	m.casterSlot++
+	return true
+}
+
+func (m *TransmissiveShadowMap) bindCasterWithPipe(pass *gpu.RenderPass, pipe *gpu.Pipeline, model math3d.Mat4, caster TransmissiveShadowCaster) {
 	if pipe != m.curPipe {
 		pass.SetPipeline(pipe)
 		m.curPipe = pipe
@@ -619,9 +652,6 @@ func (m *TransmissiveShadowMap) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, 
 	offset := uint64(m.casterSlot) * m.casterAlign
 	m.passDev.WriteBuffer(m.casterBuf, offset, m.casterScratch[:])
 	pass.SetBindGroup(0, m.casterBG, uint32(offset))
-	mesh.Draw(pass)
-	m.casterSlot++
-	return true
 }
 
 // Resolution returns the transmittance map width and height in texels.
@@ -721,6 +751,10 @@ func (m *TransmissiveShadowMap) Close() error {
 		record(m.casterLayout.Close())
 		m.casterLayout = nil
 	}
+	record(m.coloredWithDepth.close())
+	m.coloredWithDepth = nil
+	record(m.coloredNoDepth.close())
+	m.coloredNoDepth = nil
 	if m.pipeDepthDS != nil {
 		record(m.pipeDepthDS.Close())
 		m.pipeDepthDS = nil

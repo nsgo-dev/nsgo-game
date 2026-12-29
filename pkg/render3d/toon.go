@@ -1028,21 +1028,42 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 	n := len(m.Positions)
 
 	type posKey struct{ x, y, z int64 }
-	quantize := func(p math3d.Vec3) posKey {
-		const scale = 1e5
-		return posKey{
+	const scale = 1e5
+
+	// Quantize each vertex position once into a compact group ID so the triangle
+	// pass accumulates into a dense slice with zero map lookups or math.Round calls.
+	groups := make([]uint32, n)
+	keyToGroup := make(map[posKey]uint32, n)
+	nextGroup := uint32(0)
+	for i, p := range m.Positions {
+		k := posKey{
 			x: int64(math.Round(float64(p.X) * scale)),
 			y: int64(math.Round(float64(p.Y) * scale)),
 			z: int64(math.Round(float64(p.Z) * scale)),
 		}
-	}
-	angleAt := func(e1, e2 math3d.Vec3) float32 {
-		u1, ok1 := toonNormalizeVec3(e1)
-		u2, ok2 := toonNormalizeVec3(e2)
-		if !ok1 || !ok2 {
-			return 0
+		g, ok := keyToGroup[k]
+		if !ok {
+			g = nextGroup
+			keyToGroup[k] = g
+			nextGroup++
 		}
-		d := float64(u1.Dot(u2))
+		groups[i] = g
+	}
+	sums := make([]math3d.Vec3, nextGroup)
+
+	hasNormals := len(m.Normals) == n
+	var unitNormals []math3d.Vec3
+	if hasNormals {
+		unitNormals = make([]math3d.Vec3, n)
+		for i, nr := range m.Normals {
+			if v, ok := toonNormalizeVec3(nr); ok {
+				unitNormals[i] = v
+			}
+		}
+	}
+
+	clampAcos := func(dot float32) float32 {
+		d := float64(dot)
 		if d < -1 {
 			d = -1
 		} else if d > 1 {
@@ -1051,34 +1072,44 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 		return float32(math.Acos(d))
 	}
 
-	hasNormals := len(m.Normals) == n
-	sums := make(map[posKey]math3d.Vec3, n)
-	addCorner := func(i int, faceNormal math3d.Vec3, angle float32) {
-		nrm := faceNormal
-		if hasNormals {
-			v, ok := toonNormalizeVec3(m.Normals[i])
-			if !ok {
-				return
-			}
-			nrm = v
-		}
-		k := quantize(m.Positions[i])
-		sums[k] = sums[k].Add(nrm.Scale(angle))
-	}
+	pos := m.Positions
 	addTri := func(i0, i1, i2 int) {
-		a, b, c := m.Positions[i0], m.Positions[i1], m.Positions[i2]
+		a, b, c := pos[i0], pos[i1], pos[i2]
 		ab, ac := b.Sub(a), c.Sub(a)
 		fn, ok := toonNormalizeVec3(ab.Cross(ac))
 		if !ok {
 			return
 		}
-		addCorner(i0, fn, angleAt(ab, ac))
-		addCorner(i1, fn, angleAt(c.Sub(b), a.Sub(b)))
-		addCorner(i2, fn, angleAt(a.Sub(c), b.Sub(c)))
+		uAB, okAB := toonNormalizeVec3(ab)
+		uAC, okAC := toonNormalizeVec3(ac)
+		uBC, okBC := toonNormalizeVec3(c.Sub(b))
+
+		var a0, a1, a2 float32
+		if okAB && okAC {
+			a0 = clampAcos(uAB.Dot(uAC))
+		}
+		if okBC && okAB {
+			a1 = clampAcos(-uBC.Dot(uAB))
+		}
+		if okAC && okBC {
+			a2 = clampAcos(uAC.Dot(uBC))
+		}
+
+		g0, g1, g2 := groups[i0], groups[i1], groups[i2]
+		if hasNormals {
+			sums[g0] = sums[g0].Add(unitNormals[i0].Scale(a0))
+			sums[g1] = sums[g1].Add(unitNormals[i1].Scale(a1))
+			sums[g2] = sums[g2].Add(unitNormals[i2].Scale(a2))
+		} else {
+			sums[g0] = sums[g0].Add(fn.Scale(a0))
+			sums[g1] = sums[g1].Add(fn.Scale(a1))
+			sums[g2] = sums[g2].Add(fn.Scale(a2))
+		}
 	}
 	if len(m.Indices) > 0 {
-		for i := 0; i+2 < len(m.Indices); i += 3 {
-			addTri(int(m.Indices[i]), int(m.Indices[i+1]), int(m.Indices[i+2]))
+		idx := m.Indices
+		for i := 0; i+2 < len(idx); i += 3 {
+			addTri(int(idx[i]), int(idx[i+1]), int(idx[i+2]))
 		}
 	} else {
 		for i := 0; i+2 < n; i += 3 {
@@ -1086,10 +1117,19 @@ func SmoothOutlineNormals(m Mesh) (Mesh, error) {
 		}
 	}
 
+	groupOK := make([]bool, nextGroup)
+	for g := range nextGroup {
+		if avg, ok := toonNormalizeVec3(sums[g]); ok {
+			sums[g] = avg
+			groupOK[g] = true
+		}
+	}
+
 	out.Normals = make([]math3d.Vec3, n)
-	for i, p := range m.Positions {
-		if avg, ok := toonNormalizeVec3(sums[quantize(p)]); ok {
-			out.Normals[i] = avg
+	for i := range n {
+		g := groups[i]
+		if groupOK[g] {
+			out.Normals[i] = sums[g]
 		} else if hasNormals {
 			out.Normals[i] = m.Normals[i]
 		} else {

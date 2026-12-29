@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -769,6 +770,95 @@ func casterPipeline(dev *gpu.Device, depth, doubleSided *gpu.Pipeline, mirror *m
 	return mirror.pipe
 }
 
+// coloredVertexBufferLayout returns a copy of layouts whose first vertex buffer
+// has stride ColoredVertexStride so a shadow caster pipeline reading position
+// (or pos/normal/uv at locations 0..2) can bind a *GPUColoredMesh directly
+// without uploading a duplicate uncolored *GPUMesh.
+func coloredVertexBufferLayout(layouts []gpu.VertexBufferLayout) []gpu.VertexBufferLayout {
+	out := slices.Clone(layouts)
+	if len(out) > 0 {
+		out[0].Stride = ColoredVertexStride
+	}
+	return out
+}
+
+// coloredCasterPipelines lazily creates ColoredVertexStride copies of a shadow
+// map's caster pipelines (default, double-sided, mirrored) on first colored
+// caster draw, so shadow maps that never draw vertex-colored casters pay zero
+// extra pipeline creation cost.
+type coloredCasterPipelines struct {
+	cx          *core.Scope
+	baseDesc    gpu.PipelineDesc
+	culls       bool
+	depth       *gpu.Pipeline
+	doubleSided *gpu.Pipeline
+	mirrored    *gpu.Pipeline
+}
+
+func newColoredCasterPipelines(cx *core.Scope, baseDesc gpu.PipelineDesc) *coloredCasterPipelines {
+	baseDesc.Label += " colored"
+	baseDesc.VertexBuffers = coloredVertexBufferLayout(baseDesc.VertexBuffers)
+	return &coloredCasterPipelines{
+		cx:       cx,
+		baseDesc: baseDesc,
+		culls:    baseDesc.Primitive.CullMode != gpu.CullNone,
+	}
+}
+
+func (c *coloredCasterPipelines) pipeline(dev *gpu.Device, mode ShadowMode, mirrored bool) *gpu.Pipeline {
+	if c == nil || dev == nil {
+		return nil
+	}
+	if !c.culls || (!mode.DoubleSided() && !mirrored) {
+		if c.depth == nil {
+			p, err := dev.CreatePipeline(c.cx, c.baseDesc)
+			if err != nil {
+				return nil
+			}
+			c.depth = p
+		}
+		return c.depth
+	}
+	if mode.DoubleSided() {
+		if c.doubleSided == nil {
+			desc := c.baseDesc
+			desc.Label += " double-sided"
+			desc.Primitive.CullMode = gpu.CullNone
+			p, err := dev.CreatePipeline(c.cx, desc)
+			if err != nil {
+				return nil
+			}
+			c.doubleSided = p
+		}
+		return c.doubleSided
+	}
+	if c.mirrored == nil {
+		desc := c.baseDesc
+		desc.Label += " mirrored"
+		desc.Primitive.FrontFace = gpu.FrontCW
+		p, err := dev.CreatePipeline(c.cx, desc)
+		if err != nil {
+			return nil
+		}
+		c.mirrored = p
+	}
+	return c.mirrored
+}
+
+func (c *coloredCasterPipelines) close() error {
+	if c == nil {
+		return nil
+	}
+	var err error
+	for _, p := range []*gpu.Pipeline{c.mirrored, c.doubleSided, c.depth} {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	c.depth, c.doubleSided, c.mirrored = nil, nil, nil
+	return err
+}
+
 // ShadowPassTarget is implemented by both [*gpu.Encoder] and [*gpu.Frame], allowing [DirectionalShadowMap.BeginShadowPass] to record a shadow depth pass on either headless encoders or live gpu.View frames.
 type ShadowPassTarget interface {
 	BeginRenderPass(desc gpu.RenderPassDesc) *gpu.RenderPass
@@ -787,6 +877,7 @@ type DirectionalShadowMap struct {
 	depthPipe            *gpu.Pipeline
 	depthPipeDoubleSided *gpu.Pipeline
 	mirror               *mirroredCasterPipeline
+	colored              *coloredCasterPipelines
 	cutout               *shadowCutoutCasters
 	custom               *shadowCustomCasters
 	casterBuf            *gpu.Buffer
@@ -944,6 +1035,7 @@ func NewDirectionalShadowMap(cx *core.Scope, dev *gpu.Device, opts ShadowMapOpti
 		}
 		sm.mirror = newMirroredCasterPipeline(cx, depthPipeDesc)
 	}
+	sm.colored = newColoredCasterPipelines(cx, depthPipeDesc)
 	sm.cutout = newShadowCutoutCasters(cx, label, directionalCutoutCasterWGSL, sm.casterBuf, directionalCutoutCasterSize, depthPipeDesc)
 	sm.custom = newShadowCustomCasters(cx, label, sm.casterBuf, depthPipeDesc)
 
@@ -1280,6 +1372,43 @@ func (s *DirectionalShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh 
 	return true
 }
 
+// DrawColoredCaster records one shadow-casting [GPUColoredMesh] with world transform model inside the shadow pass started by [DirectionalShadowMap.BeginShadowPass].
+func (s *DirectionalShadowMap) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4) bool {
+	return s.DrawColoredCasterWithMode(pass, mesh, model, ShadowOn)
+}
+
+// DrawColoredCasterWithMode records one shadow-casting [GPUColoredMesh] honoring mode and mirrored winding from model's determinant.
+func (s *DirectionalShadowMap) DrawColoredCasterWithMode(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return s.DrawColoredCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawColoredCasterWithWinding is [DirectionalShadowMap.DrawCasterWithWinding] for a [GPUColoredMesh], reading positions directly from its 48-byte stride vertex buffer without requiring a separate uncolored [GPUMesh].
+func (s *DirectionalShadowMap) DrawColoredCasterWithWinding(pass *gpu.RenderPass, mesh *GPUColoredMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
+	if s == nil || pass == nil || s.passDev == nil || !s.Valid() || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	if s.casterSlot >= s.maxCasters {
+		return false
+	}
+	pipe := s.colored.pipeline(s.passDev, mode, mirrored)
+	if pipe == nil {
+		return false
+	}
+	if pipe != s.curPipe {
+		pass.SetPipeline(pipe)
+		s.curPipe = pipe
+	}
+	offset := uint64(s.casterSlot) * s.casterAlign
+	s.casterSlot++
+
+	mvp := s.uniforms.LightViewProj.Mul(model)
+	putMat4(s.casterScratch[:], &mvp)
+	s.passDev.WriteBuffer(s.casterBuf, offset, s.casterScratch[:])
+	pass.SetBindGroup(0, s.casterBG, uint32(offset))
+	mesh.Draw(pass)
+	return true
+}
+
 // DrawCutoutCaster is [DirectionalShadowMap.DrawCasterWithWinding] for an alpha-masked or alpha-hashed caster: the fragments cut's alpha leaves out write no depth, so light passes through the caster's holes as the main pass shows them (#3800). It draws with a depth pipeline that samples cut.Texture, which the map creates on its first cutout caster; [DirectionalShadowMap.DrawCaster] keeps the vertex-only pipeline for opaque casters. It returns false and draws nothing for the same reasons as DrawCasterWithWinding, or when the cutout pipeline or cut's texture cannot be bound.
 func (s *DirectionalShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutoutMesh, model math3d.Mat4, mode ShadowMode, mirrored bool, cut ShadowCutout) bool {
 	if s == nil || pass == nil || s.passDev == nil || !s.Valid() || mesh == nil || !mesh.Valid() || !mode.CastsShadow() {
@@ -1355,6 +1484,7 @@ func (s *DirectionalShadowMap) Close() error {
 		closeOne(s.mirror.pipe)
 		s.mirror.pipe = nil
 	}
+	err = errors.Join(err, s.colored.close())
 	err = errors.Join(err, s.cutout.close())
 	err = errors.Join(err, s.custom.close())
 	if s.depthPipeDoubleSided != nil {

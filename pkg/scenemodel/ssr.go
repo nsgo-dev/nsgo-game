@@ -221,11 +221,12 @@ func getSSRBlitShader() (*gpu.ShaderModule, error) {
 }
 
 type ssrState struct {
-	pass        *render3d.SSRPass
-	normalTex   *gpu.Texture
-	normalPipes [6]*gpu.Pipeline // 0-2 CCW (CullBack, CullNone, CullFront), 3-5 CW (mirrored)
-	roughLayout *gpu.BindGroupLayout
-	whiteGroup  *gpu.BindGroup
+	pass               *render3d.SSRPass
+	normalTex          *gpu.Texture
+	normalPipes        [6]*gpu.Pipeline // 0-2 CCW (CullBack, CullNone, CullFront), 3-5 CW (mirrored)
+	normalColoredPipes [6]*gpu.Pipeline // lazy ColoredVertexLayout copies of normalPipes
+	roughLayout        *gpu.BindGroupLayout
+	whiteGroup         *gpu.BindGroup
 
 	width    uint32
 	height   uint32
@@ -264,6 +265,11 @@ func (s *ssrState) close() error {
 	for i := range s.normalPipes {
 		if s.normalPipes[i] != nil {
 			err = errors.Join(err, s.normalPipes[i].Close())
+		}
+	}
+	for i := range s.normalColoredPipes {
+		if s.normalColoredPipes[i] != nil {
+			err = errors.Join(err, s.normalColoredPipes[i].Close())
 		}
 	}
 	if s.whiteGroup != nil {
@@ -513,7 +519,7 @@ func ssrNormalPipeIndex(id uint32) int {
 	return cullIdx
 }
 
-func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
+func (r *Renderer) buildSSRNormalPipeSet(dst *[6]*gpu.Pipeline, depthFmt gpu.TextureFormat, suffix string, vbuf gpu.VertexBufferLayout) error {
 	mod, err := getSSRNormalRoughnessShader()
 	if err != nil {
 		return err
@@ -533,11 +539,11 @@ func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
 			frontFace = gpu.FrontCW
 		}
 		desc := gpu.PipelineDesc{
-			Label:         fmt.Sprintf("%s.ssr.normal_roughness.pipeline.%d", r.label, id),
+			Label:         fmt.Sprintf("%s.ssr.normal_roughness%s.pipeline.%d", r.label, suffix, id),
 			Layouts:       layouts,
 			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
-			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
+			VertexBuffers: []gpu.VertexBufferLayout{vbuf},
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
 			DepthStencil: &gpu.DepthStencilState{
 				Format:       depthFmt,
@@ -554,26 +560,51 @@ func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
 				r.clip.prune(pipes[j])
 				_ = pipes[j].Close()
 			}
-			return fmt.Errorf("scenemodel: ssr normal+roughness pipeline %d: %w", id, err)
+			return fmt.Errorf("scenemodel: ssr normal+roughness%s pipeline %d: %w", suffix, id, err)
 		}
 		r.clip.recordDesc(p, desc)
 		pipes[id] = p
 	}
-	for i := range r.ssr.normalPipes {
-		if r.ssr.normalPipes[i] != nil {
-			r.clip.prune(r.ssr.normalPipes[i])
-			_ = r.ssr.normalPipes[i].Close()
+	for i := range dst {
+		if dst[i] != nil {
+			r.clip.prune(dst[i])
+			_ = dst[i].Close()
 		}
 	}
-	r.ssr.normalPipes = pipes
+	*dst = pipes
 	return nil
 }
 
-// prepareSSRRoughnessGroups lazily uploads linear roughness/ORM textures for any opaque material in the current plan that carries one, before the normal+roughness render pass begins.
+func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
+	if err := r.buildSSRNormalPipeSet(&r.ssr.normalPipes, depthFmt, "", render3d.MeshVertexLayout()); err != nil {
+		return err
+	}
+	for i := range r.ssr.normalColoredPipes {
+		if r.ssr.normalColoredPipes[i] != nil {
+			r.clip.prune(r.ssr.normalColoredPipes[i])
+			_ = r.ssr.normalColoredPipes[i].Close()
+			r.ssr.normalColoredPipes[i] = nil
+		}
+	}
+	return nil
+}
+
+// prepareSSRRoughnessGroups lazily uploads linear roughness/ORM textures for any opaque material in the current plan that carries one, and lazily compiles ColoredVertexLayout SSR normal+roughness pipelines if any opaque colored mesh is planned, before the normal+roughness render pass begins.
 func (r *Renderer) prepareSSRRoughnessGroups() error {
+	needColoredPipes := r.ssr.normalColoredPipes[0] == nil || !r.ssr.normalColoredPipes[0].Valid()
 	for _, rd := range r.plan.Opaque {
 		if rd.PipelineID == fogVolumePipelineID {
 			continue
+		}
+		if needColoredPipes && !isOverlay(rd) {
+			if int(rd.MeshID) < len(r.meshes) {
+				if sm := r.meshes[rd.MeshID]; sm != nil && sm.colored != nil && sm.gpu == nil {
+					if err := r.buildSSRNormalPipeSet(&r.ssr.normalColoredPipes, r.ssr.depthFmt, ".colored", render3d.ColoredVertexLayout()); err != nil {
+						return err
+					}
+					needColoredPipes = false
+				}
+			}
 		}
 		if int(rd.MaterialID) >= len(r.materials) {
 			continue
@@ -665,15 +696,23 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 		mat := r.materials[rd.MaterialID]
 		mesh := r.meshes[rd.MeshID]
 		skinned := pr.gpuSkinned(rd.LODIndex)
+		useColored := !skinned && mesh != nil && mesh.gpu == nil && mesh.colored != nil
 		// A custom shader part's output is written as the shader returns it, so SSR does not reflect on it.
-		if mat == nil || mat.group == nil || mat.custom != nil || (!skinned && (mesh == nil || mesh.gpu == nil)) {
+		if mat == nil || mat.group == nil || mat.custom != nil || (!skinned && (mesh == nil || (!useColored && mesh.gpu == nil))) {
 			continue
 		}
 		roughGroup := s.whiteGroup
 		if mat.roughGroup != nil && mat.roughGroup.Valid() {
 			roughGroup = mat.roughGroup
 		}
-		pipe := s.normalPipes[ssrNormalPipeIndex(rd.PipelineID)]
+		pipeIdx := ssrNormalPipeIndex(rd.PipelineID)
+		pipe := s.normalPipes[pipeIdx]
+		if useColored {
+			pipe = s.normalColoredPipes[pipeIdx]
+			if pipe == nil {
+				continue
+			}
+		}
 		drawPipe, drawBG := r.partDrawPipelineAndGroup(pass, pr, pd, rd.MeshID, pipe)
 		if skinned {
 			drawPipe, drawBG = r.skinnedPassDraw(pr, pd, rd, pipe)
@@ -693,7 +732,11 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 			continue
 		}
 		pass.SetBindGroup(1, drawBG)
-		mesh.gpu.Draw(pass)
+		if useColored {
+			mesh.colored.Draw(pass)
+		} else {
+			mesh.gpu.Draw(pass)
+		}
 	}
 }
 
