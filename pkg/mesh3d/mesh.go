@@ -103,48 +103,32 @@ func (m Mesh) Validate() error {
 			return fmt.Errorf("%w: %d extra colors in set %d for %d positions", ErrInvalidMesh, len(set), k, n)
 		}
 	}
-	for i, p := range m.Positions {
-		if !finite3(p) {
-			return fmt.Errorf("%w: position %d is not finite", ErrInvalidMesh, i)
-		}
+	if i := firstNonFiniteVec3(m.Positions); i >= 0 {
+		return fmt.Errorf("%w: position %d is not finite", ErrInvalidMesh, i)
 	}
-	for i, v := range m.Normals {
-		if !finite3(v) {
-			return fmt.Errorf("%w: normal %d is not finite", ErrInvalidMesh, i)
-		}
+	if i := firstNonFiniteVec3(m.Normals); i >= 0 {
+		return fmt.Errorf("%w: normal %d is not finite", ErrInvalidMesh, i)
 	}
-	for i, uv := range m.UVs {
-		if !finite(uv.X) || !finite(uv.Y) {
-			return fmt.Errorf("%w: UV %d is not finite", ErrInvalidMesh, i)
-		}
+	if i := firstNonFiniteVec2(m.UVs); i >= 0 {
+		return fmt.Errorf("%w: UV %d is not finite", ErrInvalidMesh, i)
 	}
-	for i, c := range m.LinearColors {
-		if !finite(c.X) || !finite(c.Y) || !finite(c.Z) || !finite(c.W) {
-			return fmt.Errorf("%w: linear color %d is not finite", ErrInvalidMesh, i)
-		}
+	if i := firstNonFiniteVec4(m.LinearColors); i >= 0 {
+		return fmt.Errorf("%w: linear color %d is not finite", ErrInvalidMesh, i)
 	}
-	for i, t := range m.Tangents {
-		if !finite(t.X) || !finite(t.Y) || !finite(t.Z) || !finite(t.W) {
-			return fmt.Errorf("%w: tangent %d is not finite", ErrInvalidMesh, i)
-		}
+	if i := firstNonFiniteVec4(m.Tangents); i >= 0 {
+		return fmt.Errorf("%w: tangent %d is not finite", ErrInvalidMesh, i)
 	}
-	for i, uv := range m.UV2s {
-		if !finite(uv.X) || !finite(uv.Y) {
-			return fmt.Errorf("%w: UV2 %d is not finite", ErrInvalidMesh, i)
-		}
+	if i := firstNonFiniteVec2(m.UV2s); i >= 0 {
+		return fmt.Errorf("%w: UV2 %d is not finite", ErrInvalidMesh, i)
 	}
 	for k, set := range m.ExtraUVs {
-		for i, uv := range set {
-			if !finite(uv.X) || !finite(uv.Y) {
-				return fmt.Errorf("%w: extra UV %d in set %d is not finite", ErrInvalidMesh, i, k)
-			}
+		if i := firstNonFiniteVec2(set); i >= 0 {
+			return fmt.Errorf("%w: extra UV %d in set %d is not finite", ErrInvalidMesh, i, k)
 		}
 	}
 	for k, set := range m.ExtraColors {
-		for i, c := range set {
-			if !finite(c.X) || !finite(c.Y) || !finite(c.Z) || !finite(c.W) {
-				return fmt.Errorf("%w: extra color %d in set %d is not finite", ErrInvalidMesh, i, k)
-			}
+		if i := firstNonFiniteVec4(set); i >= 0 {
+			return fmt.Errorf("%w: extra color %d in set %d is not finite", ErrInvalidMesh, i, k)
 		}
 	}
 	if len(m.Custom) > 0 {
@@ -172,9 +156,21 @@ func (m Mesh) Validate() error {
 			return fmt.Errorf("%w: %d indices exceed the uint32 draw range", ErrInvalidMesh, len(m.Indices))
 		}
 		un := uint32(n)
-		for i, idx := range m.Indices {
-			if idx >= un {
-				return fmt.Errorf("%w: index %d is %d, out of range for %d positions", ErrInvalidMesh, i, idx, n)
+		idx := m.Indices
+		i := 0
+		for ; i+4 <= len(idx); i += 4 {
+			a, b, c, d := idx[i], idx[i+1], idx[i+2], idx[i+3]
+			if max(max(a, b), max(c, d)) >= un {
+				for j := i; j < i+4; j++ {
+					if idx[j] >= un {
+						return fmt.Errorf("%w: index %d is %d, out of range for %d positions", ErrInvalidMesh, j, idx[j], n)
+					}
+				}
+			}
+		}
+		for ; i < len(idx); i++ {
+			if idx[i] >= un {
+				return fmt.Errorf("%w: index %d is %d, out of range for %d positions", ErrInvalidMesh, i, idx[i], n)
 			}
 		}
 		elemCount = uint64(len(m.Indices))
@@ -397,3 +393,75 @@ func putVec3(b []byte, v math3d.Vec3) {
 func finite(f float32) bool { return math.Float32bits(f)&0x7f800000 != 0x7f800000 }
 
 func finite3(v math3d.Vec3) bool { return finite(v.X) && finite(v.Y) && finite(v.Z) }
+
+func finite4(v math3d.Vec4) bool { return finite(v.X) && finite(v.Y) && finite(v.Z) && finite(v.W) }
+
+// firstNonFiniteVec3 returns the index of the first non-finite Vec3 in s, or -1.
+// For any IEEE-754 float32 sum containing NaN or ±Inf, s-s is NaN (!= 0), so
+// normal finite coordinates pass in one branch per 4 vertices while rare finite
+// sums that overflow fall back to exact per-component checks.
+func firstNonFiniteVec3(s []math3d.Vec3) int {
+	n := len(s)
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		v0, v1, v2, v3 := s[i], s[i+1], s[i+2], s[i+3]
+		sum := (v0.X + v0.Y + v0.Z) + (v1.X + v1.Y + v1.Z) + (v2.X + v2.Y + v2.Z) + (v3.X + v3.Y + v3.Z)
+		if sum-sum != 0 {
+			for j := i; j < i+4; j++ {
+				if !finite3(s[j]) {
+					return j
+				}
+			}
+		}
+	}
+	for ; i < n; i++ {
+		if !finite3(s[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
+func firstNonFiniteVec2(s []math3d.Vec2) int {
+	n := len(s)
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		v0, v1, v2, v3 := s[i], s[i+1], s[i+2], s[i+3]
+		sum := (v0.X + v0.Y) + (v1.X + v1.Y) + (v2.X + v2.Y) + (v3.X + v3.Y)
+		if sum-sum != 0 {
+			for j := i; j < i+4; j++ {
+				if !finite(s[j].X) || !finite(s[j].Y) {
+					return j
+				}
+			}
+		}
+	}
+	for ; i < n; i++ {
+		if !finite(s[i].X) || !finite(s[i].Y) {
+			return i
+		}
+	}
+	return -1
+}
+
+func firstNonFiniteVec4(s []math3d.Vec4) int {
+	n := len(s)
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		v0, v1, v2, v3 := s[i], s[i+1], s[i+2], s[i+3]
+		sum := (v0.X + v0.Y + v0.Z + v0.W) + (v1.X + v1.Y + v1.Z + v1.W) + (v2.X + v2.Y + v2.Z + v2.W) + (v3.X + v3.Y + v3.Z + v3.W)
+		if sum-sum != 0 {
+			for j := i; j < i+4; j++ {
+				if !finite4(s[j]) {
+					return j
+				}
+			}
+		}
+	}
+	for ; i < n; i++ {
+		if !finite4(s[i]) {
+			return i
+		}
+	}
+	return -1
+}

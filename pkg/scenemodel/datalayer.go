@@ -391,7 +391,7 @@ func (b *Built) loadDataLayerObjects() error {
 	for _, em := range b.Emitters3D[mark.lists[emittersList]:] {
 		em.applyTransform()
 	}
-	b.Meshes, b.Materials = int(bld.nextMeshID), len(bld.matIDs)
+	b.Meshes, b.Materials = int(bld.nextMeshID), int(bld.nextMatID)
 	if dl.opts.PickColliders {
 		attachMeshColliders(b.Drawables[mark.lists[drawablesList]:])
 	}
@@ -474,7 +474,7 @@ func (b *Built) rollbackLoad(roots []loadRoot, added []string, mark listMark, cl
 	bld.pendingCSGColliders = nil
 	bld.pendingCloths = nil
 	bld.pendingEnvelopeSkins = nil
-	b.Meshes, b.Materials = int(bld.nextMeshID), len(bld.matIDs)
+	b.Meshes, b.Materials = int(bld.nextMeshID), int(bld.nextMatID)
 }
 
 // forgetObject removes object id from b.Objects and from the maps b keys by object ID.

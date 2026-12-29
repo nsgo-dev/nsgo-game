@@ -1,14 +1,48 @@
 package render3d
 
 import (
-	"bytes"
 	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"sync"
 )
+
+// bytePeeker implements io.Reader, io.ByteReader, and image's Peek(int) interface
+// directly over an immutable byte slice so image.DecodeConfig and image.Decode
+// never wrap it in a 4 KiB bufio.Reader.
+type bytePeeker struct {
+	b []byte
+	i int
+}
+
+func (r *bytePeeker) Read(p []byte) (int, error) {
+	if r.i >= len(r.b) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.b[r.i:])
+	r.i += n
+	return n, nil
+}
+
+func (r *bytePeeker) ReadByte() (byte, error) {
+	if r.i >= len(r.b) {
+		return 0, io.EOF
+	}
+	c := r.b[r.i]
+	r.i++
+	return c, nil
+}
+
+func (r *bytePeeker) Peek(n int) ([]byte, error) {
+	avail := r.b[r.i:]
+	if len(avail) < n {
+		return avail, io.EOF
+	}
+	return avail[:n], nil
+}
 
 // EncodedImage is a picture that stays packed as the PNG, JPEG or WebP file it came from. A decoded picture takes up to a hundred times the memory of its file, and a texture needs it only for the moment of its upload.
 //
@@ -24,7 +58,8 @@ type EncodedImage struct {
 
 // NewEncodedImage returns the picture in data, whose format must be registered with package image. It reads the header alone, so damage behind it shows as an error of Decode. The caller must not modify data afterwards.
 func NewEncodedImage(data []byte) (*EncodedImage, error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	r := bytePeeker{b: data}
+	cfg, format, err := image.DecodeConfig(&r)
 	if err != nil {
 		return nil, err
 	}
@@ -33,13 +68,14 @@ func NewEncodedImage(data []byte) (*EncodedImage, error) {
 
 // Decode decodes the picture anew and keeps no reference to it.
 func (e *EncodedImage) Decode() (image.Image, error) {
+	r := bytePeeker{b: e.data}
 	switch e.format {
 	case "jpeg":
-		return jpeg.Decode(bytes.NewReader(e.data))
+		return jpeg.Decode(&r)
 	case "png":
-		return png.Decode(bytes.NewReader(e.data))
+		return png.Decode(&r)
 	default:
-		img, _, err := image.Decode(bytes.NewReader(e.data))
+		img, _, err := image.Decode(&r)
 		return img, err
 	}
 }

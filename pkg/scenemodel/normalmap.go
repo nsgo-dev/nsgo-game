@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -87,7 +86,7 @@ func withNormalMapTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4
 		return m, false, nil
 	}
 	if len(written) == len(m.Positions) && len(m.Normals) == len(m.Positions) {
-		m.Tangents = slices.Clone(written)
+		m.Tangents = written[:len(written):len(written)]
 		return m, true, nil
 	}
 	m.Tangents = nil
@@ -133,7 +132,7 @@ func withPrimitiveTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4
 	if n := len(m.Positions); n == 0 || len(written) != n || len(m.Normals) != n || len(m.UVs) != n {
 		return m, false, nil
 	}
-	m.Tangents = slices.Clone(written)
+	m.Tangents = written[:len(written):len(written)]
 	return m, true, nil
 }
 

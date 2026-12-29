@@ -713,6 +713,40 @@ func (a *Assets) loadTextureData(path string) (image.Image, []byte, *EncodedImag
 // exrMagic is the OpenEXR magic number an EXR file starts with.
 var exrMagic = []byte{0x76, 0x2f, 0x31, 0x01}
 
+// bytePeeker implements io.Reader, io.ByteReader, and image's Peek(int) interface
+// directly over an immutable byte slice so image.Decode avoids wrapping it in a
+// 4 KiB bufio.Reader.
+type bytePeeker struct {
+	b []byte
+	i int
+}
+
+func (r *bytePeeker) Read(p []byte) (int, error) {
+	if r.i >= len(r.b) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.b[r.i:])
+	r.i += n
+	return n, nil
+}
+
+func (r *bytePeeker) ReadByte() (byte, error) {
+	if r.i >= len(r.b) {
+		return 0, io.EOF
+	}
+	c := r.b[r.i]
+	r.i++
+	return c, nil
+}
+
+func (r *bytePeeker) Peek(n int) ([]byte, error) {
+	avail := r.b[r.i:]
+	if len(avail) < n {
+		return avail, io.EOF
+	}
+	return avail[:n], nil
+}
+
 // decodeImageBytes decodes raw as an OpenEXR FloatImage or any format
 // registered with package image, returning an EncodedImage when the format is
 // one glTF can carry (PNG, JPEG, or WebP).
@@ -721,7 +755,8 @@ func decodeImageBytes(raw []byte) (image.Image, *EncodedImage, error) {
 		img, err := render3d.DecodeEXRImage(bytes.NewReader(raw))
 		return img, nil, err
 	}
-	img, format, err := image.Decode(bytes.NewReader(raw))
+	r := bytePeeker{b: raw}
+	img, format, err := image.Decode(&r)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1396,6 +1431,12 @@ func (a *Assets) check(path string) error {
 	return nil
 }
 
+var lfsPrefixPool = sync.Pool{
+	New: func() any {
+		return new([lfs.PointerPrefixSize]byte)
+	},
+}
+
 // lfsContentError returns the error for a Git LFS pointer at path whose content was not fetched, a *loaderr.Error whose File is path, and nil for any other file: only a prefix is read, so the whole media file never enters memory. Callers return it as it is, since it already names the file.
 func (a *Assets) lfsContentError(path string) error {
 	f, err := a.fsys.Open(path)
@@ -1404,10 +1445,11 @@ func (a *Assets) lfsContentError(path string) error {
 		return nil
 	}
 	defer f.Close()
-	var buf [lfs.PointerPrefixSize]byte
-	n, err := io.ReadFull(f, buf[:])
+	bufp := lfsPrefixPool.Get().(*[lfs.PointerPrefixSize]byte)
+	defer lfsPrefixPool.Put(bufp)
+	n, err := io.ReadFull(f, bufp[:])
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil
 	}
-	return lfs.ContentErrorFile(path, buf[:n])
+	return lfs.ContentErrorFile(path, bufp[:n])
 }

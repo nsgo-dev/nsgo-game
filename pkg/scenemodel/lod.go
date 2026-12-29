@@ -682,9 +682,9 @@ func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]
 		if p.meshKey.modelPath != "" && p.meshKey.modelPath != g.modelPath {
 			srcDoc = g.docs[p.meshKey.modelPath]
 		}
-		if srcDoc != nil && p.meshKey.valid && p.meshKey.mesh >= 0 && p.meshKey.mesh < len(srcDoc.Meshes) {
+		if srcDoc != nil && p.meshKey.valid && p.meshKey.mesh >= 0 && int(p.meshKey.mesh) < len(srcDoc.Meshes) {
 			gm := &srcDoc.Meshes[p.meshKey.mesh]
-			if p.meshKey.prim >= 0 && p.meshKey.prim < len(gm.Primitives) && len(gm.Primitives[p.meshKey.prim].Normals) == 0 {
+			if p.meshKey.prim >= 0 && int(p.meshKey.prim) < len(gm.Primitives) && len(gm.Primitives[p.meshKey.prim].Normals) == 0 {
 				flatWithoutAuthoredNormals = true
 			}
 		}

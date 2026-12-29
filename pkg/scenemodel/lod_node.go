@@ -329,10 +329,13 @@ func (g *gltfObject) lodProblem(ni, lod int, format string, args ...any) {
 
 // attachLODNodes gives d, the drawable of glTF node ni built as at under parent, the LODNodes of its coarser levels: levels gives the level of each of coarse that is one. child reports that at is a node Build made for ni, not the scene object's own. It returns the nodes it made, by glTF node.
 func (g *gltfObject) attachLODNodes(d *Drawable, ni int, at, parent *scene3d.Node, child bool, coarse []int, levels map[int]int) (map[int]*scene3d.Node, error) {
+	if len(coarse) == 0 {
+		return nil, nil
+	}
 	gn := &g.doc.Nodes[ni]
 	meshName := cmp.Or(d.MeshName, at.Name)
-	nodes := make([]LODNode, 1+len(levels))
-	made := make(map[int]*scene3d.Node)
+	var nodes []LODNode
+	var made map[int]*scene3d.Node
 	used := false
 	for _, cni := range coarse {
 		k, cn := levels[cni], &g.doc.Nodes[cni]
@@ -386,10 +389,16 @@ func (g *gltfObject) attachLODNodes(d *Drawable, ni int, at, parent *scene3d.Nod
 				if err := under.AddChild(n); err != nil {
 					return nil, fmt.Errorf("model node %d (%q): %w", cni, cn.Name, err)
 				}
+				if made == nil {
+					made = make(map[int]*scene3d.Node)
+				}
 				ln.Node, made[cni] = n, n
 			}
 		}
 		if ln.Node != nil || len(ln.Extras) > 0 || ln.MeshName != "" || ln.SkinName != "" {
+			if nodes == nil {
+				nodes = make([]LODNode, 1+len(levels))
+			}
 			nodes[k], used = ln, true
 		}
 	}

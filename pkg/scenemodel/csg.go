@@ -308,7 +308,7 @@ func (b *builder) csgObject(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 				}
 				return err
 			}
-			mk := meshKey{csgHash: key, prim: sm.MaterialID, uvFrom: -1, valid: true}
+			mk := meshKey{csgHash: key, prim: int32(sm.MaterialID), uvFrom: -1, valid: true}
 			subMesh := sm.Mesh
 			var colors []math3d.Vec4
 			if mat.VertexColors && len(subMesh.LinearColors) == len(subMesh.Positions) {
@@ -1101,9 +1101,6 @@ func BakeCSG(doc *sceneformat.SceneDoc, objectID string, models ModelResolver) (
 		gridMaps:      make(map[string]*world3d.GridMapDoc),
 		sidecars:      make(map[string]*importsettings.File),
 		sidecarLoaded: make(map[string]bool),
-		meshIDs:       make(map[meshKey]uint32),
-		matIDs:        make(map[materialKey]uint32),
-		gltfMats:      make(map[materialKey]Material),
 		fileMats:      make(map[string]Material),
 		textures:      make(map[textureKey]*Texture),
 		fileTexts:     make(map[fileTexKey]*Texture),

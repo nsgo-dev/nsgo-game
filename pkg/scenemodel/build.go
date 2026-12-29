@@ -1529,7 +1529,19 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		dl = newDataLayers(doc, opts)
 		dl.prune(nodes)
 	}
-	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, Render: doc.Render.Clone(), models: models, dataLayers: dl}, models)
+	objHint := len(nodes.Objects)
+	var (
+		modelsMap map[string]*Model
+		drawables []*Drawable
+	)
+	if objHint > 8 {
+		capHint := min(objHint, 64)
+		modelsMap = make(map[string]*Model, capHint)
+		drawables = make([]*Drawable, 0, capHint)
+	} else {
+		modelsMap = make(map[string]*Model)
+	}
+	b := newBuilder(&Built{Nodes3D: *nodes, Models: modelsMap, Drawables: drawables, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, Render: doc.Render.Clone(), models: models, dataLayers: dl}, models)
 	b.physicsLayers = opts.PhysicsLayers
 	b.materialVariants = opts.MaterialVariants
 	if doc.Physics3D != nil && doc.Physics3D.Gravity != nil {
@@ -1620,7 +1632,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	for _, em := range b.built.Emitters3D {
 		em.applyTransform()
 	}
-	b.built.Meshes, b.built.Materials = int(b.nextMeshID), len(b.matIDs)
+	b.built.Meshes, b.built.Materials = int(b.nextMeshID), int(b.nextMatID)
 	if opts.PickColliders {
 		b.built.AttachMeshColliders()
 	}
@@ -1765,7 +1777,7 @@ func buildObjectWithOptions(o *sceneformat.ObjectDoc, parent *scene3d.Node, mode
 	if len(b.built.GLTFAnimations) > 0 {
 		b.built.UpdateSkinBounds()
 	}
-	b.built.Meshes, b.built.Materials = int(b.nextMeshID), len(b.matIDs)
+	b.built.Meshes, b.built.Materials = int(b.nextMeshID), int(b.nextMatID)
 	return b.built, nil
 }
 
@@ -1827,9 +1839,6 @@ func newBuilder(built *Built, models ModelResolver) *builder {
 		models:         models,
 		assets:         assets,
 		worldGravity3D: resolveWorldGravity3D(models),
-		docs:           make(map[string]*gltf.Document),
-		meshIDs:        make(map[meshKey]uint32),
-		matIDs:         make(map[materialKey]uint32),
 	}
 }
 
@@ -1888,22 +1897,25 @@ type gltfPrimKey struct {
 	prim int
 }
 
-// meshKey identifies a mesh's geometry: a primitive shape by name, or a glTF primitive by its model path (or document when path is empty), mesh and primitive index, morph weights, the UV set its base color texture reads, and optional LOD simplification parameters.
+// meshKey identifies a mesh's geometry: a primitive shape by name, or a glTF primitive by its model path (or document when path is empty), mesh and primitive index, the UV set its base color texture reads, and optional LOD simplification parameters.
+// Kept <= 128 bytes so Go's runtime map stores keys inline without per-insert heap allocations.
 type meshKey struct {
 	primitive string
 	modelPath string
 	doc       *gltf.Document
-	mesh      int
-	prim      int
+	// cloth uniquely identifies one deforming cloth3d mesh so Renderer never shares its GPU buffer across cloths.
+	cloth *Cloth
+	// softBody uniquely identifies one mesh a softBody3d simulation deforms, for the same reason.
+	softBody *SoftBody
+	mesh     int32
+	prim     int32
 	// uvFrom is the glTF material m whose base color texture chose the UVs, -2-m for a material that chose the order of the primitive's UV sets (gltfUVSets), or -1 for the primitive's own.
-	uvFrom int
-	// weights are the morph weights applied, as written, or "".
-	weights string
+	uvFrom int32
+	// subdivide is the Loop subdivision levels applied to a primitive shape, 0 for none; a CSG mesh's csgHash covers its own.
+	subdivide int32
 	// lodRatio and lodMaxError hold normalized IEEE-754 float32 bits for a generated simplified LOD; both are 0 for authored geometry.
 	lodRatio    uint32
 	lodMaxError uint32
-	// subdivide is the Loop subdivision levels applied to a primitive shape, 0 for none; a CSG mesh's csgHash covers its own.
-	subdivide int
 	// csgHash identifies a baked CSG submesh by its subtree hash and prim (material ID).
 	csgHash [32]byte
 	// tangents marks geometry that carries tangents: those a normal-mapped material needs (#3213), or a glTF primitive's TANGENT kept for a material without one (#4101).
@@ -1912,70 +1924,56 @@ type meshKey struct {
 	secondUVTangents bool
 	// colors marks a CSG submesh that keeps its vertex colors because its material sets VertexColors (#3705).
 	colors bool
-	// cloth uniquely identifies one deforming cloth3d mesh so Renderer never shares its GPU buffer across cloths.
-	cloth *Cloth
-	// softBody uniquely identifies one mesh a softBody3d simulation deforms, for the same reason.
-	softBody *SoftBody
-	valid    bool
+	valid  bool
 }
 
-// materialFeatureKey identifies a material's optional lit-pass shading features using canonical IEEE-754 bits of the sanitized uniform so NaN, Inf and -0 never split or poison map keys, and parts differing only in rim, backlight, anisotropy, sheen, subsurface or specular layer never share a MaterialID.
-type materialFeatureKey struct {
-	rimAmount uint32
-	rimTint   uint32
-	anisoStr  uint32
-	anisoRot  uint32
-	backlight [3]uint32
-	lobes     [render3d.MaterialLobeUniformSize / 4]uint32
-	// specLayer is the encoded SpecularLayerUniform of a material with a specular layer, zero otherwise.
-	specLayer [render3d.SpecularLayerUniformSize / 4]uint32
-}
+// materialFeatureKey identifies a material's optional lit-pass shading features using a 192-bit SHA-256 digest of the canonical encoded feature, lobe, and specular-layer uniforms (zero when all encoded bytes are zero), keeping materialKey <= 128 bytes for inline Go map key storage.
+type materialFeatureKey [24]byte
 
 func makeMaterialFeatureKey(m *Material) materialFeatureKey {
-	var buf [render3d.MaterialFeatureUniformSize]byte
-	encoded := featureUniform(m).Encode(buf[:])
-	var lobeBuf [render3d.MaterialLobeUniformSize]byte
-	lobeEncoded := lobeUniform(m).Encode(lobeBuf[:])
-	var lobes [render3d.MaterialLobeUniformSize / 4]uint32
-	for i := range lobes {
-		lobes[i] = binary.LittleEndian.Uint32(lobeEncoded[4*i:])
+	var raw [render3d.MaterialFeatureUniformSize + render3d.MaterialLobeUniformSize + render3d.SpecularLayerUniformSize]byte
+	const (
+		featEnd = render3d.MaterialFeatureUniformSize
+		lobeEnd = featEnd + render3d.MaterialLobeUniformSize
+	)
+	featureUniform(m).Encode(raw[:featEnd])
+	lobeUniform(m).Encode(raw[featEnd:lobeEnd])
+	hasSpec := hasSpecularLayer(m)
+	if hasSpec {
+		specularLayerUniform(m).Encode(raw[lobeEnd:])
 	}
-	var specLayer [render3d.SpecularLayerUniformSize / 4]uint32
-	if hasSpecularLayer(m) {
-		var specBuf [render3d.SpecularLayerUniformSize]byte
-		specEncoded := specularLayerUniform(m).Encode(specBuf[:])
-		for i := range specLayer {
-			specLayer[i] = binary.LittleEndian.Uint32(specEncoded[4*i:])
+	nonZero := hasSpec
+	if !nonZero {
+		for _, b := range raw[:lobeEnd] {
+			if b != 0 {
+				nonZero = true
+				break
+			}
 		}
 	}
-	return materialFeatureKey{
-		lobes:     lobes,
-		specLayer: specLayer,
-		rimAmount: binary.LittleEndian.Uint32(encoded[0:]),
-		rimTint:   binary.LittleEndian.Uint32(encoded[4:]),
-		anisoStr:  binary.LittleEndian.Uint32(encoded[8:]),
-		anisoRot:  binary.LittleEndian.Uint32(encoded[12:]),
-		backlight: [3]uint32{
-			binary.LittleEndian.Uint32(encoded[16:]),
-			binary.LittleEndian.Uint32(encoded[20:]),
-			binary.LittleEndian.Uint32(encoded[24:]),
-		},
+	if !nonZero {
+		return materialFeatureKey{}
 	}
+	sum := sha256.Sum256(raw[:])
+	var fk materialFeatureKey
+	copy(fk[:], sum[:len(fk)])
+	return fk
 }
 
 // materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), with the path of the material file laid over it by materialOverlay, a material file by path (and shader/parameter content hash for custom shader materials, plus a per-object local ID when localMaterial is set), or the primitives' default, along with whether it is unlit and its optional shading features.
+// Kept <= 128 bytes so Go's runtime map stores keys inline without per-insert heap allocations.
 type materialKey struct {
 	modelPath  string
-	doc        *gltf.Document
-	index      int
 	file       string
 	overlay    string
-	unlit      bool
+	doc        *gltf.Document
+	index      int32
 	local      uint32
 	shaderHash [32]byte
 	features   materialFeatureKey
 	// uvSets tells apart the copies of a glTF material for parts whose primitives take their UV sets in another order.
 	uvSets gltfUVSets
+	unlit  bool
 	valid  bool
 }
 
@@ -2012,18 +2010,18 @@ func makeGLTFTextureKey(modelPath string, doc *gltf.Document, imgIdx, sampIdx in
 	return textureKey{doc: doc, image: imgIdx, sampler: sampIdx, valid: true}
 }
 
-func makeGLTFMeshKey(modelPath string, doc *gltf.Document, meshIdx, primIdx, uvFrom int, weights string) meshKey {
+func makeGLTFMeshKey(modelPath string, doc *gltf.Document, meshIdx, primIdx, uvFrom int) meshKey {
 	if modelPath != "" {
-		return meshKey{modelPath: modelPath, mesh: meshIdx, prim: primIdx, uvFrom: uvFrom, weights: weights, valid: true}
+		return meshKey{modelPath: modelPath, mesh: int32(meshIdx), prim: int32(primIdx), uvFrom: int32(uvFrom), valid: true}
 	}
-	return meshKey{doc: doc, mesh: meshIdx, prim: primIdx, uvFrom: uvFrom, weights: weights, valid: true}
+	return meshKey{doc: doc, mesh: int32(meshIdx), prim: int32(primIdx), uvFrom: int32(uvFrom), valid: true}
 }
 
 func makeGLTFMaterialKey(modelPath string, doc *gltf.Document, matIdx int, unlit bool) materialKey {
 	if modelPath != "" {
-		return materialKey{modelPath: modelPath, index: matIdx, unlit: unlit, valid: true}
+		return materialKey{modelPath: modelPath, index: int32(matIdx), unlit: unlit, valid: true}
 	}
-	return materialKey{doc: doc, index: matIdx, unlit: unlit, valid: true}
+	return materialKey{doc: doc, index: int32(matIdx), unlit: unlit, valid: true}
 }
 
 // fileTexKey identifies a material file texture loaded with one sampler setup: an image by path, or a generated texture by procedural.
@@ -2041,6 +2039,29 @@ type fileTexKey struct {
 	precision render3d.TexturePrecision
 }
 
+// gltfMatKey is the compact cache key for builder.gltfMats (32 bytes vs 128 for materialKey).
+type gltfMatKey struct {
+	modelPath string
+	doc       *gltf.Document
+	index     int32
+	unlit     bool
+}
+
+type gltfMatEntry struct {
+	mat *Material
+	id  uint32
+}
+
+type meshIDEntry struct {
+	key meshKey
+	id  uint32
+}
+
+type matIDEntry struct {
+	key materialKey
+	id  uint32
+}
+
 // builder holds what one Build has loaded so far.
 type builder struct {
 	built            *Built
@@ -2052,10 +2073,15 @@ type builder struct {
 	sidecars         map[string]*importsettings.File
 	sidecarLoaded    map[string]bool
 	meshIDs          map[meshKey]uint32
+	meshInline       [2]meshIDEntry
+	meshInlineLen    uint8
 	nextMeshID       uint32
 	matIDs           map[materialKey]uint32
+	matInline        [2]matIDEntry
+	matInlineLen     uint8
+	nextMatID        uint32
 	nextLocalMat     uint32
-	gltfMats         map[materialKey]Material
+	gltfMats         map[gltfMatKey]gltfMatEntry
 	fileMats         map[string]Material
 	textures         map[textureKey]*Texture
 	texturesByDigest map[gltfTextureDigestKey]*Texture
@@ -2388,7 +2414,7 @@ func (b *builder) meshOrModel(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		return &objectFieldError{field: "material", err: err}
 	}
 	if o.Skin == nil {
-		mk = meshKey{primitive: o.Mesh, subdivide: levels, uvFrom: -1, valid: true}
+		mk = meshKey{primitive: o.Mesh, subdivide: int32(levels), uvFrom: -1, valid: true}
 		if mesh, mk.tangents, err = b.shapeTangents(o.Mesh, levels, mesh, &mat); err != nil {
 			return err
 		}
@@ -2514,6 +2540,26 @@ func (b *builder) primitiveMaterial(path string) (Material, uint32, materialKey,
 
 // meshID returns the ID of the geometry k, giving it the next one on first use.
 func (b *builder) meshID(k meshKey) uint32 {
+	if b.meshIDs == nil {
+		for i := uint8(0); i < b.meshInlineLen; i++ {
+			if b.meshInline[i].key == k {
+				return b.meshInline[i].id
+			}
+		}
+		id := b.nextMeshID
+		b.nextMeshID++
+		if int(b.meshInlineLen) < len(b.meshInline) {
+			b.meshInline[b.meshInlineLen] = meshIDEntry{key: k, id: id}
+			b.meshInlineLen++
+			return id
+		}
+		b.meshIDs = make(map[meshKey]uint32, 8)
+		for i := uint8(0); i < b.meshInlineLen; i++ {
+			b.meshIDs[b.meshInline[i].key] = b.meshInline[i].id
+		}
+		b.meshIDs[k] = id
+		return id
+	}
 	if id, ok := b.meshIDs[k]; ok {
 		return id
 	}
@@ -2535,6 +2581,17 @@ func (b *builder) replacedMeshID(id uint32, key meshKey) uint32 {
 	if !key.valid {
 		return id
 	}
+	if b.meshIDs == nil {
+		for i := uint8(0); i < b.meshInlineLen; i++ {
+			if b.meshInline[i].key == key {
+				if b.meshInline[i].id != id {
+					return id
+				}
+				break
+			}
+		}
+		return b.allocUniqueMeshID()
+	}
 	if canonical, ok := b.meshIDs[key]; ok && canonical != id {
 		return id
 	}
@@ -2543,10 +2600,31 @@ func (b *builder) replacedMeshID(id uint32, key meshKey) uint32 {
 
 // materialID returns the ID of the material k, giving it the next one on first use.
 func (b *builder) materialID(k materialKey) uint32 {
+	if b.matIDs == nil {
+		for i := uint8(0); i < b.matInlineLen; i++ {
+			if b.matInline[i].key == k {
+				return b.matInline[i].id
+			}
+		}
+		id := b.nextMatID
+		b.nextMatID++
+		if int(b.matInlineLen) < len(b.matInline) {
+			b.matInline[b.matInlineLen] = matIDEntry{key: k, id: id}
+			b.matInlineLen++
+			return id
+		}
+		b.matIDs = make(map[materialKey]uint32, 8)
+		for i := uint8(0); i < b.matInlineLen; i++ {
+			b.matIDs[b.matInline[i].key] = b.matInline[i].id
+		}
+		b.matIDs[k] = id
+		return id
+	}
 	if id, ok := b.matIDs[k]; ok {
 		return id
 	}
-	id := uint32(len(b.matIDs))
+	id := b.nextMatID
+	b.nextMatID++
 	b.matIDs[k] = id
 	return id
 }
@@ -2798,6 +2876,9 @@ func (b *builder) loadModel(path string) (*gltf.Document, error) {
 	}
 	if doc == nil {
 		return nil, fmt.Errorf("model %q: the ModelResolver returned no document", path)
+	}
+	if b.docs == nil {
+		b.docs = make(map[string]*gltf.Document)
 	}
 	b.docs[path] = doc
 	return doc, nil
@@ -3619,7 +3700,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			parts = append(parts, part)
 			continue
 		}
-		key := makeGLTFMeshKey(g.modelPath, g.doc, mi, pi, uvFrom, "")
+		key := makeGLTFMeshKey(g.modelPath, g.doc, mi, pi, uvFrom)
 		mesh, colors, meshBounds, hasTangents, err := g.cachedPrimitiveMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, uvSets, &mat)
 		if err != nil {
 			return nil, err
@@ -4420,8 +4501,9 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 	}
 	unlit := mi >= 0 && g.doc.Materials[mi].Unlit && g.doc.Materials[mi].MToon == nil
 	key := makeGLTFMaterialKey(g.modelPath, g.doc, mi, unlit)
-	if m, ok := g.gltfMats[key]; ok {
-		return m, g.materialID(key), key, nil
+	gkey := gltfMatKey{modelPath: key.modelPath, doc: key.doc, index: key.index, unlit: unlit}
+	if entry, ok := g.gltfMats[gkey]; ok {
+		return *entry.mat, entry.id, key, nil
 	}
 	m := Material{BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, Metallic: 1, Roughness: 1, IOR: render3d.DefaultMaterialIOR, AlphaMode: render3d.AlphaOpaque, AlphaCutoff: 0.5}
 	if mi >= 0 {
@@ -4658,11 +4740,13 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		}
 		setGLTFSlotUVs(&m, gm, gltfUVSets{})
 	}
+	id := g.materialID(key)
 	if g.gltfMats == nil {
-		g.gltfMats = make(map[materialKey]Material)
+		g.gltfMats = make(map[gltfMatKey]gltfMatEntry)
 	}
-	g.gltfMats[key] = m
-	return m, g.materialID(key), key, nil
+	mc := m
+	g.gltfMats[gkey] = gltfMatEntry{mat: &mc, id: id}
+	return m, id, key, nil
 }
 
 type preparedGLTFTexture struct {
@@ -4825,7 +4909,8 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 		}
 		return tex, nil
 	}
-	img, format, err := image.Decode(bytes.NewReader(prep.raw))
+	r := bytePeeker{b: prep.raw}
+	img, format, err := image.Decode(&r)
 	if err != nil {
 		return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
 	}
