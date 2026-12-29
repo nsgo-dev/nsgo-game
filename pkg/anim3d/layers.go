@@ -183,11 +183,11 @@ func ApplyAdditivePose(base Pose, additive Pose, strength float32, mask *BoneMas
 				continue
 			}
 			aj := additive.Joints[i]
-			scaledRot := qId.Slerp(aj.Rot.Norm(), w)
+			scaledRot := fastSlerp(qId, aj.Rot, w)
 			scaledScale := one.Lerp(aj.Scale, w)
 			out[i] = math3d.Transform{
 				Pos:   bj.Pos.Add(aj.Pos.Scale(w)),
-				Rot:   scaledRot.Mul(bj.Rot.Norm()).Norm(),
+				Rot:   fastNormQuat(scaledRot.Mul(fastNormQuat(bj.Rot))),
 				Scale: bj.Scale.Mul(scaledScale),
 			}
 		}
@@ -461,17 +461,48 @@ func (ls *LayerStack) Evaluate() Pose {
 			}
 			pose = ApplyAdditivePose(pose, addPose, w, layer.Mask)
 		default: // LayerOverride
-			below := pose
-			pose = BlendPosesMasked(pose, layerPose, w, layer.Mask)
-			if clip != nil {
-				limit := min(len(pose.Joints), len(below.Joints))
-				if limit > 0 {
-					// A joint without a track would otherwise snap to identity (#546).
-					var stackMask [128]bool
-					tracked := clip.trackedJoints(limit, stackMask[:])
-					for j := range limit {
-						if !tracked[j] {
-							pose.Joints[j] = below.Joints[j]
+			if len(pose.Joints) >= len(layerPose.Joints) && len(pose.Morphs) == 0 && len(layerPose.Morphs) == 0 && len(pose.Pointers) == 0 && len(layerPose.Pointers) == 0 {
+				var stackMask [128]bool
+				var tracked []bool
+				if clip != nil {
+					tracked = clip.trackedJoints(len(layerPose.Joints), stackMask[:])
+				}
+				for j := range layerPose.Joints {
+					if tracked != nil && !tracked[j] {
+						continue
+					}
+					jw := w
+					if layer.Mask != nil {
+						jw *= layer.Mask.Weight(j)
+					}
+					if jw <= 0 {
+						continue
+					}
+					oj := &layerPose.Joints[j]
+					if jw >= 1 {
+						pose.Joints[j] = *oj
+						continue
+					}
+					bj := &pose.Joints[j]
+					pose.Joints[j] = math3d.Transform{
+						Pos:   bj.Pos.Lerp(oj.Pos, jw),
+						Rot:   fastSlerp(bj.Rot, oj.Rot, jw),
+						Scale: bj.Scale.Lerp(oj.Scale, jw),
+					}
+				}
+			} else {
+				below := pose
+				pose = BlendPosesMasked(pose, layerPose, w, layer.Mask)
+				if clip != nil {
+					limit := min(len(pose.Joints), len(below.Joints))
+					if limit > 0 {
+						// A joint without a track would otherwise snap to identity (#546).
+						var stackMask [128]bool
+						tracked := clip.trackedJoints(limit, stackMask[:])
+						for j := range limit {
+							if !tracked[j] {
+								pose.Joints[j] = below.Joints[j]
+							}
 						}
 					}
 				}

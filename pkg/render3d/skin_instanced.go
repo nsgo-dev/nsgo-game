@@ -48,13 +48,23 @@ func SkinnedInstanceLayout() gpu.VertexBufferLayout {
 
 // AppendSkinnedInstanceData appends little-endian per-instance records matching [SkinnedInstanceLayout] to dst. Empty colors default to opaque white; empty boneOffsets default to zero.
 func AppendSkinnedInstanceData(dst []byte, transforms []math3d.Mat4, colors []core.Color, boneOffsets []uint32) []byte {
+	n := len(transforms)
+	if n == 0 {
+		return dst
+	}
 	start := len(dst)
-	dst = grow(dst, len(transforms)*SkinnedInstanceStride)
+	totalBytes := n * SkinnedInstanceStride
+	dst = grow(dst, totalBytes)
+	out := dst[start : start+totalBytes]
+	_ = out[totalBytes-1]
+	hasColors := len(colors) == n
+	hasOffsets := len(boneOffsets) == n
 	for i := range transforms {
-		rec := dst[start+i*SkinnedInstanceStride : start+(i+1)*SkinnedInstanceStride]
-		putMat4(rec[SkinnedInstanceModelOffset:], &transforms[i])
+		rec := out[:SkinnedInstanceStride:SkinnedInstanceStride]
+		_ = rec[SkinnedInstanceStride-1]
+		putMat4(rec[:64:64], &transforms[i])
 		c := uint32(0xffffffff)
-		if len(colors) == len(transforms) {
+		if hasColors {
 			c = uint32(colors[i])
 		}
 		rec[SkinnedInstanceColorOffset+0] = byte(c >> 24)
@@ -62,13 +72,13 @@ func AppendSkinnedInstanceData(dst []byte, transforms []math3d.Mat4, colors []co
 		rec[SkinnedInstanceColorOffset+2] = byte(c >> 8)
 		rec[SkinnedInstanceColorOffset+3] = byte(c)
 		var off uint32
-		if len(boneOffsets) == len(transforms) {
+		if hasOffsets {
 			off = boneOffsets[i]
 		}
-		binary.LittleEndian.PutUint32(rec[SkinnedInstanceBoneMetaOffset+0:], off)
-		binary.LittleEndian.PutUint32(rec[SkinnedInstanceBoneMetaOffset+4:], 0)
-		binary.LittleEndian.PutUint32(rec[SkinnedInstanceBoneMetaOffset+8:], 0)
-		binary.LittleEndian.PutUint32(rec[SkinnedInstanceBoneMetaOffset+12:], 0)
+		binary.LittleEndian.PutUint32(rec[SkinnedInstanceBoneMetaOffset+0:SkinnedInstanceBoneMetaOffset+4], off)
+		binary.LittleEndian.PutUint64(rec[SkinnedInstanceBoneMetaOffset+4:SkinnedInstanceBoneMetaOffset+12], 0)
+		binary.LittleEndian.PutUint32(rec[SkinnedInstanceBoneMetaOffset+12:SkinnedInstanceBoneMetaOffset+16], 0)
+		out = out[SkinnedInstanceStride:]
 	}
 	return dst
 }
@@ -540,10 +550,8 @@ func (m *InstancedSkinnedMesh) SetInstances(transforms []math3d.Mat4, colors []c
 		return fmt.Errorf("%w: %d joint slices for %d instances", ErrInvalidSkin, len(perInstanceJoints), n)
 	}
 	for i := range transforms {
-		for k, f := range transforms[i] {
-			if !finite(f) {
-				return fmt.Errorf("%w: instance %d transform[%d] is not finite", ErrInvalidSkin, i, k)
-			}
+		if !mat4AllFinite(&transforms[i]) {
+			return fmt.Errorf("%w: instance %d transform[%d] is not finite", ErrInvalidSkin, i, firstNonFiniteMat4(&transforms[i]))
 		}
 	}
 	jointCount := 0
@@ -555,10 +563,8 @@ func (m *InstancedSkinnedMesh) SetInstances(transforms []math3d.Mat4, colors []c
 			jointCount = len(js)
 		}
 		for j := range js {
-			for k, f := range js[j] {
-				if !finite(f) {
-					return fmt.Errorf("%w: instance %d joint %d matrix[%d] is not finite", ErrInvalidSkin, i, j, k)
-				}
+			if !mat4AllFinite(&js[j]) {
+				return fmt.Errorf("%w: instance %d joint %d matrix[%d] is not finite", ErrInvalidSkin, i, j, firstNonFiniteMat4(&js[j]))
 			}
 		}
 	}
@@ -613,10 +619,8 @@ func (m *InstancedSkinnedMesh) SetInstancesWithSharedPoses(transforms []math3d.M
 		return fmt.Errorf("%w: %d pose slots for %d instances", ErrInvalidSkin, len(poseSlotPerInstance), n)
 	}
 	for i := range transforms {
-		for k, f := range transforms[i] {
-			if !finite(f) {
-				return fmt.Errorf("%w: instance %d transform[%d] is not finite", ErrInvalidSkin, i, k)
-			}
+		if !mat4AllFinite(&transforms[i]) {
+			return fmt.Errorf("%w: instance %d transform[%d] is not finite", ErrInvalidSkin, i, firstNonFiniteMat4(&transforms[i]))
 		}
 	}
 	jointCount := 0
@@ -628,10 +632,8 @@ func (m *InstancedSkinnedMesh) SetInstancesWithSharedPoses(transforms []math3d.M
 			jointCount = len(js)
 		}
 		for j := range js {
-			for k, f := range js[j] {
-				if !finite(f) {
-					return fmt.Errorf("%w: pose %d joint %d matrix[%d] is not finite", ErrInvalidSkin, p, j, k)
-				}
+			if !mat4AllFinite(&js[j]) {
+				return fmt.Errorf("%w: pose %d joint %d matrix[%d] is not finite", ErrInvalidSkin, p, j, firstNonFiniteMat4(&js[j]))
 			}
 		}
 	}
@@ -851,8 +853,9 @@ func (m *InstancedSkinnedMesh) Update(dev *gpu.Device) (bool, error) {
 	}
 
 	// Upload packed bones before committing vertex ring so a bone upload failure leaves vertex state untouched.
+	// packedMats was already validated by SetInstances / SetInstancesWithSharedPoses / SetInstanceJoints.
 	if !m.useSharedBone {
-		if err := m.bones.UpdatePacked(dev, m.jointCount, m.packedMats); err != nil {
+		if err := m.bones.updatePackedValidated(dev, m.jointCount, m.packedMats); err != nil {
 			_ = stagedV.close()
 			return false, err
 		}
@@ -903,7 +906,7 @@ func (m *InstancedSkinnedMesh) refreshSharedBones() {
 	if m.curBoneFrame == m.bones.frameSeq && m.curBoneBG != nil && m.curBoneBG.Valid() {
 		return
 	}
-	if err := m.bones.UpdatePacked(m.dev, m.jointCount, m.packedMats); err != nil {
+	if err := m.bones.updatePackedValidated(m.dev, m.jointCount, m.packedMats); err != nil {
 		m.hasBoneSnap = false
 		return
 	}

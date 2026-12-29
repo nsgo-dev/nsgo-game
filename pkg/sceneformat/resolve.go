@@ -1169,10 +1169,110 @@ func quoteAll(ss []string) []string {
 	return out
 }
 
+type cloneArena struct {
+	f32s    []float32
+	f32Pos  int
+	bools   []bool
+	boolPos int
+	strs    []string
+	strPos  int
+}
+
+func (a *cloneArena) cloneF32(p *float32) *float32 {
+	if p == nil {
+		return nil
+	}
+	if a.f32Pos < len(a.f32s) {
+		idx := a.f32Pos
+		a.f32Pos++
+		a.f32s[idx] = *p
+		return &a.f32s[idx]
+	}
+	c := *p
+	return &c
+}
+
+func (a *cloneArena) cloneBool(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	if a.boolPos < len(a.bools) {
+		idx := a.boolPos
+		a.boolPos++
+		a.bools[idx] = *p
+		return &a.bools[idx]
+	}
+	c := *p
+	return &c
+}
+
+func (a *cloneArena) cloneStrings(s []string) []string {
+	if s == nil {
+		return nil
+	}
+	n := len(s)
+	if n == 0 {
+		return []string{}
+	}
+	if a.strPos+n <= len(a.strs) {
+		start := a.strPos
+		a.strPos += n
+		out := a.strs[start : start+n : start+n]
+		copy(out, s)
+		return out
+	}
+	return slices.Clone(s)
+}
+
+func countObjectCloneSlots(objs []ObjectDoc, nf32, nbool, nstr *int) {
+	for i := range objs {
+		o := &objs[i]
+		if o.ScaleX != nil {
+			*nf32++
+		}
+		if o.ScaleY != nil {
+			*nf32++
+		}
+		if o.ScaleZ != nil {
+			*nf32++
+		}
+		if o.Alpha != nil {
+			*nf32++
+		}
+		if o.ModelLightIntensity != nil {
+			*nf32++
+		}
+		if o.Visible != nil {
+			*nbool++
+		}
+		if o.ReceiveShadow != nil {
+			*nbool++
+		}
+		*nstr += len(o.Groups) + len(o.VisibilityLayers) + len(o.DataLayers)
+		if len(o.Children) > 0 {
+			countObjectCloneSlots(o.Children, nf32, nbool, nstr)
+		}
+	}
+}
+
 // Clone returns a deep copy of doc: its camera, tilemaps, layers, objects, overrides, connections and maps are all new, so changing the copy never changes doc.
 func (doc *SceneDoc) Clone() *SceneDoc {
 	if doc == nil {
 		return nil
+	}
+	var nf32, nbool, nstr int
+	for i := range doc.Layers {
+		countObjectCloneSlots(doc.Layers[i].Objects, &nf32, &nbool, &nstr)
+	}
+	var arena cloneArena
+	if nf32 > 0 {
+		arena.f32s = make([]float32, nf32)
+	}
+	if nbool > 0 {
+		arena.bools = make([]bool, nbool)
+	}
+	if nstr > 0 {
+		arena.strs = make([]string, nstr)
 	}
 	out := *doc
 	out.Lighting2D = doc.Lighting2D.Clone()
@@ -1231,7 +1331,7 @@ func (doc *SceneDoc) Clone() *SceneDoc {
 			if l.Objects != nil {
 				out.Layers[i].Objects = make([]ObjectDoc, len(l.Objects))
 				for j := range l.Objects {
-					out.Layers[i].Objects[j] = l.Objects[j].Clone()
+					out.Layers[i].Objects[j] = l.Objects[j].cloneWithArena(&arena)
 				}
 			}
 		}
@@ -1251,23 +1351,39 @@ func (o *ObjectDoc) Clone() ObjectDoc {
 	return out
 }
 
+func (o *ObjectDoc) cloneWithArena(a *cloneArena) ObjectDoc {
+	out := cloneObjectFieldsWithArena(o, a)
+	if o.Children != nil {
+		out.Children = make([]ObjectDoc, len(o.Children))
+		for i := range o.Children {
+			out.Children[i] = o.Children[i].cloneWithArena(a)
+		}
+	}
+	return out
+}
+
 // cloneObjectFields deep copies o's own fields, overrides included, and leaves its children nil.
 func cloneObjectFields(o *ObjectDoc) ObjectDoc {
+	return cloneObjectFieldsWithArena(o, &cloneArena{})
+}
+
+func cloneObjectFieldsWithArena(o *ObjectDoc, a *cloneArena) ObjectDoc {
 	out := *o
 	out.Array = clonePtr(o.Array)
-	out.Groups = slices.Clone(o.Groups)
+	out.Groups = a.cloneStrings(o.Groups)
 	out.Deform = cloneDeforms(o.Deform)
-	out.ScaleX = clonePtr(o.ScaleX)
-	out.ScaleY = clonePtr(o.ScaleY)
-	out.ScaleZ = clonePtr(o.ScaleZ)
+	out.ScaleX = a.cloneF32(o.ScaleX)
+	out.ScaleY = a.cloneF32(o.ScaleY)
+	out.ScaleZ = a.cloneF32(o.ScaleZ)
+	out.ModelLightIntensity = a.cloneF32(o.ModelLightIntensity)
 	out.Limits = cloneTransformLimits(o.Limits)
-	out.Alpha = clonePtr(o.Alpha)
-	out.Visible = clonePtr(o.Visible)
-	out.ReceiveShadow = clonePtr(o.ReceiveShadow)
+	out.Alpha = a.cloneF32(o.Alpha)
+	out.Visible = a.cloneBool(o.Visible)
+	out.ReceiveShadow = a.cloneBool(o.ReceiveShadow)
 	out.MorphWeights = maps.Clone(o.MorphWeights)
 	out.NodeMasks = cloneNodeMasks(o.NodeMasks)
 	out.ShaderParams = o.ShaderParams.Clone()
-	out.VisibilityLayers = slices.Clone(o.VisibilityLayers)
+	out.VisibilityLayers = a.cloneStrings(o.VisibilityLayers)
 	out.LightMask = clonePtr(o.LightMask)
 	out.CanvasGroup = o.CanvasGroup.Clone()
 	out.BackBufferCopy = o.BackBufferCopy.Clone()
@@ -1304,7 +1420,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.Components = cloneAnyMap(o.Components)
 	out.Properties = cloneAnyMap(o.Properties)
 	out.Parameters = cloneAnyMap(o.Parameters)
-	out.DataLayers = slices.Clone(o.DataLayers)
+	out.DataLayers = a.cloneStrings(o.DataLayers)
 	out.Overrides = cloneOverrides(o.Overrides)
 	out.Children = nil
 	return out

@@ -688,8 +688,13 @@ func (s *SpringBones) applyPausedPose(pose *Pose, modelWorld math3d.Mat4, modelR
 			parentMat, parentRot := s.parentWorld(seg.headIdx, modelWorld, modelRot)
 			headLocal := seg.animLocal
 			headPos := parentMat.TransformPoint(headLocal.Pos)
-			headAnimMat := parentMat.Mul(headLocal.ToMat4())
-			targetWorldRot := parentRot.Mul(headLocal.Rot).Norm()
+			var headAnimMat math3d.Mat4
+			if isAffineMat4(parentMat) {
+				mulAffineTRSInto(&headAnimMat, &parentMat, &headLocal)
+			} else {
+				headAnimMat = parentMat.Mul(trsToMat4Fast(headLocal))
+			}
+			targetWorldRot := fastNormQuat(parentRot.Mul(headLocal.Rot))
 			tailAnimPos := s.segmentAnimatedTailPosWithMat(pose, seg, headAnimMat)
 			boneVecWorld := tailAnimPos.Sub(headPos)
 			boneLen := boneVecWorld.Len()
@@ -728,8 +733,13 @@ func (s *SpringBones) stepSegment(
 	parentMat, parentRot := s.parentWorld(seg.headIdx, modelWorld, modelRot)
 	headLocal := seg.animLocal
 	headPos := parentMat.TransformPoint(headLocal.Pos)
-	headAnimMat := parentMat.Mul(headLocal.ToMat4())
-	targetWorldRot := parentRot.Mul(headLocal.Rot).Norm()
+	var headAnimMat math3d.Mat4
+	if isAffineMat4(parentMat) {
+		mulAffineTRSInto(&headAnimMat, &parentMat, &headLocal)
+	} else {
+		headAnimMat = parentMat.Mul(trsToMat4Fast(headLocal))
+	}
+	targetWorldRot := fastNormQuat(parentRot.Mul(headLocal.Rot))
 
 	tailAnimPos := s.segmentAnimatedTailPosWithMat(pose, seg, headAnimMat)
 	boneVecWorld := tailAnimPos.Sub(headPos)
@@ -873,8 +883,12 @@ func (s *SpringBones) writeSegmentRotation(
 	}
 	headLocal.Rot = newLocalRot
 	parentMat, parentRot := s.parentWorld(seg.headIdx, modelWorld, modelRot)
-	s.worldMat[seg.headIdx] = parentMat.Mul(headLocal.ToMat4())
-	s.worldRot[seg.headIdx] = parentRot.Mul(newLocalRot).Norm()
+	if isAffineMat4(parentMat) {
+		mulAffineTRSInto(&s.worldMat[seg.headIdx], &parentMat, &headLocal)
+	} else {
+		s.worldMat[seg.headIdx] = parentMat.Mul(trsToMat4Fast(headLocal))
+	}
+	s.worldRot[seg.headIdx] = fastNormQuat(parentRot.Mul(newLocalRot))
 
 	// Update tail (and any skipped intermediate bones between headIdx and tailIdx)
 	// so the next segment in the chain sees the updated world transform.
@@ -1099,6 +1113,23 @@ func resolvePlaneCollision(headPos, tailPos, fallbackDir math3d.Vec3, boneLen, h
 }
 
 func (s *SpringBones) computeFK(pose *Pose, modelWorld math3d.Mat4, modelRot math3d.Quat) {
+	if isAffineMat4(modelWorld) {
+		parents := s.rig.parents
+		worldMat := s.worldMat
+		worldRot := s.worldRot
+		for _, idx := range s.rig.evalOrder {
+			tr := poseTransform(pose, s.rig, idx)
+			parent := parents[idx]
+			if parent < 0 {
+				mulAffineTRSInto(&worldMat[idx], &modelWorld, &tr)
+				worldRot[idx] = fastNormQuat(modelRot.Mul(tr.Rot))
+			} else {
+				mulAffineTRSInto(&worldMat[idx], &worldMat[parent], &tr)
+				worldRot[idx] = fastNormQuat(worldRot[parent].Mul(tr.Rot))
+			}
+		}
+		return
+	}
 	for _, idx := range s.rig.evalOrder {
 		s.updateJointFK(pose, idx, modelWorld, modelRot)
 	}
@@ -1106,14 +1137,21 @@ func (s *SpringBones) computeFK(pose *Pose, modelWorld math3d.Mat4, modelRot mat
 
 func (s *SpringBones) updateJointFK(pose *Pose, idx int, modelWorld math3d.Mat4, modelRot math3d.Quat) {
 	tr := poseTransform(pose, s.rig, idx)
-	localMat := tr.ToMat4()
 	parent := s.rig.parents[idx]
 	if parent < 0 {
-		s.worldMat[idx] = modelWorld.Mul(localMat)
-		s.worldRot[idx] = modelRot.Mul(tr.Rot).Norm()
+		if isAffineMat4(modelWorld) {
+			mulAffineTRSInto(&s.worldMat[idx], &modelWorld, &tr)
+		} else {
+			s.worldMat[idx] = modelWorld.Mul(trsToMat4Fast(tr))
+		}
+		s.worldRot[idx] = fastNormQuat(modelRot.Mul(tr.Rot))
 	} else {
-		s.worldMat[idx] = s.worldMat[parent].Mul(localMat)
-		s.worldRot[idx] = s.worldRot[parent].Mul(tr.Rot).Norm()
+		if isAffineMat4(s.worldMat[parent]) {
+			mulAffineTRSInto(&s.worldMat[idx], &s.worldMat[parent], &tr)
+		} else {
+			s.worldMat[idx] = s.worldMat[parent].Mul(trsToMat4Fast(tr))
+		}
+		s.worldRot[idx] = fastNormQuat(s.worldRot[parent].Mul(tr.Rot))
 	}
 }
 

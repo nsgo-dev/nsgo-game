@@ -1549,8 +1549,18 @@ func (b *GPUBoneTexture) UpdateWithTransform(dev *gpu.Device, worldTransform mat
 	} else {
 		b.matScratch = b.matScratch[:len(joints)]
 	}
-	for i := range joints {
-		b.matScratch[i] = worldTransform.Mul(joints[i])
+	if isSkinAffineMat4(&worldTransform) {
+		for i := range joints {
+			if isSkinAffineMat4(&joints[i]) {
+				mulSkinAffineMat4Into(&b.matScratch[i], &worldTransform, &joints[i])
+			} else {
+				b.matScratch[i] = worldTransform.Mul(joints[i])
+			}
+		}
+	} else {
+		for i := range joints {
+			b.matScratch[i] = worldTransform.Mul(joints[i])
+		}
 	}
 	return b.updateMatrices(dev, len(joints), b.matScratch)
 }
@@ -1587,7 +1597,24 @@ func (b *GPUBoneTexture) UpdatePacked(dev *gpu.Device, jointCount int, matrices 
 	return b.updateMatrices(dev, jointCount, matrices)
 }
 
+func (b *GPUBoneTexture) updatePackedValidated(dev *gpu.Device, jointCount int, matrices []math3d.Mat4) error {
+	if len(matrices) == 0 {
+		return b.updateMatricesChecked(dev, 0, nil, true)
+	}
+	if jointCount <= 0 || jointCount > MaxBoneTextureJoints {
+		return fmt.Errorf("%w: packed jointCount %d out of range [1, %d]", ErrInvalidSkin, jointCount, MaxBoneTextureJoints)
+	}
+	if len(matrices) < jointCount {
+		return fmt.Errorf("%w: packed bone slice has %d matrices, fewer than jointCount %d", ErrInvalidSkin, len(matrices), jointCount)
+	}
+	return b.updateMatricesChecked(dev, jointCount, matrices, true)
+}
+
 func (b *GPUBoneTexture) updateMatrices(dev *gpu.Device, jointCount int, matrices []math3d.Mat4) error {
+	return b.updateMatricesChecked(dev, jointCount, matrices, false)
+}
+
+func (b *GPUBoneTexture) updateMatricesChecked(dev *gpu.Device, jointCount int, matrices []math3d.Mat4, preValidated bool) error {
 	if b == nil || b.closed {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: bone texture is nil or closed"}
 	}
@@ -1603,11 +1630,11 @@ func (b *GPUBoneTexture) updateMatrices(dev *gpu.Device, jointCount int, matrice
 	if !b.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: bone texture resources are not valid"}
 	}
-	for i := range matrices {
-		m := &matrices[i]
-		for k, f := range m {
-			if !finite(f) {
-				return fmt.Errorf("%w: bone matrix %d element %d is not finite", ErrInvalidSkin, i, k)
+	if !preValidated {
+		for i := range matrices {
+			m := &matrices[i]
+			if !mat4AllFinite(m) {
+				return fmt.Errorf("%w: bone matrix %d element %d is not finite", ErrInvalidSkin, i, firstNonFiniteMat4(m))
 			}
 		}
 	}
@@ -1751,8 +1778,11 @@ func (b *GPUBoneTexture) updateMatrices(dev *gpu.Device, jointCount int, matrice
 			data = make([]byte, int(rowsNeeded)*rowBytes)
 			bytesPerRow = b.texW * 16
 		}
+		out := data
+		_ = out[len(matrices)*64-1]
 		for i := range matrices {
-			putMat4(data[i*64:], &matrices[i])
+			putMat4(out[:64:64], &matrices[i])
+			out = out[64:]
 		}
 		dev.WriteTexture(b.tex, gpu.TextureCopy{
 			Texture: b.tex,

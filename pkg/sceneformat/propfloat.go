@@ -216,10 +216,16 @@ func floatValueCOW(v any) (any, bool) {
 			return v, false
 		}
 		if x == 0 {
-			x = 0
+			return wholeFloat("0.0"), true
+		}
+		if x >= -999999 && x <= 999999 {
+			var buf [24]byte
+			b := strconv.AppendInt(buf[:0], int64(x), 10)
+			b = append(b, '.', '0')
+			return wholeFloat(b), true
 		}
 		if s := strconv.FormatFloat(x, 'g', -1, 64); isWholeNumber(s) {
-			return wholeFloat(s), true
+			return wholeFloat(s + ".0"), true
 		}
 		return v, false
 	case float32:
@@ -228,10 +234,16 @@ func floatValueCOW(v any) (any, bool) {
 			return v, false
 		}
 		if x == 0 {
-			x = 0
+			return wholeFloat("0.0"), true
 		}
-		if s := strconv.FormatFloat(float64(x), 'g', -1, 32); isWholeNumber(s) {
-			return wholeFloat(s), true
+		if f >= -999999 && f <= 999999 {
+			var buf [24]byte
+			b := strconv.AppendInt(buf[:0], int64(f), 10)
+			b = append(b, '.', '0')
+			return wholeFloat(b), true
+		}
+		if s := strconv.FormatFloat(f, 'g', -1, 32); isWholeNumber(s) {
+			return wholeFloat(s + ".0"), true
 		}
 		return v, false
 	case map[string]any:
@@ -349,10 +361,10 @@ func isWholeNumber(s string) bool {
 	return true
 }
 
-// wholeFloat is a whole-number float, as strconv formats it, that encodes with ".0" appended so that it reads back as a float.
+// wholeFloat is a whole-number float formatted with ".0" already appended so that it reads back as a float.
 type wholeFloat string
 
 // MarshalYAML writes the number as a plain !!float scalar, such as 2.0.
 func (f wholeFloat) MarshalYAML() (any, error) {
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: string(f) + ".0"}, nil
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: string(f)}, nil
 }

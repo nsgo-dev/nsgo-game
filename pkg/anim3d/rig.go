@@ -2,6 +2,7 @@ package anim3d
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -380,10 +381,19 @@ func sanitizeTransform(t math3d.Transform) math3d.Transform {
 }
 
 func sanitizeQuat(q math3d.Quat) math3d.Quat {
-	if !isQuatFinite(q) || q.LenSq() < 1e-12 {
+	if !isQuatFinite(q) {
 		return math3d.QuatIdentity()
 	}
-	return q.Norm()
+	lenSq := q.X*q.X + q.Y*q.Y + q.Z*q.Z + q.W*q.W
+	if lenSq < 1e-12 {
+		return math3d.QuatIdentity()
+	}
+	diff := lenSq - 1
+	if diff >= -1e-5 && diff <= 1e-5 {
+		return q
+	}
+	inv := float32(1 / math.Sqrt(float64(lenSq)))
+	return math3d.Quat{X: q.X * inv, Y: q.Y * inv, Z: q.Z * inv, W: q.W * inv}
 }
 
 func isQuatFinite(q math3d.Quat) bool {

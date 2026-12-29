@@ -1360,6 +1360,49 @@ func BenchmarkAppendJointMatrices(b *testing.B) {
 	}
 }
 
+func BenchmarkAppendSkinnedInstanceData70Chars(b *testing.B) {
+	const chars = 70
+	transforms := make([]math3d.Mat4, chars)
+	offsets := make([]uint32, chars)
+	for i := range chars {
+		transforms[i] = math3d.Translate(math3d.Vec3{X: float32(i) * 2, Z: float32(i % 10)})
+		offsets[i] = uint32(i * 64)
+	}
+	buf := make([]byte, 0, chars*render3d.SkinnedInstanceStride)
+	b.SetBytes(int64(chars * render3d.SkinnedInstanceStride))
+	b.ReportAllocs()
+	for b.Loop() {
+		buf = render3d.AppendSkinnedInstanceData(buf[:0], transforms, nil, offsets)
+	}
+}
+
+func BenchmarkGPUBoneTextureUpdate64Joints(b *testing.B) {
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{})
+	defer sr.Close()
+	dev := sr.Device()
+	bt, err := render3d.NewGPUBoneTexture(nil, dev, render3d.BoneTextureOptions{
+		Label:         "bench_bones",
+		JointCapacity: 256,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer bt.Close()
+	mats := make([]math3d.Mat4, 64)
+	for i := range mats {
+		mats[i] = math3d.Translate(math3d.Vec3{X: float32(i) * 0.1})
+	}
+	b.SetBytes(64 * 64)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		bt.BeginFrame()
+		if err := bt.Update(dev, mats); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func skinnedQuadMesh() render3d.SkinnedMesh {
 	n := math3d.Vec3{Z: 1}
 	uv := math3d.Vec2{X: 1}

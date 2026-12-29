@@ -834,6 +834,9 @@ func SkinVertex(pos, normal math3d.Vec3, joints [4]uint16, weights math3d.Vec4, 
 	var outN math3d.Vec3
 	for k := range 4 {
 		wk := ws[k]
+		if wk == 0 {
+			continue
+		}
 		var m math3d.Mat4
 		if idx := int(joints[k]); idx < len(matrices) {
 			m = matrices[idx]
@@ -890,18 +893,86 @@ func SkinJointMatricesWithTransform(doc *gltf.Document, skinIndex int, worldTran
 	}
 	ident := math3d.Mat4Identity()
 	hasWorld := worldTransform != ident
+	worldAffine := hasWorld && isSkinAffineMat4(&worldTransform)
+	ibms := skin.InverseBindMatrices
+	nIBM := len(ibms)
+	nodes := doc.Nodes
 	for i, nodeIdx := range skin.Joints {
-		ibm := ident
-		if i < len(skin.InverseBindMatrices) {
-			ibm = skin.InverseBindMatrices[i]
+		wm := &nodes[nodeIdx].WorldMatrix
+		var m math3d.Mat4
+		if i < nIBM {
+			ibm := &ibms[i]
+			if isSkinAffineMat4(wm) && isSkinAffineMat4(ibm) {
+				mulSkinAffineMat4Into(&m, wm, ibm)
+			} else {
+				m = (*wm).Mul(*ibm)
+			}
+		} else {
+			m = *wm
 		}
-		m := doc.Nodes[nodeIdx].WorldMatrix.Mul(ibm)
 		if hasWorld {
-			m = worldTransform.Mul(m)
+			if worldAffine && isSkinAffineMat4(&m) {
+				mulSkinAffineMat4Into(&dst[i], &worldTransform, &m)
+			} else {
+				dst[i] = worldTransform.Mul(m)
+			}
+		} else {
+			dst[i] = m
 		}
-		dst[i] = m
 	}
 	return dst, nil
+}
+
+func isSkinAffineMat4(m *math3d.Mat4) bool {
+	return m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1
+}
+
+func mulSkinAffineMat4Into(dst, a, b *math3d.Mat4) {
+	a0, a1, a2 := a[0], a[1], a[2]
+	a4, a5, a6 := a[4], a[5], a[6]
+	a8, a9, a10 := a[8], a[9], a[10]
+	a12, a13, a14 := a[12], a[13], a[14]
+
+	b0, b1, b2 := b[0], b[1], b[2]
+	b4, b5, b6 := b[4], b[5], b[6]
+	b8, b9, b10 := b[8], b[9], b[10]
+	b12, b13, b14 := b[12], b[13], b[14]
+
+	dst[0] = a0*b0 + a4*b1 + a8*b2
+	dst[1] = a1*b0 + a5*b1 + a9*b2
+	dst[2] = a2*b0 + a6*b1 + a10*b2
+	dst[3] = 0
+
+	dst[4] = a0*b4 + a4*b5 + a8*b6
+	dst[5] = a1*b4 + a5*b5 + a9*b6
+	dst[6] = a2*b4 + a6*b5 + a10*b6
+	dst[7] = 0
+
+	dst[8] = a0*b8 + a4*b9 + a8*b10
+	dst[9] = a1*b8 + a5*b9 + a9*b10
+	dst[10] = a2*b8 + a6*b9 + a10*b10
+	dst[11] = 0
+
+	dst[12] = a0*b12 + a4*b13 + a8*b14 + a12
+	dst[13] = a1*b12 + a5*b13 + a9*b14 + a13
+	dst[14] = a2*b12 + a6*b13 + a10*b14 + a14
+	dst[15] = 1
+}
+
+func mat4AllFinite(m *math3d.Mat4) bool {
+	return finite(m[0]) && finite(m[1]) && finite(m[2]) && finite(m[3]) &&
+		finite(m[4]) && finite(m[5]) && finite(m[6]) && finite(m[7]) &&
+		finite(m[8]) && finite(m[9]) && finite(m[10]) && finite(m[11]) &&
+		finite(m[12]) && finite(m[13]) && finite(m[14]) && finite(m[15])
+}
+
+func firstNonFiniteMat4(m *math3d.Mat4) int {
+	for k, f := range m {
+		if !finite(f) {
+			return k
+		}
+	}
+	return -1
 }
 
 var identitySkinUniformBlock [SkinUniformSize]byte
@@ -918,19 +989,18 @@ func AppendJointMatrices(dst []byte, joints []math3d.Mat4) ([]byte, error) {
 	if len(joints) > MaxSkinJoints {
 		return dst, fmt.Errorf("%w: %d joints exceed MaxSkinJoints (%d)", ErrInvalidSkin, len(joints), MaxSkinJoints)
 	}
-	for i := range joints {
-		m := &joints[i]
-		for k, f := range m {
-			if !finite(f) {
-				return dst, fmt.Errorf("%w: joint %d matrix element %d is not finite", ErrInvalidSkin, i, k)
-			}
-		}
-	}
 	start := len(dst)
 	dst = grow(dst, SkinUniformSize)
 	out := dst[start : start+SkinUniformSize]
+	_ = out[SkinUniformSize-1]
+	cur := out
 	for i := range joints {
-		putMat4(out[i*64:(i+1)*64], &joints[i])
+		m := &joints[i]
+		if !mat4AllFinite(m) {
+			return dst[:start], fmt.Errorf("%w: joint %d matrix element %d is not finite", ErrInvalidSkin, i, firstNonFiniteMat4(m))
+		}
+		putMat4(cur[:64:64], m)
+		cur = cur[64:]
 	}
 	if padStart := len(joints) * 64; padStart < SkinUniformSize {
 		copy(out[padStart:], identitySkinUniformBlock[padStart:])
@@ -1062,8 +1132,18 @@ func (p *GPUSkinPalette) UpdateWithTransform(dev *gpu.Device, worldTransform mat
 		return fmt.Errorf("%w: %d joints exceed MaxSkinJoints (%d)", ErrInvalidSkin, len(joints), MaxSkinJoints)
 	}
 	mats := p.matScratch[:len(joints)]
-	for i := range joints {
-		mats[i] = worldTransform.Mul(joints[i])
+	if isSkinAffineMat4(&worldTransform) {
+		for i := range joints {
+			if isSkinAffineMat4(&joints[i]) {
+				mulSkinAffineMat4Into(&mats[i], &worldTransform, &joints[i])
+			} else {
+				mats[i] = worldTransform.Mul(joints[i])
+			}
+		}
+	} else {
+		for i := range joints {
+			mats[i] = worldTransform.Mul(joints[i])
+		}
 	}
 	return p.Update(dev, mats)
 }

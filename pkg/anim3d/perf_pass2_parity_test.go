@@ -91,6 +91,29 @@ func TestPass2_InlineBinarySearchAndTrackedJointsParity(t *testing.T) {
 		t.Fatalf("sampleVec3Track(200ms) = %v, want (3,0,0)", got)
 	}
 
+	// Non-uniformly spaced keyframes exercise interpolation hint miss -> narrowed binary search.
+	nonUniformV := []Vec3Keyframe{
+		{Time: 0, Value: math3d.Vec3{X: 0}},
+		{Time: 10 * time.Millisecond, Value: math3d.Vec3{X: 1}},
+		{Time: 20 * time.Millisecond, Value: math3d.Vec3{X: 2}},
+		{Time: 30 * time.Millisecond, Value: math3d.Vec3{X: 3}},
+		{Time: 900 * time.Millisecond, Value: math3d.Vec3{X: 9}},
+		{Time: 1000 * time.Millisecond, Value: math3d.Vec3{X: 10}},
+	}
+	for ms := -5; ms <= 1005; ms += 5 {
+		probe := time.Duration(ms) * time.Millisecond
+		got := sampleVec3Track(nonUniformV, probe)
+		if !got.IsFinite() {
+			t.Fatalf("non-uniform sampleVec3Track(%v) not finite: %v", probe, got)
+		}
+	}
+	if got := sampleVec3Track(nonUniformV, 15*time.Millisecond); !got.ApproxEqual(math3d.Vec3{X: 1.5}, 1e-5) {
+		t.Fatalf("non-uniform sampleVec3Track(15ms) = %v, want (1.5,0,0)", got)
+	}
+	if got := sampleVec3Track(nonUniformV, 950*time.Millisecond); !got.ApproxEqual(math3d.Vec3{X: 9.5}, 1e-5) {
+		t.Fatalf("non-uniform sampleVec3Track(950ms) = %v, want (9.5,0,0)", got)
+	}
+
 	// Verify trackedJoints for both <= 128 and > 128 joints.
 	clip := &Clip{
 		JointCount: 200,

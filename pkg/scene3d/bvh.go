@@ -63,6 +63,7 @@ type bvhLeaf struct {
 type BVH struct {
 	nodes            []bvhNode
 	leaves           []bvhLeaf
+	buildItems       []bvhBuildItem
 	root             int32
 	freeNode         int32
 	freeLeaf         int32
@@ -586,7 +587,10 @@ func (b *BVH) Rebuild() {
 		return
 	}
 
-	items := make([]bvhBuildItem, 0, b.count)
+	items := b.buildItems[:0]
+	if cap(items) < b.count {
+		items = make([]bvhBuildItem, 0, b.count)
+	}
 	for i := range b.leaves {
 		leaf := &b.leaves[i]
 		if !leaf.alive {
@@ -600,6 +604,7 @@ func (b *BVH) Rebuild() {
 			centroid: fatMin.Add(fatMax).Scale(0.5),
 		})
 	}
+	b.buildItems = items
 
 	needNodes := 2*len(items) - 1
 	if cap(b.nodes) < needNodes {
@@ -788,44 +793,88 @@ func (b *BVH) buildSAH(items []bvhBuildItem, parent int32) int32 {
 	return nodeIdx
 }
 
-const (
-	frustumOutside   = 0
-	frustumIntersect = 1
-	frustumInside    = 2
-)
+type fastFrustumPlane struct {
+	nx, ny, nz, d2 float32
+	ax, ay, az     float32
+}
 
-func classifyAABBFrustum(f *math3d.Frustum, minV, maxV math3d.Vec3) int {
-	result := frustumInside
+type fastFrustum [6]fastFrustumPlane
+
+func makeFastFrustum(f *math3d.Frustum) fastFrustum {
+	var ff fastFrustum
 	for i := range 6 {
 		p := &f.Planes[i]
-		nx, ny, nz, d := p.Normal.X, p.Normal.Y, p.Normal.Z, p.D
-
-		var px, py, pz float32
-		var qx, qy, qz float32
-		if nx >= 0 {
-			px, qx = maxV.X, minV.X
-		} else {
-			px, qx = minV.X, maxV.X
+		nx, ny, nz := p.Normal.X, p.Normal.Y, p.Normal.Z
+		ax, ay, az := nx, ny, nz
+		if ax < 0 {
+			ax = -ax
 		}
-		if ny >= 0 {
-			py, qy = maxV.Y, minV.Y
-		} else {
-			py, qy = minV.Y, maxV.Y
+		if ay < 0 {
+			ay = -ay
 		}
-		if nz >= 0 {
-			pz, qz = maxV.Z, minV.Z
-		} else {
-			pz, qz = minV.Z, maxV.Z
+		if az < 0 {
+			az = -az
 		}
-
-		if nx*px+ny*py+nz*pz+d < 0 {
-			return frustumOutside
-		}
-		if result == frustumInside && nx*qx+ny*qy+nz*qz+d < 0 {
-			result = frustumIntersect
+		ff[i] = fastFrustumPlane{
+			nx: nx, ny: ny, nz: nz, d2: 2 * p.D,
+			ax: ax, ay: ay, az: az,
 		}
 	}
-	return result
+	return ff
+}
+
+// classifyMask tests AABB [minV, maxV] only against planes with bits set in
+// activeMask (bits 0..5). It returns (outside=true, 0) if outside any active
+// plane; otherwise (false, nextMask) where nextMask clears bits for planes the
+// box lies completely inside (nextMask == 0 means completely inside frustum).
+func (ff *fastFrustum) classifyMask(minV, maxV math3d.Vec3, activeMask uint8) (outside bool, nextMask uint8) {
+	cx := minV.X + maxV.X
+	cy := minV.Y + maxV.Y
+	cz := minV.Z + maxV.Z
+	ex := maxV.X - minV.X
+	ey := maxV.Y - minV.Y
+	ez := maxV.Z - minV.Z
+	nextMask = activeMask
+	for i := range uint8(6) {
+		bit := uint8(1) << i
+		if activeMask&bit == 0 {
+			continue
+		}
+		p := &ff[i]
+		c := p.nx*cx + p.ny*cy + p.nz*cz + p.d2
+		r := p.ax*ex + p.ay*ey + p.az*ez
+		if c+r < 0 {
+			return true, 0
+		}
+		if c-r >= 0 {
+			nextMask &^= bit
+		}
+	}
+	return false, nextMask
+}
+
+func (ff *fastFrustum) intersectsMask(minV, maxV math3d.Vec3, activeMask uint8) bool {
+	cx := minV.X + maxV.X
+	cy := minV.Y + maxV.Y
+	cz := minV.Z + maxV.Z
+	ex := maxV.X - minV.X
+	ey := maxV.Y - minV.Y
+	ez := maxV.Z - minV.Z
+	for i := range uint8(6) {
+		if activeMask&(uint8(1)<<i) == 0 {
+			continue
+		}
+		p := &ff[i]
+		if p.nx*cx+p.ny*cy+p.nz*cz+p.d2+p.ax*ex+p.ay*ey+p.az*ez < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+type frustumStackItem struct {
+	idx  int32
+	mask uint8
 }
 
 // QueryFrustum appends handles of all entries whose tight AABB intersects
@@ -844,74 +893,68 @@ func (b *BVH) QueryFrustum(frustum math3d.Frustum, out []BVHHandle) []BVHHandle 
 
 	nodes := b.nodes
 	leaves := b.leaves
+	ff := makeFastFrustum(&frustum)
 	visited := 0
 
-	// Bit 0 of encoded entry marks a subtree already proven completely inside
-	// the frustum so descendants skip plane checks.
-	var stack [128]int32
-	var overflow []int32
+	// Active plane bitmask (bits 0..5): once a parent box lies completely inside
+	// a frustum plane, that plane's bit is cleared for all descendants; mask == 0
+	// means the entire subtree is proven inside the frustum.
+	var stack [128]frustumStackItem
+	var overflow []frustumStackItem
 	sp := 1
-	stack[0] = b.root << 1
+	stack[0] = frustumStackItem{idx: b.root, mask: 0x3F}
 
-	for sp > 0 || len(overflow) > 0 {
-		var entry int32
-		if len(overflow) > 0 {
+	for {
+		var item frustumStackItem
+		if sp > 0 {
+			sp--
+			item = stack[sp]
+		} else if len(overflow) > 0 {
 			last := len(overflow) - 1
-			entry = overflow[last]
+			item = overflow[last]
 			overflow = overflow[:last]
 		} else {
-			sp--
-			entry = stack[sp]
+			break
 		}
 
-		idx := entry >> 1
-		fullyInside := (entry & 1) != 0
 		visited++
-		node := &nodes[idx]
+		node := &nodes[item.idx]
 
-		if fullyInside {
+		if item.mask == 0 {
 			if node.left == bvhNull {
 				leafIdx := node.leafIdx
 				out = append(out, BVHHandle{index: uint32(leafIdx + 1), gen: leaves[leafIdx].gen})
 				continue
 			}
-			rEntry := (node.right << 1) | 1
-			lEntry := (node.left << 1) | 1
 			if sp+2 <= len(stack) {
-				stack[sp] = rEntry
-				stack[sp+1] = lEntry
+				stack[sp] = frustumStackItem{idx: node.right, mask: 0}
+				stack[sp+1] = frustumStackItem{idx: node.left, mask: 0}
 				sp += 2
 			} else {
-				overflow = append(overflow, rEntry, lEntry)
+				overflow = append(overflow, frustumStackItem{idx: node.right, mask: 0}, frustumStackItem{idx: node.left, mask: 0})
 			}
 			continue
 		}
 
-		cls := classifyAABBFrustum(&frustum, node.fatMin, node.fatMax)
-		if cls == frustumOutside {
+		outside, nextMask := ff.classifyMask(node.fatMin, node.fatMax, item.mask)
+		if outside {
 			continue
 		}
 		if node.left == bvhNull {
 			leafIdx := node.leafIdx
 			leaf := &leaves[leafIdx]
-			if cls == frustumInside || frustum.IntersectsAABB(leaf.tight) {
+			if nextMask == 0 || ff.intersectsMask(leaf.tight.Min, leaf.tight.Max, nextMask) {
 				out = append(out, BVHHandle{index: uint32(leafIdx + 1), gen: leaf.gen})
 			}
 			continue
 		}
 
-		insideBit := int32(0)
-		if cls == frustumInside {
-			insideBit = 1
-		}
-		rEntry := (node.right << 1) | insideBit
-		lEntry := (node.left << 1) | insideBit
 		if sp+2 <= len(stack) {
-			stack[sp] = rEntry
-			stack[sp+1] = lEntry
+			stack[sp] = frustumStackItem{idx: node.right, mask: nextMask}
+			stack[sp+1] = frustumStackItem{idx: node.left, mask: nextMask}
 			sp += 2
 		} else {
-			overflow = append(overflow, rEntry, lEntry)
+			overflow = append(overflow, frustumStackItem{idx: node.right, mask: nextMask}, frustumStackItem{idx: node.left, mask: nextMask})
 		}
 	}
 
@@ -1076,7 +1119,10 @@ func (r *fastRay) intersectAABB(minV, maxV math3d.Vec3, maxDist float32) (float3
 		}
 		return 0, false
 	}
+	return r.intersectAABBNonZero(minV, maxV, maxDist)
+}
 
+func (r *fastRay) intersectAABBNonZero(minV, maxV math3d.Vec3, maxDist float32) (float32, bool) {
 	t0 := float32(0)
 	t1 := maxDist
 
@@ -1085,17 +1131,10 @@ func (r *fastRay) intersectAABB(minV, maxV math3d.Vec3, maxDist float32) (float3
 			return 0, false
 		}
 	} else {
-		near := (minV.X - r.ox) * r.invX
-		far := (maxV.X - r.ox) * r.invX
-		if near > far {
-			near, far = far, near
-		}
-		if near > t0 {
-			t0 = near
-		}
-		if far < t1 {
-			t1 = far
-		}
+		a := (minV.X - r.ox) * r.invX
+		b := (maxV.X - r.ox) * r.invX
+		t0 = max(t0, min(a, b))
+		t1 = min(t1, max(a, b))
 		if t0 > t1 {
 			return 0, false
 		}
@@ -1106,17 +1145,10 @@ func (r *fastRay) intersectAABB(minV, maxV math3d.Vec3, maxDist float32) (float3
 			return 0, false
 		}
 	} else {
-		near := (minV.Y - r.oy) * r.invY
-		far := (maxV.Y - r.oy) * r.invY
-		if near > far {
-			near, far = far, near
-		}
-		if near > t0 {
-			t0 = near
-		}
-		if far < t1 {
-			t1 = far
-		}
+		a := (minV.Y - r.oy) * r.invY
+		b := (maxV.Y - r.oy) * r.invY
+		t0 = max(t0, min(a, b))
+		t1 = min(t1, max(a, b))
 		if t0 > t1 {
 			return 0, false
 		}
@@ -1127,17 +1159,10 @@ func (r *fastRay) intersectAABB(minV, maxV math3d.Vec3, maxDist float32) (float3
 			return 0, false
 		}
 	} else {
-		near := (minV.Z - r.oz) * r.invZ
-		far := (maxV.Z - r.oz) * r.invZ
-		if near > far {
-			near, far = far, near
-		}
-		if near > t0 {
-			t0 = near
-		}
-		if far < t1 {
-			t1 = far
-		}
+		a := (minV.Z - r.oz) * r.invZ
+		b := (maxV.Z - r.oz) * r.invZ
+		t0 = max(t0, min(a, b))
+		t1 = min(t1, max(a, b))
 		if t0 > t1 {
 			return 0, false
 		}
@@ -1180,7 +1205,7 @@ func (b *BVH) raycastShrink(ray math3d.Ray, maxDist float32, visit func(h BVHHan
 	fr := makeFastRay(ray)
 	visited := 1
 
-	rootT, hit := fr.intersectAABB(nodes[b.root].fatMin, nodes[b.root].fatMax, maxDist)
+	rootT, hit := fr.intersectAABBNonZero(nodes[b.root].fatMin, nodes[b.root].fatMax, maxDist)
 	if !hit {
 		b.lastQueryVisited = visited
 		return
@@ -1191,15 +1216,17 @@ func (b *BVH) raycastShrink(ray math3d.Ray, maxDist float32, visit func(h BVHHan
 	sp := 1
 	stack[0] = rayStackItem{idx: b.root, tMin: rootT}
 
-	for sp > 0 || len(overflow) > 0 {
+	for {
 		var item rayStackItem
-		if len(overflow) > 0 {
+		if sp > 0 {
+			sp--
+			item = stack[sp]
+		} else if len(overflow) > 0 {
 			last := len(overflow) - 1
 			item = overflow[last]
 			overflow = overflow[:last]
 		} else {
-			sp--
-			item = stack[sp]
+			break
 		}
 
 		if item.tMin > maxDist {
@@ -1210,7 +1237,7 @@ func (b *BVH) raycastShrink(ray math3d.Ray, maxDist float32, visit func(h BVHHan
 		if node.left == bvhNull {
 			leafIdx := node.leafIdx
 			leaf := &leaves[leafIdx]
-			tHit, ok := fr.intersectAABB(leaf.tight.Min, leaf.tight.Max, maxDist)
+			tHit, ok := fr.intersectAABBNonZero(leaf.tight.Min, leaf.tight.Max, maxDist)
 			if !ok {
 				continue
 			}
@@ -1228,8 +1255,8 @@ func (b *BVH) raycastShrink(ray math3d.Ray, maxDist float32, visit func(h BVHHan
 		leftIdx := node.left
 		rightIdx := node.right
 		visited += 2
-		tLeft, hitLeft := fr.intersectAABB(nodes[leftIdx].fatMin, nodes[leftIdx].fatMax, maxDist)
-		tRight, hitRight := fr.intersectAABB(nodes[rightIdx].fatMin, nodes[rightIdx].fatMax, maxDist)
+		tLeft, hitLeft := fr.intersectAABBNonZero(nodes[leftIdx].fatMin, nodes[leftIdx].fatMax, maxDist)
+		tRight, hitRight := fr.intersectAABBNonZero(nodes[rightIdx].fatMin, nodes[rightIdx].fatMax, maxDist)
 
 		if hitLeft && hitRight {
 			// Push farther child first so nearer child is popped first.
@@ -1296,15 +1323,17 @@ func (b *BVH) RaycastAll(ray math3d.Ray, maxDist float32, out []BVHRayHit) []BVH
 	sp := 1
 	stack[0] = rayStackItem{idx: b.root, tMin: rootT}
 
-	for sp > 0 || len(overflow) > 0 {
+	for {
 		var item rayStackItem
-		if len(overflow) > 0 {
+		if sp > 0 {
+			sp--
+			item = stack[sp]
+		} else if len(overflow) > 0 {
 			last := len(overflow) - 1
 			item = overflow[last]
 			overflow = overflow[:last]
 		} else {
-			sp--
-			item = stack[sp]
+			break
 		}
 
 		node := &nodes[item.idx]

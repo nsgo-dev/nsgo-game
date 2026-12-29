@@ -1500,10 +1500,24 @@ func (c *GPUCuller) cullCPU(
 ) (GPUCullResult, error) {
 	c.cpuVisIdx = c.cpuVisIdx[:0]
 	c.cpuDstInst = c.cpuDstInst[:0]
+	if need := len(bounds) * 4; cap(c.cpuVisIdx) < need {
+		c.cpuVisIdx = make([]byte, 0, need)
+	}
+	if compactInstances {
+		if need := len(bounds) * InstanceStride; cap(c.cpuDstInst) < need {
+			c.cpuDstInst = make([]byte, 0, need)
+		}
+	}
+
+	var negTols [6]float32
+	for p := range 6 {
+		negTols[p] = -float32(1e-5) * (1 + absf32(planes[p].W))
+	}
 
 	var visCount uint32
-	for i, b := range bounds {
-		if !frustumVisibleCPU(b, planes) {
+	for i := range bounds {
+		b := bounds[i]
+		if !frustumVisibleCPUTols(b, &planes, &negTols) {
 			continue
 		}
 		if opts.CPUSoftwareOccluder != nil && !opts.CPUSoftwareOccluder.TestAABB(b, opts.ViewProj) {
@@ -1659,11 +1673,12 @@ func extractCullFrustumPlanes(vp math3d.Mat4) [6]math3d.Vec4 {
 	return out
 }
 
-func frustumVisibleCPU(b math3d.AABB, planes [6]math3d.Vec4) bool {
+func frustumVisibleCPUTols(b math3d.AABB, planes *[6]math3d.Vec4, negTols *[6]float32) bool {
 	if !finite3(b.Min) || !finite3(b.Max) || b.Empty() {
 		return false
 	}
-	for _, p := range planes {
+	for i := range 6 {
+		p := &planes[i]
 		px := b.Min.X
 		if p.X >= 0 {
 			px = b.Max.X
@@ -1676,9 +1691,7 @@ func frustumVisibleCPU(b math3d.AABB, planes [6]math3d.Vec4) bool {
 		if p.Z >= 0 {
 			pz = b.Max.Z
 		}
-		dist := p.X*px + p.Y*py + p.Z*pz + p.W
-		tol := float32(1e-5) * (1 + absf32(p.W))
-		if dist < -tol {
+		if p.X*px+p.Y*py+p.Z*pz+p.W < negTols[i] {
 			return false
 		}
 	}
@@ -1686,10 +1699,19 @@ func frustumVisibleCPU(b math3d.AABB, planes [6]math3d.Vec4) bool {
 }
 
 func packCullBounds(dst []byte, bounds []math3d.AABB) []byte {
+	n := len(bounds)
+	if n == 0 {
+		return dst
+	}
 	start := len(dst)
-	dst = grow(dst, len(bounds)*gpuCullBoundsStride)
-	for i, b := range bounds {
-		rec := dst[start+i*gpuCullBoundsStride:]
+	totalBytes := n * gpuCullBoundsStride
+	dst = grow(dst, totalBytes)
+	out := dst[start : start+totalBytes]
+	_ = out[totalBytes-1]
+	for i := range bounds {
+		b := bounds[i]
+		rec := out[:gpuCullBoundsStride:gpuCullBoundsStride]
+		_ = rec[gpuCullBoundsStride-1]
 		bmin, bmax := b.Min, b.Max
 		if !finite3(bmin) || !finite3(bmax) || b.Empty() {
 			// Sanitize non-finite or empty AABBs to an inverted finite sentinel so
@@ -1697,14 +1719,15 @@ func packCullBounds(dst []byte, bounds []math3d.AABB) []byte {
 			bmin = math3d.Vec3{X: 1, Y: 1, Z: 1}
 			bmax = math3d.Vec3{X: -1, Y: -1, Z: -1}
 		}
-		binary.LittleEndian.PutUint32(rec[0:], math.Float32bits(bmin.X))
-		binary.LittleEndian.PutUint32(rec[4:], math.Float32bits(bmin.Y))
-		binary.LittleEndian.PutUint32(rec[8:], math.Float32bits(bmin.Z))
-		binary.LittleEndian.PutUint32(rec[12:], 0)
-		binary.LittleEndian.PutUint32(rec[16:], math.Float32bits(bmax.X))
-		binary.LittleEndian.PutUint32(rec[20:], math.Float32bits(bmax.Y))
-		binary.LittleEndian.PutUint32(rec[24:], math.Float32bits(bmax.Z))
-		binary.LittleEndian.PutUint32(rec[28:], 0)
+		binary.LittleEndian.PutUint32(rec[0:4], math.Float32bits(bmin.X))
+		binary.LittleEndian.PutUint32(rec[4:8], math.Float32bits(bmin.Y))
+		binary.LittleEndian.PutUint32(rec[8:12], math.Float32bits(bmin.Z))
+		binary.LittleEndian.PutUint32(rec[12:16], 0)
+		binary.LittleEndian.PutUint32(rec[16:20], math.Float32bits(bmax.X))
+		binary.LittleEndian.PutUint32(rec[20:24], math.Float32bits(bmax.Y))
+		binary.LittleEndian.PutUint32(rec[24:28], math.Float32bits(bmax.Z))
+		binary.LittleEndian.PutUint32(rec[28:32], 0)
+		out = out[gpuCullBoundsStride:]
 	}
 	return dst
 }

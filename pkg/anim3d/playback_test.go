@@ -1188,6 +1188,46 @@ func BenchmarkPlayerUpdate(b *testing.B) {
 	}
 }
 
+func TestPlayerSkinMatricesInto(t *testing.T) {
+	doc := buildBenchRigDoc(64, 30)
+	p, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Play(0); err != nil {
+		t.Fatal(err)
+	}
+	p.Step(50 * time.Millisecond)
+
+	want, err := p.SkinMatrices(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]math3d.Mat4, 0, len(want))
+	got, err := p.SkinMatricesInto(0, buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("joint %d mismatch:\ngot  %v\nwant %v", i, got[i], want[i])
+		}
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		var err error
+		buf, err = p.SkinMatricesInto(0, buf[:0])
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("SkinMatricesInto allocated %v times, want 0", allocs)
+	}
+}
+
 func BenchmarkPlayerSkinMatrices(b *testing.B) {
 	doc := buildBenchRigDoc(64, 120)
 	p, err := anim3d.NewPlayer(doc)
@@ -1203,6 +1243,25 @@ func BenchmarkPlayerSkinMatrices(b *testing.B) {
 			b.Fatal(err)
 		}
 		_ = mats
+	}
+}
+
+func BenchmarkPlayerSkinMatricesInto(b *testing.B) {
+	doc := buildBenchRigDoc(64, 120)
+	p, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_ = p.Play(0)
+	p.Step(time.Second / 60)
+	buf := make([]math3d.Mat4, 0, 64)
+	b.ReportAllocs()
+	for b.Loop() {
+		var err error
+		buf, err = p.SkinMatricesInto(0, buf[:0])
+		if err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

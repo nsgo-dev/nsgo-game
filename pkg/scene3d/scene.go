@@ -71,6 +71,10 @@ func (s *Scene) removeSkipCull(n *Node) {
 // beginVisibilityQuery starts a new memoization generation for activeVisible.
 func (s *Scene) beginVisibilityQuery() {
 	s.visGen++
+	if s.root != nil {
+		s.root.visGen = s.visGen
+		s.root.visOK = s.root.Visible && s.root.Enabled
+	}
 }
 
 // activeVisible reports whether n and every ancestor are Visible and Enabled, memoizing the answer for every node on the path in the current query generation. A query over k hits in a tree of depth d costs O(k + nodes on their paths) instead of O(k*d).
@@ -79,6 +83,14 @@ func (s *Scene) activeVisible(n *Node) bool {
 		return false
 	}
 	gen := s.visGen
+	if n.visGen == gen {
+		return n.visOK
+	}
+	if p := n.parent; p != nil && p.visGen == gen {
+		ok := p.visOK && n.Visible && n.Enabled
+		n.visGen, n.visOK = gen, ok
+		return ok
+	}
 	path := s.visPath[:0]
 	result := true
 	for p := n; p != nil; p = p.parent {
@@ -244,9 +256,9 @@ func updateNodeTransforms(n *Node, parentUpdated bool) int {
 	need := parentUpdated || n.dirty || !n.initialized || n.Local != n.cachedLocal
 	if need {
 		if n.parent != nil {
-			n.worldMat = mulAffineMat4(n.parent.worldMat, localToMat4Fast(n.Local))
+			mulAffineTRSInto(&n.worldMat, &n.parent.worldMat, &n.Local)
 		} else {
-			n.worldMat = localToMat4Fast(n.Local)
+			localToMat4FastInto(&n.worldMat, &n.Local)
 		}
 		n.cachedLocal = n.Local
 		n.initialized = true
@@ -259,7 +271,7 @@ func updateNodeTransforms(n *Node, parentUpdated bool) int {
 			n.scene.queueBVH(n)
 		}
 		updated = 1
-	} else {
+	} else if n.subtreeDirty {
 		n.subtreeDirty = false
 	}
 	for _, c := range n.children {
@@ -516,16 +528,18 @@ func (s *Scene) Raycast(ray math3d.Ray, layerMask uint32) []RayHit {
 	s.SyncBVH()
 	bvh := s.ensureBVH()
 	s.beginVisibilityQuery()
+	fr := makeFastRay(ray)
+	inf := float32(math.Inf(1))
 	var hits []RayHit
-	bvh.raycastShrink(ray, float32(math.Inf(1)), func(_ BVHHandle, userData any, _ float32) (float32, bool) {
+	bvh.raycastShrink(ray, inf, func(_ BVHHandle, userData any, _ float32) (float32, bool) {
 		n, ok := userData.(*Node)
 		if !ok || n.Layer&layerMask == 0 || !s.activeVisible(n) {
-			return float32(math.Inf(1)), true
+			return inf, true
 		}
-		if hit, ok := intersectNode(n, ray); ok {
+		if hit, ok := intersectNodeFast(n, ray, &fr, inf); ok {
 			hits = append(hits, hit)
 		}
-		return float32(math.Inf(1)), true
+		return inf, true
 	})
 	slices.SortStableFunc(hits, func(a, b RayHit) int {
 		if a.T < b.T {
@@ -554,6 +568,7 @@ func (s *Scene) RaycastFirst(ray math3d.Ray, layerMask uint32) (RayHit, bool) {
 	s.SyncBVH()
 	bvh := s.ensureBVH()
 	s.beginVisibilityQuery()
+	fr := makeFastRay(ray)
 	var best RayHit
 	bestT := float32(math.Inf(1))
 	found := false
@@ -562,7 +577,7 @@ func (s *Scene) RaycastFirst(ray math3d.Ray, layerMask uint32) (RayHit, bool) {
 		if !ok || n.Layer&layerMask == 0 || !s.activeVisible(n) {
 			return bestT, true
 		}
-		hit, ok := intersectNode(n, ray)
+		hit, ok := intersectNodeFast(n, ray, &fr, bestT)
 		if !ok {
 			return bestT, true
 		}
@@ -577,11 +592,16 @@ func (s *Scene) RaycastFirst(ray math3d.Ray, layerMask uint32) (RayHit, bool) {
 }
 
 func intersectNode(n *Node, ray math3d.Ray) (RayHit, bool) {
+	fr := makeFastRay(ray)
+	return intersectNodeFast(n, ray, &fr, float32(math.Inf(1)))
+}
+
+func intersectNodeFast(n *Node, ray math3d.Ray, fr *fastRay, maxT float32) (RayHit, bool) {
 	bounds := n.WorldBounds()
 	if bounds.Empty() {
 		return RayHit{}, false
 	}
-	tMin, _, ok := ray.IntersectAABB(bounds)
+	tMin, ok := fr.intersectAABBNonZero(bounds.Min, bounds.Max, maxT)
 	if !ok {
 		return RayHit{}, false
 	}
@@ -635,24 +655,47 @@ func aabbHitNormal(b math3d.AABB, pt math3d.Vec3, ray math3d.Ray, tMin float32) 
 	if tMin == 0 && b.Contains(ray.Origin) {
 		return ray.Dir.Neg().Norm()
 	}
-	bestDist := float32(math.Inf(1))
-	var bestN math3d.Vec3
-
-	check := func(d float32, n math3d.Vec3) {
-		if d < 0 {
-			d = -d
-		}
-		if d < bestDist {
-			bestDist = d
-			bestN = n
-		}
+	d := pt.X - b.Min.X
+	if d < 0 {
+		d = -d
 	}
-	check(pt.X-b.Min.X, math3d.Vec3{X: -1})
-	check(pt.X-b.Max.X, math3d.Vec3{X: 1})
-	check(pt.Y-b.Min.Y, math3d.Vec3{Y: -1})
-	check(pt.Y-b.Max.Y, math3d.Vec3{Y: 1})
-	check(pt.Z-b.Min.Z, math3d.Vec3{Z: -1})
-	check(pt.Z-b.Max.Z, math3d.Vec3{Z: 1})
+	bestDist := d
+	bestN := math3d.Vec3{X: -1}
+
+	if d = pt.X - b.Max.X; d < 0 {
+		d = -d
+	}
+	if d < bestDist {
+		bestDist = d
+		bestN = math3d.Vec3{X: 1}
+	}
+	if d = pt.Y - b.Min.Y; d < 0 {
+		d = -d
+	}
+	if d < bestDist {
+		bestDist = d
+		bestN = math3d.Vec3{Y: -1}
+	}
+	if d = pt.Y - b.Max.Y; d < 0 {
+		d = -d
+	}
+	if d < bestDist {
+		bestDist = d
+		bestN = math3d.Vec3{Y: 1}
+	}
+	if d = pt.Z - b.Min.Z; d < 0 {
+		d = -d
+	}
+	if d < bestDist {
+		bestDist = d
+		bestN = math3d.Vec3{Z: -1}
+	}
+	if d = pt.Z - b.Max.Z; d < 0 {
+		d = -d
+	}
+	if d < bestDist {
+		bestN = math3d.Vec3{Z: 1}
+	}
 	return bestN
 }
 
@@ -677,6 +720,7 @@ func SceneObstructionCheck(scene *Scene, layerMask uint32, ignore ...*Node) func
 		bvh := scene.ensureBVH()
 		scene.beginVisibilityQuery()
 		ray := math3d.Ray{Origin: from, Dir: dir}
+		fr := makeFastRay(ray)
 		bestT := float32(1.0)
 		blocked := false
 		bvh.raycastShrink(ray, bestT, func(_ BVHHandle, userData any, _ float32) (float32, bool) {
@@ -689,7 +733,7 @@ func SceneObstructionCheck(scene *Scene, layerMask uint32, ignore ...*Node) func
 					return bestT, true
 				}
 			}
-			hit, ok := intersectNode(n, ray)
+			hit, ok := intersectNodeFast(n, ray, &fr, bestT)
 			if !ok || hit.T < 0 || hit.T > bestT {
 				return bestT, true
 			}

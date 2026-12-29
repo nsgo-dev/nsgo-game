@@ -36,10 +36,11 @@ func (f PoseModifierFunc) Apply(pose *Pose, ctx *ModifierContext) {
 //
 // ModifierContext is owned by ModifierStack and reused across Apply calls.
 type ModifierContext struct {
-	rig        *Rig
-	modelWorld math3d.Mat4
-	modelRot   math3d.Quat
-	dt         float32
+	rig         *Rig
+	modelWorld  math3d.Mat4
+	modelRot    math3d.Quat
+	modelAffine bool
+	dt          float32
 
 	targets   []math3d.Vec3
 	hasTarget []bool
@@ -149,6 +150,26 @@ func (c *ModifierContext) computeWorld(pose *Pose) {
 	if rig == nil {
 		return
 	}
+	if c.modelAffine {
+		parents := rig.parents
+		worldMat := c.worldMat
+		worldRot := c.worldRot
+		modelWorld := &c.modelWorld
+		modelRot := c.modelRot
+		for _, idx := range rig.evalOrder {
+			tr := poseTransform(pose, rig, idx)
+			parent := parents[idx]
+			if parent < 0 {
+				mulAffineTRSInto(&worldMat[idx], modelWorld, &tr)
+				worldRot[idx] = fastNormQuat(modelRot.Mul(tr.Rot))
+			} else {
+				mulAffineTRSInto(&worldMat[idx], &worldMat[parent], &tr)
+				worldRot[idx] = fastNormQuat(worldRot[parent].Mul(tr.Rot))
+			}
+		}
+		c.worldDirty = false
+		return
+	}
 	for _, idx := range rig.evalOrder {
 		c.updateJointFK(pose, idx)
 	}
@@ -158,14 +179,24 @@ func (c *ModifierContext) computeWorld(pose *Pose) {
 func (c *ModifierContext) updateJointFK(pose *Pose, idx int) {
 	rig := c.rig
 	tr := poseTransform(pose, rig, idx)
-	localMat := tr.ToMat4()
 	parent := rig.parents[idx]
+	if c.modelAffine {
+		if parent < 0 {
+			mulAffineTRSInto(&c.worldMat[idx], &c.modelWorld, &tr)
+			c.worldRot[idx] = fastNormQuat(c.modelRot.Mul(tr.Rot))
+		} else {
+			mulAffineTRSInto(&c.worldMat[idx], &c.worldMat[parent], &tr)
+			c.worldRot[idx] = fastNormQuat(c.worldRot[parent].Mul(tr.Rot))
+		}
+		return
+	}
+	localMat := trsToMat4Fast(tr)
 	if parent < 0 {
 		c.worldMat[idx] = c.modelWorld.Mul(localMat)
-		c.worldRot[idx] = c.modelRot.Mul(tr.Rot).Norm()
+		c.worldRot[idx] = fastNormQuat(c.modelRot.Mul(tr.Rot))
 	} else {
 		c.worldMat[idx] = c.worldMat[parent].Mul(localMat)
-		c.worldRot[idx] = c.worldRot[parent].Mul(tr.Rot).Norm()
+		c.worldRot[idx] = fastNormQuat(c.worldRot[parent].Mul(tr.Rot))
 	}
 }
 
@@ -440,6 +471,7 @@ func (s *ModifierStack) ApplyStep(pose Pose, modelWorld math3d.Mat4, dt float32)
 
 	s.ctx.modelWorld = modelWorld
 	s.ctx.modelRot = extractModelRot(modelWorld)
+	s.ctx.modelAffine = isAffineMat4(modelWorld)
 	s.ctx.dt = dt
 	s.ctx.worldDirty = true
 

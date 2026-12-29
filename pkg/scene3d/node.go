@@ -844,8 +844,151 @@ func mulAffineMat4(a, b math3d.Mat4) math3d.Mat4 {
 	}
 }
 
+// localToMat4FastInto writes t's column-major 4x4 TRS matrix directly into dst
+// with identity-rotation, already-unit-quaternion, and unit-scale fast paths.
+func localToMat4FastInto(dst *math3d.Mat4, t *math3d.Transform) {
+	q := t.Rot
+	x, y, z, w := q.X, q.Y, q.Z, q.W
+	if x == 0 && y == 0 && z == 0 && (w == 1 || w == -1 || w == 0) {
+		dst[0], dst[1], dst[2], dst[3] = t.Scale.X, 0, 0, 0
+		dst[4], dst[5], dst[6], dst[7] = 0, t.Scale.Y, 0, 0
+		dst[8], dst[9], dst[10], dst[11] = 0, 0, t.Scale.Z, 0
+		dst[12], dst[13], dst[14], dst[15] = t.Pos.X, t.Pos.Y, t.Pos.Z, 1
+		return
+	}
+	lenSq := x*x + y*y + z*z + w*w
+	if lenSq == 0 {
+		dst[0], dst[1], dst[2], dst[3] = t.Scale.X, 0, 0, 0
+		dst[4], dst[5], dst[6], dst[7] = 0, t.Scale.Y, 0, 0
+		dst[8], dst[9], dst[10], dst[11] = 0, 0, t.Scale.Z, 0
+		dst[12], dst[13], dst[14], dst[15] = t.Pos.X, t.Pos.Y, t.Pos.Z, 1
+		return
+	}
+	diff := lenSq - 1
+	if diff < -1e-5 || diff > 1e-5 {
+		inv := float32(1 / math.Sqrt(float64(lenSq)))
+		x *= inv
+		y *= inv
+		z *= inv
+		w *= inv
+	}
+	xx, yy, zz := x*x, y*y, z*z
+	xy, xz, yz := x*y, x*z, y*z
+	wx, wy, wz := w*x, w*y, w*z
+
+	r00, r10, r20 := 1-2*(yy+zz), 2*(xy+wz), 2*(xz-wy)
+	r01, r11, r21 := 2*(xy-wz), 1-2*(xx+zz), 2*(yz+wx)
+	r02, r12, r22 := 2*(xz+wy), 2*(yz-wx), 1-2*(xx+yy)
+
+	sx, sy, sz := t.Scale.X, t.Scale.Y, t.Scale.Z
+	if sx == 1 && sy == 1 && sz == 1 {
+		dst[0], dst[1], dst[2], dst[3] = r00, r10, r20, 0
+		dst[4], dst[5], dst[6], dst[7] = r01, r11, r21, 0
+		dst[8], dst[9], dst[10], dst[11] = r02, r12, r22, 0
+		dst[12], dst[13], dst[14], dst[15] = t.Pos.X, t.Pos.Y, t.Pos.Z, 1
+		return
+	}
+	dst[0], dst[1], dst[2], dst[3] = r00*sx, r10*sx, r20*sx, 0
+	dst[4], dst[5], dst[6], dst[7] = r01*sy, r11*sy, r21*sy, 0
+	dst[8], dst[9], dst[10], dst[11] = r02*sz, r12*sz, r22*sz, 0
+	dst[12], dst[13], dst[14], dst[15] = t.Pos.X, t.Pos.Y, t.Pos.Z, 1
+}
+
+// mulAffineTRSInto computes dst = parent * TRS(t) directly without staging an
+// intermediate 4x4 matrix, using fast paths for identity rotation (9 muls for
+// translation-only children, 18 muls for scaled) and already-unit quaternions.
+// dst must not alias parent.
+func mulAffineTRSInto(dst, parent *math3d.Mat4, t *math3d.Transform) {
+	a0, a1, a2 := parent[0], parent[1], parent[2]
+	a4, a5, a6 := parent[4], parent[5], parent[6]
+	a8, a9, a10 := parent[8], parent[9], parent[10]
+	px, py, pz := t.Pos.X, t.Pos.Y, t.Pos.Z
+
+	q := t.Rot
+	x, y, z, w := q.X, q.Y, q.Z, q.W
+	if x == 0 && y == 0 && z == 0 && (w == 1 || w == -1 || w == 0) {
+		sx, sy, sz := t.Scale.X, t.Scale.Y, t.Scale.Z
+		if sx == 1 && sy == 1 && sz == 1 {
+			dst[0], dst[1], dst[2], dst[3] = a0, a1, a2, 0
+			dst[4], dst[5], dst[6], dst[7] = a4, a5, a6, 0
+			dst[8], dst[9], dst[10], dst[11] = a8, a9, a10, 0
+		} else {
+			dst[0], dst[1], dst[2], dst[3] = a0*sx, a1*sx, a2*sx, 0
+			dst[4], dst[5], dst[6], dst[7] = a4*sy, a5*sy, a6*sy, 0
+			dst[8], dst[9], dst[10], dst[11] = a8*sz, a9*sz, a10*sz, 0
+		}
+		dst[12] = a0*px + a4*py + a8*pz + parent[12]
+		dst[13] = a1*px + a5*py + a9*pz + parent[13]
+		dst[14] = a2*px + a6*py + a10*pz + parent[14]
+		dst[15] = 1
+		return
+	}
+
+	lenSq := x*x + y*y + z*z + w*w
+	if lenSq == 0 {
+		sx, sy, sz := t.Scale.X, t.Scale.Y, t.Scale.Z
+		dst[0], dst[1], dst[2], dst[3] = a0*sx, a1*sx, a2*sx, 0
+		dst[4], dst[5], dst[6], dst[7] = a4*sy, a5*sy, a6*sy, 0
+		dst[8], dst[9], dst[10], dst[11] = a8*sz, a9*sz, a10*sz, 0
+		dst[12] = a0*px + a4*py + a8*pz + parent[12]
+		dst[13] = a1*px + a5*py + a9*pz + parent[13]
+		dst[14] = a2*px + a6*py + a10*pz + parent[14]
+		dst[15] = 1
+		return
+	}
+	diff := lenSq - 1
+	if diff < -1e-5 || diff > 1e-5 {
+		inv := float32(1 / math.Sqrt(float64(lenSq)))
+		x *= inv
+		y *= inv
+		z *= inv
+		w *= inv
+	}
+	xx, yy, zz := x*x, y*y, z*z
+	xy, xz, yz := x*y, x*z, y*z
+	wx, wy, wz := w*x, w*y, w*z
+
+	b0, b1, b2 := 1-2*(yy+zz), 2*(xy+wz), 2*(xz-wy)
+	b4, b5, b6 := 2*(xy-wz), 1-2*(xx+zz), 2*(yz+wx)
+	b8, b9, b10 := 2*(xz+wy), 2*(yz-wx), 1-2*(xx+yy)
+
+	sx, sy, sz := t.Scale.X, t.Scale.Y, t.Scale.Z
+	if sx != 1 || sy != 1 || sz != 1 {
+		b0 *= sx
+		b1 *= sx
+		b2 *= sx
+		b4 *= sy
+		b5 *= sy
+		b6 *= sy
+		b8 *= sz
+		b9 *= sz
+		b10 *= sz
+	}
+
+	dst[0] = a0*b0 + a4*b1 + a8*b2
+	dst[1] = a1*b0 + a5*b1 + a9*b2
+	dst[2] = a2*b0 + a6*b1 + a10*b2
+	dst[3] = 0
+
+	dst[4] = a0*b4 + a4*b5 + a8*b6
+	dst[5] = a1*b4 + a5*b5 + a9*b6
+	dst[6] = a2*b4 + a6*b5 + a10*b6
+	dst[7] = 0
+
+	dst[8] = a0*b8 + a4*b9 + a8*b10
+	dst[9] = a1*b8 + a5*b9 + a9*b10
+	dst[10] = a2*b8 + a6*b9 + a10*b10
+	dst[11] = 0
+
+	dst[12] = a0*px + a4*py + a8*pz + parent[12]
+	dst[13] = a1*px + a5*py + a9*pz + parent[13]
+	dst[14] = a2*px + a6*py + a10*pz + parent[14]
+	dst[15] = 1
+}
+
 func (n *Node) ensureWorld() {
-	if n.parent == nil {
+	p := n.parent
+	if p == nil {
 		if !n.dirty && n.initialized && n.Local == n.cachedLocal {
 			return
 		}
@@ -853,6 +996,11 @@ func (n *Node) ensureWorld() {
 			n.MarkDirty()
 		}
 		n.ensureWorldChecked()
+		return
+	}
+	if p.parent == nil &&
+		!n.dirty && n.initialized && n.Local == n.cachedLocal &&
+		!p.dirty && p.initialized && p.Local == p.cachedLocal {
 		return
 	}
 	n.syncDirtyAncestors()
@@ -868,9 +1016,9 @@ func (n *Node) ensureWorldChecked() {
 	}
 	if n.parent != nil {
 		n.parent.ensureWorldChecked()
-		n.worldMat = mulAffineMat4(n.parent.worldMat, localToMat4Fast(n.Local))
+		mulAffineTRSInto(&n.worldMat, &n.parent.worldMat, &n.Local)
 	} else {
-		n.worldMat = localToMat4Fast(n.Local)
+		localToMat4FastInto(&n.worldMat, &n.Local)
 	}
 	n.cachedLocal = n.Local
 	n.initialized = true

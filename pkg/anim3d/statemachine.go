@@ -68,28 +68,40 @@ func BlendPoses(a, b Pose, t float32) Pose {
 		aJoints := a.Joints
 		bJoints := b.Joints
 		common := min(len(aJoints), len(bJoints))
-		for i := range common {
-			ja := aJoints[i]
-			jb := bJoints[i]
-			out[i] = math3d.Transform{
-				Pos:   ja.Pos.Lerp(jb.Pos, alpha),
-				Rot:   fastSlerp(ja.Rot, jb.Rot, alpha),
-				Scale: ja.Scale.Lerp(jb.Scale, alpha),
+		if alpha <= 0 {
+			copy(out, aJoints)
+			for i := len(aJoints); i < n; i++ {
+				out[i] = id
 			}
-		}
-		for i := common; i < n; i++ {
-			ja := id
-			if i < len(aJoints) {
-				ja = aJoints[i]
+		} else if alpha >= 1 {
+			copy(out, bJoints)
+			for i := len(bJoints); i < n; i++ {
+				out[i] = id
 			}
-			jb := id
-			if i < len(bJoints) {
-				jb = bJoints[i]
+		} else {
+			for i := range common {
+				ja := &aJoints[i]
+				jb := &bJoints[i]
+				out[i] = math3d.Transform{
+					Pos:   ja.Pos.Lerp(jb.Pos, alpha),
+					Rot:   fastSlerp(ja.Rot, jb.Rot, alpha),
+					Scale: ja.Scale.Lerp(jb.Scale, alpha),
+				}
 			}
-			out[i] = math3d.Transform{
-				Pos:   ja.Pos.Lerp(jb.Pos, alpha),
-				Rot:   fastSlerp(ja.Rot, jb.Rot, alpha),
-				Scale: ja.Scale.Lerp(jb.Scale, alpha),
+			for i := common; i < n; i++ {
+				ja := id
+				if i < len(aJoints) {
+					ja = aJoints[i]
+				}
+				jb := id
+				if i < len(bJoints) {
+					jb = bJoints[i]
+				}
+				out[i] = math3d.Transform{
+					Pos:   ja.Pos.Lerp(jb.Pos, alpha),
+					Rot:   fastSlerp(ja.Rot, jb.Rot, alpha),
+					Scale: ja.Scale.Lerp(jb.Scale, alpha),
+				}
 			}
 		}
 	}
@@ -169,9 +181,9 @@ func (c *Clip) jointCount() int {
 		return 0
 	}
 	n := c.JointCount
-	for _, tr := range c.Tracks {
-		if tr.JointIndex+1 > n {
-			n = tr.JointIndex + 1
+	for i := range c.Tracks {
+		if ji := c.Tracks[i].JointIndex + 1; ji > n {
+			n = ji
 		}
 	}
 	return n
@@ -217,8 +229,18 @@ func (c *Clip) sampleClamped(t time.Duration) Pose {
 		return Pose{}
 	}
 	n := c.jointCount()
-	pose := NewPose(n)
-	copy(pose.Joints, c.rest)
+	var pose Pose
+	if n > 0 {
+		joints := make([]math3d.Transform, n)
+		copied := copy(joints, c.rest)
+		if copied < n {
+			id := math3d.TransformIdentity()
+			for i := copied; i < n; i++ {
+				joints[i] = id
+			}
+		}
+		pose.Joints = joints
+	}
 	if t < 0 {
 		t = 0
 	}
@@ -293,13 +315,41 @@ func (c *Clip) sampleTrack(tr *JointTrack, t time.Duration) math3d.Transform {
 
 func sampleVec3Track(kfs []Vec3Keyframe, t time.Duration) math3d.Vec3 {
 	n := len(kfs)
-	if n == 1 || t <= kfs[0].Time {
+	t0 := kfs[0].Time
+	if n == 1 || t <= t0 {
 		return kfs[0].Value
 	}
-	if t >= kfs[n-1].Time {
+	tLast := kfs[n-1].Time
+	if t >= tLast {
 		return kfs[n-1].Value
 	}
 	lo, hi := 0, n
+	// Read-only interpolation hint accelerates uniform/near-uniform tracks to O(1)
+	// without mutating Clip (safe for concurrent sampling).
+	if n >= 4 && tLast > t0 {
+		g := int(float64(t-t0) / float64(tLast-t0) * float64(n-1))
+		if g < 1 {
+			g = 1
+		} else if g >= n {
+			g = n - 1
+		}
+		if kfs[g].Time >= t {
+			if kfs[g-1].Time < t {
+				lo = g
+				hi = g
+			} else if g >= 2 && kfs[g-1].Time >= t && kfs[g-2].Time < t {
+				lo = g - 1
+				hi = g - 1
+			} else {
+				hi = g
+			}
+		} else if g+1 < n && kfs[g+1].Time >= t {
+			lo = g + 1
+			hi = g + 1
+		} else {
+			lo = g + 1
+		}
+	}
 	for lo < hi {
 		mid := int(uint(lo+hi) >> 1)
 		if kfs[mid].Time < t {
@@ -312,8 +362,8 @@ func sampleVec3Track(kfs []Vec3Keyframe, t time.Duration) math3d.Vec3 {
 	if kfs[idx].Time == t {
 		return kfs[idx].Value
 	}
-	prev := kfs[idx-1]
-	next := kfs[idx]
+	prev := &kfs[idx-1]
+	next := &kfs[idx]
 	span := next.Time - prev.Time
 	if span <= 0 {
 		return next.Value
@@ -324,13 +374,39 @@ func sampleVec3Track(kfs []Vec3Keyframe, t time.Duration) math3d.Vec3 {
 
 func sampleQuatTrack(kfs []QuatKeyframe, t time.Duration) math3d.Quat {
 	n := len(kfs)
-	if n == 1 || t <= kfs[0].Time {
-		return kfs[0].Value.Norm()
+	t0 := kfs[0].Time
+	if n == 1 || t <= t0 {
+		return fastNormQuat(kfs[0].Value)
 	}
-	if t >= kfs[n-1].Time {
-		return kfs[n-1].Value.Norm()
+	tLast := kfs[n-1].Time
+	if t >= tLast {
+		return fastNormQuat(kfs[n-1].Value)
 	}
 	lo, hi := 0, n
+	if n >= 4 && tLast > t0 {
+		g := int(float64(t-t0) / float64(tLast-t0) * float64(n-1))
+		if g < 1 {
+			g = 1
+		} else if g >= n {
+			g = n - 1
+		}
+		if kfs[g].Time >= t {
+			if kfs[g-1].Time < t {
+				lo = g
+				hi = g
+			} else if g >= 2 && kfs[g-1].Time >= t && kfs[g-2].Time < t {
+				lo = g - 1
+				hi = g - 1
+			} else {
+				hi = g
+			}
+		} else if g+1 < n && kfs[g+1].Time >= t {
+			lo = g + 1
+			hi = g + 1
+		} else {
+			lo = g + 1
+		}
+	}
 	for lo < hi {
 		mid := int(uint(lo+hi) >> 1)
 		if kfs[mid].Time < t {
@@ -341,13 +417,13 @@ func sampleQuatTrack(kfs []QuatKeyframe, t time.Duration) math3d.Quat {
 	}
 	idx := lo
 	if kfs[idx].Time == t {
-		return kfs[idx].Value.Norm()
+		return fastNormQuat(kfs[idx].Value)
 	}
-	prev := kfs[idx-1]
-	next := kfs[idx]
+	prev := &kfs[idx-1]
+	next := &kfs[idx]
 	span := next.Time - prev.Time
 	if span <= 0 {
-		return next.Value.Norm()
+		return fastNormQuat(next.Value)
 	}
 	alpha := float32(t-prev.Time) / float32(span)
 	return fastSlerp(prev.Value, next.Value, alpha)

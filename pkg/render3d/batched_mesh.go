@@ -965,11 +965,10 @@ func (b *BatchedMesh) Bounds() math3d.AABB {
 	return out
 }
 
-func upper3x3Det(m math3d.Mat4) float32 {
-	c0 := math3d.Vec3{X: m[0], Y: m[1], Z: m[2]}
-	c1 := math3d.Vec3{X: m[4], Y: m[5], Z: m[6]}
-	c2 := math3d.Vec3{X: m[8], Y: m[9], Z: m[10]}
-	return c0.Cross(c1).Dot(c2)
+func upper3x3Det(m *math3d.Mat4) float32 {
+	return m[0]*(m[5]*m[10]-m[6]*m[9]) -
+		m[1]*(m[4]*m[10]-m[6]*m[8]) +
+		m[2]*(m[4]*m[9]-m[5]*m[8])
 }
 
 // Prepare culls active visible instances against frustum (when non-nil), groups
@@ -1026,9 +1025,6 @@ func (b *BatchedMesh) Prepare(frustum *math3d.Frustum) (int, error) {
 		if gid < 0 || gid >= nGeoms || !b.geoms[gid].active {
 			continue
 		}
-		if !mat4Finite(inst.matrix) {
-			continue
-		}
 		wb := b.geoms[gid].bounds.Transform(inst.matrix)
 		if !aabbFinite(wb) {
 			continue
@@ -1037,7 +1033,7 @@ func (b *BatchedMesh) Prepare(frustum *math3d.Frustum) (int, error) {
 			continue
 		}
 		bucket := gid * 2
-		if upper3x3Det(inst.matrix) < 0 {
+		if upper3x3Det(&inst.matrix) < 0 {
 			bucket++
 			b.lastMirroredCount++
 		}

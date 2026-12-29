@@ -499,18 +499,25 @@ func (r *ComponentRegistry) Resolve(component string, data map[string]any) (map[
 
 // ValidateComponents checks the components of every object in doc, children included, against reg: unregistered component types, unknown fields, wrong kinds, out-of-range values, and (when doc does not refer to other scene files) FieldObject references to missing objects are refused. Objects are checked in document order and components and fields in ascending name order. The returned error is a *ComponentError naming the object; it carries no line because doc holds none, so prefer ParseWith with ParseOptions.Components when loading files.
 func ValidateComponents(doc *SceneDoc, reg *ComponentRegistry) error {
+	return validateComponentsWithIDs(doc, reg, nil)
+}
+
+func validateComponentsWithIDs(doc *SceneDoc, reg *ComponentRegistry, precomputedIDs map[string]struct{}) error {
 	if doc == nil || reg == nil {
 		return nil
 	}
 	canCheckObjRefs := !doc.RefersToScenes()
 	var objIDs map[string]struct{}
+	if canCheckObjRefs {
+		objIDs = precomputedIDs
+	}
 	var err error
 	for li := range doc.Layers {
 		WalkObjects(doc.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
 			if len(o.Components) == 0 {
 				return true
 			}
-			if canCheckObjRefs && objIDs == nil {
+			if canCheckObjRefs && objIDs == nil && componentsHaveObjectField(o.Components, reg) {
 				objIDs = collectObjectIDSet(doc)
 			}
 			err = validateObjectComponents(o, reg, objIDs)
@@ -521,6 +528,21 @@ func ValidateComponents(doc *SceneDoc, reg *ComponentRegistry) error {
 		}
 	}
 	return nil
+}
+
+func componentsHaveObjectField(comps map[string]any, reg *ComponentRegistry) bool {
+	for n := range comps {
+		t := reg.lookup(n)
+		if t == nil {
+			continue
+		}
+		for i := range t.Fields {
+			if t.Fields[i].Kind == FieldObject {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[string]struct{}) error {
