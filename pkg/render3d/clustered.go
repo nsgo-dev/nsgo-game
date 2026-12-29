@@ -574,6 +574,7 @@ type ClusterGrid struct {
 	offsets        []ClusterOffsetCount
 	lightIndices   []uint32
 	lastStats      ClusterStats
+	assignSeq      uint64
 }
 
 type clusterSphere struct {
@@ -809,6 +810,7 @@ func (g *ClusterGrid) BuildFrustum(proj math3d.Mat4, near, far float32) bool {
 	g.cachedProj = proj
 	g.cachedNear = near
 	g.cachedFar = far
+	g.assignSeq++
 	return true
 }
 
@@ -816,6 +818,7 @@ func (g *ClusterGrid) BuildFrustum(proj math3d.Mat4, near, far float32) bool {
 //
 // Lights that fail [ClusterLight.Validate] or have no power are skipped and counted in CulledLights; [ClusteredLightSystem.Update] validates first and reports them as errors. Once MaxLights lights are visible, further lights are dropped in input order (TruncatedLights), and once a cell holds MaxLightsPerCluster lights it drops the rest in input order (TruncatedClusters), so put the most important lights first when a scene can exceed either cap. Steady-state calls perform zero heap allocations.
 func (g *ClusterGrid) AssignLights(view, proj math3d.Mat4, near, far float32, lights []ClusterLight) ClusterStats {
+	g.assignSeq++
 	stats := ClusterStats{InputLights: len(lights)}
 	g.activeLights = g.activeLights[:0]
 	clear(g.clusterCounts)
@@ -3080,13 +3083,278 @@ type ClusteredLightSystem struct {
 	lastStats     ClusterStats
 
 	// Reusable CPU upload scratch buffers (zero steady-state allocations).
-	rigBytes     [LightUniformSize]byte
-	paramsBytes  [ClusterParamsUniformSize]byte
-	fallbackData [ClusteredFallbackUniformSize]byte
-	lightsBytes  []byte
-	cellsBytes   []byte
-	indicesBytes []byte
-	tracked      trackedResourceSet
+	rigBytes          [LightUniformSize]byte
+	paramsBytes       [ClusterParamsUniformSize]byte
+	fallbackData      [ClusteredFallbackUniformSize]byte
+	lightsBytes       []byte
+	cellsBytes        []byte
+	indicesBytes      []byte
+	tracked           trackedResourceSet
+	cache             clusterUpdateCache
+	cellsZeroUploaded bool
+}
+
+// clusterUpdateCache remembers the exact bit-level camera, viewport, rig and local light inputs of the last valid ClusteredLightSystem.Update so stationary frames skip redundant cluster binning and GPU buffer uploads.
+type clusterUpdateCache struct {
+	valid         bool
+	uploaded      bool
+	dev           *gpu.Device
+	devEpoch      uint32
+	rigBufEpoch   uint32
+	cellsBufEpoch uint32
+	gridAssignSeq uint64
+	viewBits      [16]uint32
+	projBits      [16]uint32
+	nearBits      uint32
+	farBits       uint32
+	vpWBits       uint32
+	vpHBits       uint32
+	ambient       AmbientLight
+	hemisphere    HemisphereLight
+	directional   []DirectionalLight
+	point         []PointLight
+	spot          []SpotLight
+	spotTilesNil  bool
+	spotTiles     []int32
+	pointTilesNil bool
+	pointTiles    []int32
+	lights        []ClusterLight
+	hasProjectors bool
+	pointProjGen  []uint64
+	spotProjGen   []uint64
+	lightProjGen  []uint64
+}
+
+func mat4FloatBits(m math3d.Mat4) [16]uint32 {
+	var b [16]uint32
+	for i := range 16 {
+		b[i] = math.Float32bits(m[i])
+	}
+	return b
+}
+
+func vec3BitEqual(a, b math3d.Vec3) bool {
+	return math.Float32bits(a.X) == math.Float32bits(b.X) &&
+		math.Float32bits(a.Y) == math.Float32bits(b.Y) &&
+		math.Float32bits(a.Z) == math.Float32bits(b.Z)
+}
+
+func quatBitEqual(a, b math3d.Quat) bool {
+	return math.Float32bits(a.X) == math.Float32bits(b.X) &&
+		math.Float32bits(a.Y) == math.Float32bits(b.Y) &&
+		math.Float32bits(a.Z) == math.Float32bits(b.Z) &&
+		math.Float32bits(a.W) == math.Float32bits(b.W)
+}
+
+func projectorValidAndUnchanged(t, cached *GPUTexture, savedGen uint64) bool {
+	if t != cached {
+		return false
+	}
+	if t == nil {
+		return true
+	}
+	return t.Valid() && t.hasCookiePixels() && t.cpuGen == savedGen
+}
+
+func (c *clusterUpdateCache) matches(s *ClusteredLightSystem, viewBits, projBits [16]uint32, nearBits, farBits, vpWBits, vpHBits uint32, rig LightRig, lights []ClusterLight) bool {
+	if !c.valid {
+		return false
+	}
+	if !s.fallback && (s.grid == nil || c.gridAssignSeq != s.grid.assignSeq) {
+		return false
+	}
+	if c.nearBits != nearBits || c.farBits != farBits || c.vpWBits != vpWBits || c.vpHBits != vpHBits || c.viewBits != viewBits || c.projBits != projBits {
+		return false
+	}
+	if !vec3BitEqual(c.ambient.Color, rig.Ambient.Color) || math.Float32bits(c.ambient.Intensity) != math.Float32bits(rig.Ambient.Intensity) {
+		return false
+	}
+	if !vec3BitEqual(c.hemisphere.SkyColor, rig.Hemisphere.SkyColor) ||
+		!vec3BitEqual(c.hemisphere.GroundColor, rig.Hemisphere.GroundColor) ||
+		!vec3BitEqual(c.hemisphere.Up, rig.Hemisphere.Up) ||
+		math.Float32bits(c.hemisphere.Intensity) != math.Float32bits(rig.Hemisphere.Intensity) {
+		return false
+	}
+	if len(c.directional) != len(rig.Directional) ||
+		len(c.point) != len(rig.Point) ||
+		len(c.spot) != len(rig.Spot) ||
+		len(c.lights) != len(lights) ||
+		c.spotTilesNil != (rig.SpotShadowTiles == nil) ||
+		c.pointTilesNil != (rig.PointShadowTiles == nil) ||
+		!slices.Equal(c.spotTiles, rig.SpotShadowTiles) ||
+		!slices.Equal(c.pointTiles, rig.PointShadowTiles) {
+		return false
+	}
+	for i := range rig.Directional {
+		a, b := &c.directional[i], &rig.Directional[i]
+		if !vec3BitEqual(a.Direction, b.Direction) ||
+			!vec3BitEqual(a.Color, b.Color) ||
+			math.Float32bits(a.Intensity) != math.Float32bits(b.Intensity) ||
+			a.LightMask != b.LightMask ||
+			a.ShadowMask != b.ShadowMask ||
+			math.Float32bits(a.Angle) != math.Float32bits(b.Angle) {
+			return false
+		}
+	}
+	for i := range rig.Point {
+		a, b := &c.point[i], &rig.Point[i]
+		if !vec3BitEqual(a.Position, b.Position) ||
+			!vec3BitEqual(a.Color, b.Color) ||
+			math.Float32bits(a.Intensity) != math.Float32bits(b.Intensity) ||
+			math.Float32bits(a.Range) != math.Float32bits(b.Range) ||
+			a.LightMask != b.LightMask ||
+			a.ShadowMask != b.ShadowMask ||
+			!quatBitEqual(a.Rotation, b.Rotation) {
+			return false
+		}
+		var savedGen uint64
+		if c.hasProjectors && i < len(c.pointProjGen) {
+			savedGen = c.pointProjGen[i]
+		}
+		if !projectorValidAndUnchanged(b.Projector, a.Projector, savedGen) {
+			return false
+		}
+	}
+	for i := range rig.Spot {
+		a, b := &c.spot[i], &rig.Spot[i]
+		if !vec3BitEqual(a.Position, b.Position) ||
+			!vec3BitEqual(a.Direction, b.Direction) ||
+			!vec3BitEqual(a.Up, b.Up) ||
+			!vec3BitEqual(a.Color, b.Color) ||
+			math.Float32bits(a.Intensity) != math.Float32bits(b.Intensity) ||
+			math.Float32bits(a.Range) != math.Float32bits(b.Range) ||
+			math.Float32bits(a.InnerConeAngle) != math.Float32bits(b.InnerConeAngle) ||
+			math.Float32bits(a.OuterConeAngle) != math.Float32bits(b.OuterConeAngle) ||
+			a.LightMask != b.LightMask ||
+			a.ShadowMask != b.ShadowMask {
+			return false
+		}
+		var savedGen uint64
+		if c.hasProjectors && i < len(c.spotProjGen) {
+			savedGen = c.spotProjGen[i]
+		}
+		if !projectorValidAndUnchanged(b.Projector, a.Projector, savedGen) {
+			return false
+		}
+	}
+	for i := range lights {
+		a, b := &c.lights[i], &lights[i]
+		if a.Kind != b.Kind ||
+			!vec3BitEqual(a.Position, b.Position) ||
+			math.Float32bits(a.Range) != math.Float32bits(b.Range) ||
+			!vec3BitEqual(a.Color, b.Color) ||
+			math.Float32bits(a.Intensity) != math.Float32bits(b.Intensity) ||
+			!vec3BitEqual(a.Direction, b.Direction) ||
+			!vec3BitEqual(a.Up, b.Up) ||
+			math.Float32bits(a.InnerConeCos) != math.Float32bits(b.InnerConeCos) ||
+			math.Float32bits(a.OuterConeCos) != math.Float32bits(b.OuterConeCos) ||
+			!vec3BitEqual(a.Right, b.Right) ||
+			math.Float32bits(a.HalfWidth) != math.Float32bits(b.HalfWidth) ||
+			math.Float32bits(a.HalfHeight) != math.Float32bits(b.HalfHeight) ||
+			a.Shape != b.Shape ||
+			a.TwoSided != b.TwoSided ||
+			a.LightMask != b.LightMask ||
+			a.ShadowTile != b.ShadowTile ||
+			!quatBitEqual(a.Rotation, b.Rotation) {
+			return false
+		}
+		var savedGen uint64
+		if c.hasProjectors && i < len(c.lightProjGen) {
+			savedGen = c.lightProjGen[i]
+		}
+		if !projectorValidAndUnchanged(b.Projector, a.Projector, savedGen) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *clusterUpdateCache) store(s *ClusteredLightSystem, dev *gpu.Device, uploaded bool, viewBits, projBits [16]uint32, nearBits, farBits, vpWBits, vpHBits uint32, rig LightRig, lights []ClusterLight) {
+	c.valid = true
+	c.uploaded = uploaded
+	if uploaded && dev != nil {
+		c.dev = dev
+		c.devEpoch = dev.Epoch()
+		c.rigBufEpoch = s.rigBuf.Epoch()
+		if s.cellsBuf != nil {
+			c.cellsBufEpoch = s.cellsBuf.Epoch()
+		}
+	} else if !uploaded {
+		c.dev = nil
+		c.devEpoch = 0
+		c.rigBufEpoch = 0
+		c.cellsBufEpoch = 0
+	}
+	if !s.fallback && s.grid != nil {
+		c.gridAssignSeq = s.grid.assignSeq
+	}
+	c.viewBits = viewBits
+	c.projBits = projBits
+	c.nearBits = nearBits
+	c.farBits = farBits
+	c.vpWBits = vpWBits
+	c.vpHBits = vpHBits
+	c.ambient = rig.Ambient
+	c.hemisphere = rig.Hemisphere
+	c.directional = append(c.directional[:0], rig.Directional...)
+	c.point = append(c.point[:0], rig.Point...)
+	c.spot = append(c.spot[:0], rig.Spot...)
+	c.spotTilesNil = rig.SpotShadowTiles == nil
+	c.spotTiles = append(c.spotTiles[:0], rig.SpotShadowTiles...)
+	c.pointTilesNil = rig.PointShadowTiles == nil
+	c.pointTiles = append(c.pointTiles[:0], rig.PointShadowTiles...)
+	c.lights = append(c.lights[:0], lights...)
+
+	hasProj := false
+	for i := range rig.Point {
+		if rig.Point[i].Projector != nil {
+			hasProj = true
+			break
+		}
+	}
+	if !hasProj {
+		for i := range rig.Spot {
+			if rig.Spot[i].Projector != nil {
+				hasProj = true
+				break
+			}
+		}
+	}
+	if !hasProj {
+		for i := range lights {
+			if lights[i].Projector != nil {
+				hasProj = true
+				break
+			}
+		}
+	}
+	c.hasProjectors = hasProj
+	if hasProj {
+		c.pointProjGen = c.pointProjGen[:0]
+		for i := range rig.Point {
+			var gen uint64
+			if rig.Point[i].Projector != nil {
+				gen = rig.Point[i].Projector.cpuGen
+			}
+			c.pointProjGen = append(c.pointProjGen, gen)
+		}
+		c.spotProjGen = c.spotProjGen[:0]
+		for i := range rig.Spot {
+			var gen uint64
+			if rig.Spot[i].Projector != nil {
+				gen = rig.Spot[i].Projector.cpuGen
+			}
+			c.spotProjGen = append(c.spotProjGen, gen)
+		}
+		c.lightProjGen = c.lightProjGen[:0]
+		for i := range lights {
+			var gen uint64
+			if lights[i].Projector != nil {
+				gen = lights[i].Projector.cpuGen
+			}
+			c.lightProjGen = append(c.lightProjGen, gen)
+		}
+	}
 }
 
 // NewClusteredLightSystem validates cfg, inspects dev's GPU capabilities, and allocates either the storage-buffer clustered lighting path or the uniform-buffer fallback path scoped to cx. In clustered mode it returns an error wrapping [ErrInvalidClusterConfig] when the light or index storage buffer cfg needs exceeds dev's MaxStorageBufferBindingSize.
@@ -3498,6 +3766,28 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 	if s == nil {
 		return ClusterStats{}, nil
 	}
+	upload := dev != nil && s.Valid()
+	viewBits := mat4FloatBits(view)
+	projBits := mat4FloatBits(proj)
+	nearBits := math.Float32bits(near)
+	farBits := math.Float32bits(far)
+	vpWBits := math.Float32bits(viewportW)
+	vpHBits := math.Float32bits(viewportH)
+
+	if s.cache.matches(s, viewBits, projBits, nearBits, farBits, vpWBits, vpHBits, rig, lights) {
+		if !upload {
+			return s.lastStats, nil
+		}
+		if s.cache.uploaded &&
+			s.cache.dev == dev &&
+			s.cache.devEpoch == dev.Epoch() &&
+			s.cache.rigBufEpoch == s.rigBuf.Epoch() &&
+			(s.fallback || s.cache.cellsBufEpoch == s.cellsBuf.Epoch()) &&
+			s.groupEpoch == s.cookies.epoch {
+			return s.lastStats, nil
+		}
+	}
+
 	if err := rig.Validate(); err != nil {
 		return ClusterStats{}, err
 	}
@@ -3506,7 +3796,6 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 			return ClusterStats{}, fmt.Errorf("lights[%d]: %w", i, err)
 		}
 	}
-	upload := dev != nil && s.Valid()
 
 	if s.fallback {
 		s.fallbackDst = selectFallbackLightsWithScratch(s.fallbackDst, &s.fallbackTmp, view, proj, lights, s.cfg.FallbackMaxLights)
@@ -3536,12 +3825,14 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 			encodeFallbackUniform(&s.fallbackData, s.fallbackDst, s.cookies)
 			dev.WriteBuffer(s.paramsBuf, 0, s.fallbackData[:clusterFallbackHeaderSize])
 		}
+		s.cache.store(s, dev, upload, viewBits, projBits, nearBits, farBits, vpWBits, vpHBits, rig, lights)
 		return stats, nil
 	}
 
 	stats := s.grid.AssignLights(view, proj, near, far, lights)
 	s.lastStats = stats
 	if !upload {
+		s.cache.store(s, nil, false, viewBits, projBits, nearBits, farBits, vpWBits, vpHBits, rig, lights)
 		return stats, nil
 	}
 
@@ -3569,17 +3860,21 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 			encodeClusterLightGPU(s.lightsBytes[i*ClusterLightGPUSize:], active[i], s.cookies)
 		}
 		dev.WriteBuffer(s.lightsBuf, 0, s.lightsBytes[:len(active)*ClusterLightGPUSize])
+		// Every cell holds at most MaxLightsPerCluster indices, so the packed list always fits the indices buffer.
+		for i, oc := range s.grid.offsets {
+			base := i * ClusterCellGPUSize
+			binary.LittleEndian.PutUint32(s.cellsBytes[base+0:], oc.Offset)
+			binary.LittleEndian.PutUint32(s.cellsBytes[base+4:], oc.Count)
+			binary.LittleEndian.PutUint32(s.cellsBytes[base+8:], 0)
+			binary.LittleEndian.PutUint32(s.cellsBytes[base+12:], 0)
+		}
+		dev.WriteBuffer(s.cellsBuf, 0, s.cellsBytes)
+		s.cellsZeroUploaded = false
+	} else if !s.cellsZeroUploaded || s.cache.dev != dev || s.cache.devEpoch != dev.Epoch() || s.cache.cellsBufEpoch != s.cellsBuf.Epoch() {
+		clear(s.cellsBytes)
+		dev.WriteBuffer(s.cellsBuf, 0, s.cellsBytes)
+		s.cellsZeroUploaded = true
 	}
-
-	// Every cell holds at most MaxLightsPerCluster indices, so the packed list always fits the indices buffer.
-	for i, oc := range s.grid.offsets {
-		base := i * ClusterCellGPUSize
-		binary.LittleEndian.PutUint32(s.cellsBytes[base+0:], oc.Offset)
-		binary.LittleEndian.PutUint32(s.cellsBytes[base+4:], oc.Count)
-		binary.LittleEndian.PutUint32(s.cellsBytes[base+8:], 0)
-		binary.LittleEndian.PutUint32(s.cellsBytes[base+12:], 0)
-	}
-	dev.WriteBuffer(s.cellsBuf, 0, s.cellsBytes)
 
 	if indices := s.grid.lightIndices; len(indices) > 0 {
 		for i, idx := range indices {
@@ -3587,6 +3882,7 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 		}
 		dev.WriteBuffer(s.indicesBuf, 0, s.indicesBytes[:len(indices)*4])
 	}
+	s.cache.store(s, dev, true, viewBits, projBits, nearBits, farBits, vpWBits, vpHBits, rig, lights)
 	return stats, nil
 }
 
@@ -3613,6 +3909,8 @@ func (s *ClusteredLightSystem) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.cache = clusterUpdateCache{}
+	s.cellsZeroUploaded = false
 	s.tracked.release()
 	err := flushRetiredCookieGroups(&s.retiredGroups)
 	for _, c := range []interface{ Close() error }{s.group, s.layout, s.indicesBuf, s.cellsBuf, s.lightsBuf, s.paramsBuf, s.rigBuf} {

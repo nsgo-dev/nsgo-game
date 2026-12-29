@@ -474,6 +474,13 @@ type partRecord struct {
 	nodeAttrBuf   *gpu.Buffer
 	// rest is the box of the part's static mesh (meshBounds).
 	rest restBounds
+	// worldSeq and worldMat cache drawableWorldMatrix(drawable) within one prepareFrame pass so worldBounds, measureLODGroups and item building avoid redundant ancestor-chain walks.
+	worldSeq uint64
+	worldMat math3d.Mat4
+}
+
+type partRange struct {
+	start, end int
 }
 
 // restBounds is the box of a mesh and what it was measured from: the mesh's ID, which Built.GeometryChanged renews, and its position slice, which replacing the mesh changes.
@@ -510,6 +517,12 @@ type handleEntry struct {
 	parts         []partRecord
 	// lodGroups reports that some of parts switch LOD level together with other drawables (Drawable.lodGroup), so Prepare measures their boxes (measureLODGroups).
 	lodGroups bool
+	// hasLightmaps reports whether any part in this handle carries a baked lightmap texture.
+	hasLightmaps bool
+	// skinnedRuns holds contiguous [start, end) ranges in parts for drawables with skinned parts (and rigid drawables sharing a lodGroup with them), so poseSkinnedParts skips rigid parts.
+	skinnedRuns []partRange
+	// morphParts holds indices in parts whose mesh or coarser LOD has morph targets, so syncMorphMeshes skips non-morphed parts.
+	morphParts []int
 	// lodNodes are the drawables with levels drawn at nodes of their own, which every frame brings up to date (Drawable.syncLODNodes).
 	lodNodes  []*Drawable
 	occluders []Occluder
@@ -633,7 +646,10 @@ func (r *Renderer) allocHandleSlot(isBase bool) (uint32, uint32) {
 		he.activeIdx = -1
 		he.preparedSeq = 0
 		he.drawableCount = 0
+		he.hasLightmaps = false
 		he.parts = he.parts[:0]
+		he.skinnedRuns = he.skinnedRuns[:0]
+		he.morphParts = he.morphParts[:0]
 		he.occluders = he.occluders[:0]
 		return slot, he.gen
 	}
@@ -660,6 +676,12 @@ func (r *Renderer) activateHandle(slot uint32) {
 	he.activeIdx = len(r.activeHandles)
 	r.activeHandles = append(r.activeHandles, slot)
 	r.liveDrawables += he.drawableCount
+	if he.hasLightmaps {
+		r.lightmapHandleCount++
+	}
+	if len(he.skinnedRuns) > 0 {
+		r.skinnedHandleCount++
+	}
 }
 
 func (r *Renderer) deactivateHandle(slot uint32) {
@@ -678,6 +700,12 @@ func (r *Renderer) deactivateHandle(slot uint32) {
 	he.activeIdx = -1
 	he.ready = false
 	r.liveDrawables -= he.drawableCount
+	if he.hasLightmaps {
+		r.lightmapHandleCount--
+	}
+	if len(he.skinnedRuns) > 0 {
+		r.skinnedHandleCount--
+	}
 }
 
 func (r *Renderer) releaseHandle(slot uint32) {
@@ -702,6 +730,9 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	he.occluders = he.occluders[:0]
 	he.drawableCount = 0
 	he.lodGroups = false
+	he.hasLightmaps = false
+	he.skinnedRuns = he.skinnedRuns[:0]
+	he.morphParts = he.morphParts[:0]
 	clear(he.lodNodes)
 	he.lodNodes = he.lodNodes[:0]
 	he.pending = 0
@@ -750,6 +781,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 	// Held until everything is registered: a texture that a later part needs at once can complete the last pending upload before that.
 	r.handles[slot].pending++
 	drawableCount := 0
+	hasLightmaps := false
 	for di, d := range b.Drawables {
 		if d == nil {
 			continue
@@ -758,6 +790,14 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			return rollback(fmt.Errorf("scenemodel: object %q drawable %d has a nil node", d.Object, di))
 		}
 		drawableCount++
+		if !hasLightmaps {
+			for pi := range d.Parts {
+				if d.Parts[pi].Lightmap != nil && d.Parts[pi].Lightmap.Texture != nil {
+					hasLightmaps = true
+					break
+				}
+			}
+		}
 		if d.Instances != nil {
 			if err := r.setupHandleInstanced(slot, b, d, skyTex, allowAsync); err != nil {
 				return rollback(err)
@@ -1117,7 +1157,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		r.handles[slot].lodGroups = r.handles[slot].lodGroups || d.lodGroup != nil
 	}
 
-	if b.HasLightmaps() {
+	if hasLightmaps {
 		if err := r.setupHandleLightmaps(slot); err != nil {
 			return rollback(err)
 		}
@@ -1150,6 +1190,14 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 	he = &r.handles[slot]
 	he.drawableCount = drawableCount
+	he.hasLightmaps = hasLightmaps
+	r.indexHandleParts(he)
+	if isBase {
+		r.builtHasLightmaps = hasLightmaps
+		r.builtLightmapDrawables = len(b.Drawables)
+		r.builtLightmapDLRev = builtDataLayerRev(b)
+		r.builtLightmapValid = true
+	}
 	if len(b.Occluders) > 0 {
 		he.occluders = append(he.occluders[:0], b.Occluders...)
 		if !r.opts.DisableOcclusion && r.occ == nil {
@@ -1274,7 +1322,7 @@ func (r *Renderer) canGPUSkinAtRegister(b *Built, d *Drawable, p *Part, matSlot 
 	if drawsTransmission(&p.Material) {
 		return false
 	}
-	if b != nil && b.HasLightmaps() && p.Lightmap != nil {
+	if p.Lightmap != nil && b != nil && (p.Lightmap.Texture != nil || b.HasLightmaps()) {
 		return false
 	}
 	if int(matSlot) < len(r.materials) {
@@ -3050,16 +3098,110 @@ func (r *Renderer) lodSyncBounds(parts []partRecord, i int) math3d.AABB {
 	return bounds
 }
 
+// indexHandleParts builds compact per-handle indices for skinned drawable runs and morphed parts so per-frame passes skip rigid/static parts.
+func (r *Renderer) indexHandleParts(he *handleEntry) {
+	he.skinnedRuns = he.skinnedRuns[:0]
+	he.morphParts = he.morphParts[:0]
+	var skinnedLODGroups map[*lodGroup]struct{}
+	for start := 0; start < len(he.parts); {
+		d := he.parts[start].drawable
+		end := start + 1
+		for end < len(he.parts) && he.parts[end].drawable == d {
+			end++
+		}
+		hasSkin := false
+		for i := start; i < end; i++ {
+			pr := &he.parts[i]
+			if pr.skin != nil {
+				hasSkin = true
+			}
+			if int(pr.meshSlot) < len(r.meshes) {
+				if sm := r.meshes[pr.meshSlot]; sm != nil && (sm.morph != nil || r.hasLODMorph(pr)) {
+					he.morphParts = append(he.morphParts, i)
+				}
+			}
+		}
+		if hasSkin {
+			he.skinnedRuns = append(he.skinnedRuns, partRange{start: start, end: end})
+			if d.lodGroup != nil {
+				if skinnedLODGroups == nil {
+					skinnedLODGroups = make(map[*lodGroup]struct{})
+				}
+				skinnedLODGroups[d.lodGroup] = struct{}{}
+			}
+		}
+		start = end
+	}
+	if len(skinnedLODGroups) > 0 {
+		// Include rigid drawables belonging to a lodGroup that contains a skinned drawable so poseSkinnedParts measures the exact same union lodGroup box.
+		he.skinnedRuns = he.skinnedRuns[:0]
+		for start := 0; start < len(he.parts); {
+			d := he.parts[start].drawable
+			end := start + 1
+			for end < len(he.parts) && he.parts[end].drawable == d {
+				end++
+			}
+			include := false
+			if d.lodGroup != nil {
+				_, include = skinnedLODGroups[d.lodGroup]
+			}
+			if !include {
+				for i := start; i < end; i++ {
+					if he.parts[i].skin != nil {
+						include = true
+						break
+					}
+				}
+			}
+			if include {
+				he.skinnedRuns = append(he.skinnedRuns, partRange{start: start, end: end})
+			}
+			start = end
+		}
+	}
+}
+
+// partWorldMatrix returns drawableWorldMatrix(pr.drawable), reusing the per-frame cached transform during prepareFrame to avoid repeated ancestor-chain walks.
+func (r *Renderer) partWorldMatrix(pr *partRecord) math3d.Mat4 {
+	if r.worldCacheActive {
+		if pr.worldSeq == r.worldCacheSeq {
+			return pr.worldMat
+		}
+		w := drawableWorldMatrix(pr.drawable)
+		pr.worldMat = w
+		pr.worldSeq = r.worldCacheSeq
+		return w
+	}
+	return drawableWorldMatrix(pr.drawable)
+}
+
 // measureLODGroups sets r.lodGroupBoxes to the world box around the visible records of each LOD group in parts, the box every record of the group is culled and LOD-selected with.
 func (r *Renderer) measureLODGroups(parts []partRecord) {
 	clear(r.lodGroupBoxes)
+	var lastDrawable *Drawable
+	var lastWorld math3d.Mat4
+	var lastActive bool
 	for i := range parts {
 		pr := &parts[i]
 		d := pr.drawable
-		if d.lodGroup == nil || pr.posedOnDraw() || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
+		if d.lodGroup == nil || pr.posedOnDraw() {
 			continue
 		}
-		r.addLODGroupBox(d.lodGroup, r.partBounds(pr).Transform(drawableWorldMatrix(d)))
+		if d != lastDrawable {
+			lastDrawable = d
+			lastActive = d.Node != nil && d.Node.EffectiveVisible() && d.Node.EffectiveEnabled()
+			if lastActive {
+				lastWorld = r.partWorldMatrix(pr)
+			}
+		}
+		if !lastActive {
+			continue
+		}
+		if r.worldCacheActive && pr.worldSeq != r.worldCacheSeq {
+			pr.worldMat = lastWorld
+			pr.worldSeq = r.worldCacheSeq
+		}
+		r.addLODGroupBox(d.lodGroup, r.partBounds(pr).Transform(lastWorld))
 	}
 }
 
@@ -3157,7 +3299,7 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 	r.morphedParts = 0
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
-		for pi := range he.parts {
+		for _, pi := range he.morphParts {
 			pr := &he.parts[pi]
 			if int(pr.meshSlot) >= len(r.meshes) {
 				continue
@@ -3218,7 +3360,9 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 				}
 			}
 		}
-		r.syncInstancedMorphs(he, writeGPU)
+		if len(he.instanced) > 0 {
+			r.syncInstancedMorphs(he, writeGPU)
+		}
 	}
 }
 
@@ -3230,21 +3374,35 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 	any := false
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
+		var lastDrawable *Drawable
+		var lastWorld math3d.Mat4
+		var lastVisible bool
 		for pi := range he.parts {
 			pr := &he.parts[pi]
-			n := pr.drawable.Node
-			if n == nil || !n.EffectiveVisible() || !n.EffectiveEnabled() {
+			d := pr.drawable
+			if d != lastDrawable {
+				lastDrawable = d
+				n := d.Node
+				lastVisible = n != nil && n.EffectiveVisible() && n.EffectiveEnabled()
+				if lastVisible {
+					lastWorld = r.partWorldMatrix(pr)
+				}
+			}
+			if !lastVisible {
 				continue
+			}
+			if r.worldCacheActive && pr.worldSeq != r.worldCacheSeq {
+				pr.worldMat = lastWorld
+				pr.worldSeq = r.worldCacheSeq
 			}
 			if pr.posedOnDraw() {
 				continue
 			}
-			world := drawableWorldMatrix(pr.drawable)
 			b := r.partBounds(pr)
 			if b.Empty() {
 				continue
 			}
-			bounds = bounds.Union(b.Transform(world))
+			bounds = bounds.Union(b.Transform(lastWorld))
 			any = true
 		}
 		for fi := range he.furs {

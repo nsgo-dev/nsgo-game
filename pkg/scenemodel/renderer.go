@@ -1357,6 +1357,15 @@ type Renderer struct {
 	liveDrawables int
 	planSeq       uint64
 
+	lightmapHandleCount    int
+	skinnedHandleCount     int
+	builtHasLightmaps      bool
+	builtLightmapValid     bool
+	builtLightmapDrawables int
+	builtLightmapDLRev     uint64
+	worldCacheSeq          uint64
+	worldCacheActive       bool
+
 	residentBufferBytes  uint64
 	residentTextureBytes uint64
 
@@ -4257,10 +4266,115 @@ func sanitizeAlphaCutoff(c float32) float32 {
 	return c
 }
 
+// drawBlendModePtr is drawBlendMode taking a pointer to avoid copying the ~1.6 KB Material struct on per-frame hot paths.
+func drawBlendModePtr(m *Material) render3d.BlendMode {
+	if m.ShadowCatcher || m.AlphaMode == render3d.AlphaBlend {
+		return render3d.BlendAlphaBlend
+	}
+	if m.AlphaMode == render3d.AlphaMask || m.AlphaHash {
+		return render3d.BlendAlphaMask
+	}
+	return render3d.BlendOpaque
+}
+
+// drawPipelinePtr is DrawPipeline taking a pointer to avoid copying the ~1.6 KB Material struct on per-frame hot paths.
+func drawPipelinePtr(m *Material) uint32 {
+	var id uint32
+	if m.DoubleSided {
+		id = 1
+	}
+	blend := m.ShadowCatcher || m.AlphaMode == render3d.AlphaBlend
+	if blend {
+		id += 2
+	}
+	if m.Unlit {
+		id += 4
+	}
+	if m.CullFront {
+		id |= cullFrontPipeline
+	}
+	if (m.DepthWrite == DepthWriteOff && !blend) || (m.DepthWrite == DepthWriteOn && blend) {
+		id |= depthWriteFlippedPipeline
+	}
+	if m.NoDepthTest {
+		id |= noDepthTestPipeline
+	}
+	return id
+}
+
+func builtDataLayerRev(b *Built) uint64 {
+	if b == nil || b.dataLayers == nil {
+		return 0
+	}
+	return b.dataLayers.revision
+}
+
+func (r *Renderer) hasLightmaps() bool {
+	if r == nil || r.built == nil {
+		return false
+	}
+	dlRev := builtDataLayerRev(r.built)
+	if r.builtLightmapValid && r.builtLightmapDrawables == len(r.built.Drawables) && r.builtLightmapDLRev == dlRev {
+		return r.builtHasLightmaps || r.lightmapHandleCount > 0
+	}
+	r.builtHasLightmaps = r.built.HasLightmaps()
+	r.builtLightmapDrawables = len(r.built.Drawables)
+	r.builtLightmapDLRev = dlRev
+	r.builtLightmapValid = true
+	return r.builtHasLightmaps || r.lightmapHandleCount > 0
+}
+
+// syncVertexUVSetsFast is the per-frame fast path for syncVertexUVSets: when a part already uses UV set 0 and none of the six UV-set fields on its Material select set 1, vertexUVSet is guaranteed to be 0 without inspecting every SlotUVs transform.
+func (r *Renderer) syncVertexUVSetsFast() error {
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		ref := handleRef{slot: hSlot, gen: he.gen}
+		for pi := range he.parts {
+			pr := &he.parts[pi]
+			var mat *Material
+			if pr.lodSrc == nil {
+				mat = &pr.part.Material
+			} else {
+				mat = recordMaterial(pr)
+			}
+			if pr.uvSet == 0 && mat.UVTexCoord != 1 &&
+				(mat.SlotUVs.BaseColor.UVSet|mat.SlotUVs.MetallicRoughness.UVSet|mat.SlotUVs.Normal.UVSet|mat.SlotUVs.Occlusion.UVSet|mat.SlotUVs.Emissive.UVSet) == 0 {
+				continue
+			}
+			if set := vertexUVSet(mat); set != pr.uvSet {
+				if err := r.movePartToUVSet(he, pr, set, ref); err != nil {
+					return err
+				}
+			}
+		}
+		for ii := range he.instanced {
+			gi := &he.instanced[ii]
+			for pi := range gi.parts {
+				gp := &gi.parts[pi]
+				mat := &gp.part.Material
+				if gp.uvSet == 0 && mat.UVTexCoord != 1 &&
+					(mat.SlotUVs.BaseColor.UVSet|mat.SlotUVs.MetallicRoughness.UVSet|mat.SlotUVs.Normal.UVSet|mat.SlotUVs.Occlusion.UVSet|mat.SlotUVs.Emissive.UVSet) == 0 {
+					continue
+				}
+				if set := vertexUVSet(mat); set != gp.uvSet {
+					if err := r.moveInstancedPartToUVSet(gi.src, gp, set, ref); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // drawUniform returns the per-draw uniform of part p of drawable d at its node's current world transform (or identity for a WorldSpace skin whose vertices are deformed directly in world space).
 func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRDrawUniform {
+	return drawUniformWithWorld(d, p, drawableWorldMatrix(d), layer, fade)
+}
+
+func drawUniformWithWorld(d *Drawable, p *Part, world math3d.Mat4, layer uint32, fade float32) render3d.PBRDrawUniform {
 	m := &p.Material
-	u := render3d.NewPBRDrawUniform(drawableWorldMatrix(d), render3d.PBRMaterial{
+	u := render3d.NewPBRDrawUniform(world, render3d.PBRMaterial{
 		BaseColor:          m.BaseColor.XYZ(),
 		Metallic:           m.Metallic,
 		Roughness:          m.Roughness,
@@ -4908,7 +5022,7 @@ func (r *Renderer) prepareScene(cam *scene3d.Camera, writeGPU bool) (render3d.Re
 	if r == nil || r.built == nil {
 		return render3d.RenderStats{}, errors.New("scenemodel: PrepareScene on a nil renderer")
 	}
-	skipStaticForDynamic := r.built.HasLightmaps() && r.built.HasBakedLightProbeGrid() && !r.opts.DisableProbes
+	skipStaticForDynamic := !r.opts.DisableProbes && r.hasLightmaps() && r.built.HasBakedLightProbeGrid()
 	var cameraPos math3d.Vec3
 	if cam != nil {
 		cameraPos = cam.Pos
@@ -4951,7 +5065,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	}
 	r.transFrameBG = nil
 	if writeGPU {
-		if err := r.syncVertexUVSets(); err != nil {
+		if err := r.syncVertexUVSetsFast(); err != nil {
 			return err
 		}
 	}
@@ -4959,6 +5073,9 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		r.handles[hSlot].syncLODNodes()
 	}
 	r.syncMorphMeshes(writeGPU)
+	r.worldCacheSeq++
+	r.worldCacheActive = true
+	defer func() { r.worldCacheActive = false }()
 
 	refPos := stereoReferencePos(eyes)
 	csmCam := r.stereoUnionCamera(eyes)
@@ -5306,11 +5423,25 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		if he.lodGroups {
 			r.measureLODGroups(he.parts)
 		}
+		var lastDrawable *Drawable
+		var lastVisible bool
+		var lastWorld math3d.Mat4
 		for pi := range he.parts {
 			pr := &he.parts[pi]
 			d := pr.drawable
-			if d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
+			if d != lastDrawable {
+				lastDrawable = d
+				lastVisible = d.Node != nil && d.Node.EffectiveVisible() && d.Node.EffectiveEnabled()
+				if lastVisible {
+					lastWorld = r.partWorldMatrix(pr)
+				}
+			}
+			if !lastVisible {
 				continue
+			}
+			if pr.worldSeq != r.worldCacheSeq {
+				pr.worldMat = lastWorld
+				pr.worldSeq = r.worldCacheSeq
 			}
 			p := pr.part
 			if m := pr.levelMaterial(); m != nil {
@@ -5354,8 +5485,22 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 					return err
 				}
 			}
-			world := drawableWorldMatrix(d)
-			pipeline := partPipeline(p)
+			world := lastWorld
+			mat := &p.Material
+			toon := drawsToon(mat)
+			pipeline := drawPipelinePtr(mat)
+			if toon {
+				pipeline |= toonPipelineBit
+			} else if !mat.Unlit && hasTangents(p) {
+				if mat.NormalTexture != nil && effectiveNormalScale(mat.NormalScale) != 0 ||
+					effectiveHeightScale(mat) != 0 ||
+					(mat.Clearcoat > 0 && mat.ClearcoatNormalTexture != nil && effectiveNormalScale(mat.ClearcoatNormalScale) != 0 && clearcoatMapTextures(mat)[clearcoatTexNormal] != nil) {
+					pipeline |= normalMapPipelineBit
+				}
+			}
+			if drawsVertexColors(p) {
+				pipeline |= coloredPipelineBit
+			}
 			// A negative scale on an odd number of axes reverses every triangle's winding on screen, so the part is drawn with clockwise front faces (#3202); a skinned part's joints count too (partMirrored), and the shadow passes draw the item with the same winding.
 			if partMirrored(pr, world) {
 				pipeline |= mirroredPipeline
@@ -5410,31 +5555,33 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			}
 			if pipeline&toonPipelineBit != 0 {
 				r.toonPipeGroups[toonPipeIndex(pipeline&coloredPipelineBit != 0)] |= gBit
-				if drawsMToonExtended(&p.Material) {
+				if drawsMToonExtended(mat) {
 					r.mtoonPipeGroups[toonPipeIndex(pipeline&coloredPipelineBit != 0)] |= gBit
 				}
 			}
-			blend := drawBlendMode(p.Material)
+			blend := drawBlendModePtr(mat)
 			// A transmissive part goes through the queue's back-to-front transparent list, so it stays out of the opaque background it samples; prepare then moves it to r.transmissive.
 			if pr.trans {
 				blend = render3d.BlendAlphaBlend
 			}
-			if drawsFeatures(&p.Material) && !pr.trans && pr.draw.lm == nil {
-				pipeline |= featurePipelineBit
-				switch {
-				case drawsLobeMaps(&p.Material):
-					featureLobeGroups[featureLobeVariant(pipeline&coloredPipelineBit != 0, pipeline&normalMapPipelineBit != 0, drawsSpecularLayer(&p.Material))] |= gBit
-				case pipeline&coloredPipelineBit != 0 && pipeline&normalMapPipelineBit != 0:
-					featureNormalColoredGroups |= gBit
-				case pipeline&coloredPipelineBit != 0:
-					featureColoredGroups |= gBit
-				case pipeline&normalMapPipelineBit != 0:
-					featureNormalGroups |= gBit
-				default:
-					featureGroups |= gBit
+			if !pr.trans && pr.draw.lm == nil && !mat.Unlit && !toon && mat.Shader == nil && mat.ShaderGraph == nil && !drawsTransmission(mat) {
+				if hasFeatures(mat) {
+					pipeline |= featurePipelineBit
+					switch {
+					case drawsLobeMaps(mat):
+						featureLobeGroups[featureLobeVariant(pipeline&coloredPipelineBit != 0, pipeline&normalMapPipelineBit != 0, drawsSpecularLayer(mat))] |= gBit
+					case pipeline&coloredPipelineBit != 0 && pipeline&normalMapPipelineBit != 0:
+						featureNormalColoredGroups |= gBit
+					case pipeline&coloredPipelineBit != 0:
+						featureColoredGroups |= gBit
+					case pipeline&normalMapPipelineBit != 0:
+						featureNormalGroups |= gBit
+					default:
+						featureGroups |= gBit
+					}
+				} else if mat.Clearcoat > 0 && (mat.ClearcoatTexture != nil || mat.ClearcoatRoughnessTexture != nil || (mat.ClearcoatNormalTexture != nil && effectiveNormalScale(mat.ClearcoatNormalScale) != 0)) {
+					clearcoatMapGroups[featurePipeVariant(pipeline&coloredPipelineBit != 0, pipeline&normalMapPipelineBit != 0)] |= gBit
 				}
-			} else if !p.Material.Unlit && !drawsToon(&p.Material) && !pr.trans && pr.draw.lm == nil && drawsClearcoatMaps(&p.Material) {
-				clearcoatMapGroups[featurePipeVariant(pipeline&coloredPipelineBit != 0, pipeline&normalMapPipelineBit != 0)] |= gBit
 			}
 			r.items = append(r.items, render3d.DrawItem{
 				ID:                DrawItemID(int(hSlot), pi),
@@ -5753,8 +5900,8 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 				return err
 			}
 		}
-		world := drawableWorldMatrix(d)
-		u := drawUniform(d, p, rd.EffectiveLightLayer(), rd.Fade)
+		world := rd.Transform
+		u := drawUniformWithWorld(d, p, world, rd.EffectiveLightLayer(), rd.Fade)
 		u.InvertDither = rd.InvertDither
 		var drawEncoded []byte
 		if pr.trans {
@@ -5969,7 +6116,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		// Prepare draws a transmissive part with BlendAlphaBlend only to sort it into the transparent list, so its own material's blend decides whether it casts a shadow, as it did before it was transmissive.
 		blend := it.Blend
 		if pr.trans && pr.part != nil {
-			blend = drawBlendMode(pr.part.Material)
+			blend = drawBlendModePtr(&pr.part.Material)
 		}
 		if blend == render3d.BlendAlphaBlend {
 			return nil, nil, nil, cut

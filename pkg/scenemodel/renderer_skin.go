@@ -637,6 +637,22 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	r.skinnedParts, r.skinCulledParts = 0, 0
 	r.cpuSkinnedParts, r.cpuSkinnedBy = 0, [CPUSkinReasonCount]int{}
 	r.gpuSkin.sweepGen++
+	if r.skinnedHandleCount == 0 {
+		if writeGPU && (len(r.gpuSkin.states) > 0 || len(r.gpuSkin.bones) > 0) {
+			for s := range r.gpuSkin.states {
+				s.beginFrame()
+			}
+			for _, grp := range r.gpuSkin.bones {
+				for _, bs := range grp.slots {
+					if bs.boneTex != nil {
+						bs.boneTex.BeginFrame()
+					}
+				}
+			}
+			r.sweepRemovedGPUSkinStates()
+		}
+		return
+	}
 	if writeGPU {
 		for s := range r.gpuSkin.states {
 			s.beginFrame()
@@ -654,14 +670,12 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	var sharedJoints []math3d.Mat4
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
-		for start := 0; start < len(he.parts); {
-			d := he.parts[start].drawable
-			end := start + 1
-			for end < len(he.parts) && he.parts[end].drawable == d {
-				end++
-			}
-			parts := he.parts[start:end]
-			start = end
+		if len(he.skinnedRuns) == 0 {
+			continue
+		}
+		for _, sr := range he.skinnedRuns {
+			parts := he.parts[sr.start:sr.end]
+			d := parts[0].drawable
 			n := d.Node
 			visible := n != nil && n.EffectiveVisible() && n.EffectiveEnabled()
 			run := skinRun{lo: len(jobs), d: d, always: d.Skin != nil && d.Skin.WorldSpace, box: math3d.AABBEmpty()}
@@ -718,7 +732,7 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				run.always = run.always || !s.reachOK
 			}
 			if d.lodGroup != nil && visible {
-				r.addLODGroupBox(d.lodGroup, run.box.Transform(drawableWorldMatrix(d)))
+				r.addLODGroupBox(d.lodGroup, run.box.Transform(r.partWorldMatrix(&parts[0])))
 			}
 			if run.hi = len(jobs); run.hi > run.lo {
 				runs = append(runs, run)
@@ -738,15 +752,27 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	}
 	kept, vertices, reached := 0, 0, 0
 	for _, run := range runs {
-		seen := run.always || run.synced && c.sees(run.box.Transform(drawableWorldMatrix(run.d)), run.d)
+		seen := run.always
+		var runWorld math3d.Mat4
+		hasRunWorld := false
+		if !seen && run.synced {
+			runWorld = r.partWorldMatrix(jobs[run.lo].pr)
+			hasRunWorld = true
+			seen = c.sees(run.box.Transform(runWorld), run.d)
+		}
 		if !seen && run.d.lodGroup != nil {
 			seen = c.sees(r.lodGroupBoxes[run.d.lodGroup], run.d)
 		}
-		for _, j := range jobs[run.lo:run.hi] {
-			if seen {
-				break
+		if !seen {
+			if !hasRunWorld {
+				runWorld = r.partWorldMatrix(jobs[run.lo].pr)
 			}
-			seen = c.sees(j.pr.skin.reach.Transform(drawableWorldMatrix(run.d)), run.d)
+			for _, j := range jobs[run.lo:run.hi] {
+				if c.sees(j.pr.skin.reach.Transform(runWorld), run.d) {
+					seen = true
+					break
+				}
+			}
 		}
 		for _, j := range jobs[run.lo:run.hi] {
 			s := j.pr.skin
@@ -2028,7 +2054,7 @@ func (r *Renderer) partNeedsShadowCutout(p *Part) bool {
 	if r.dirShadow == nil && r.csm == nil && r.spotShadow == nil && r.pointShadow == nil {
 		return false
 	}
-	if drawBlendMode(p.Material) == render3d.BlendAlphaMask {
+	if drawBlendModePtr(&p.Material) == render3d.BlendAlphaMask {
 		return true
 	}
 	if r.clip.planes.ClipShadows && r.clip.planes.Active() {
@@ -3237,7 +3263,7 @@ func (r *Renderer) gpuSkinShadowCaster(i int) *partSkinState {
 	}
 	blend := it.Blend
 	if pr.trans && pr.part != nil {
-		blend = drawBlendMode(pr.part.Material)
+		blend = drawBlendModePtr(&pr.part.Material)
 	}
 	if blend == render3d.BlendAlphaBlend || !it.Shadow.CastsShadow() {
 		return nil
