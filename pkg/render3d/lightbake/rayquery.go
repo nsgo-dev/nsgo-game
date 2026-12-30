@@ -36,6 +36,9 @@ const (
 	rqCamWavefrontMaxBatch = 65536
 	rqCamFullSampleBudget  = 4 << 20 // 4M pixel-samples per compute dispatch chunk
 
+	// rqMaxExtent bounds the lengths a light passes to the shader so that their squares stay finite in 32 bits.
+	rqMaxExtent = 1e18
+
 	rqNoneU32 uint32 = 0xffffffff
 
 	rqMatFlagAlphaMask    uint32 = 1 << 0
@@ -117,10 +120,10 @@ func (o CameraRenderOptions) rayQueryDevice() (dev *gpu.Device, wait func(), las
 // canUseFullRayQueryBake reports whether rt's materials and lights are fully represented by
 // the GPU RayQuery lightmap/probe path-tracing compute shader. Textured diffuse/emissive
 // materials (with UV transforms, wrap/filter modes, and sRGB decoding), vertex colors,
-// triplanar projection, scalar/textured/vertex-colored/triplanar AlphaMask cutouts, and spot
-// light projector cookies all run directly on GPU RayQuery. Scenes using non-effect AlphaBlend
-// materials, point light cubemap projector cookies, point or spot lights with a Radius, area
-// lights with a narrowed Spread, or textures exceeding the GPU storage budget fall back to the
+// triplanar projection, scalar/textured/vertex-colored/triplanar AlphaMask cutouts, spot
+// light projector cookies, point and spot lights with a Radius, and area lights with a narrowed
+// Spread all run directly on GPU RayQuery. Scenes using non-effect AlphaBlend materials, point
+// light cubemap projector cookies, or textures exceeding the GPU storage budget fall back to the
 // exact CPU path tracer.
 func (rt *rayTracer) canUseFullRayQueryBake() bool {
 	return rt.rayQueryFallbackReason() == ""
@@ -136,15 +139,6 @@ func (rt *rayTracer) rayQueryFallbackReason() string {
 	for i, sc := range rt.spotCookies {
 		if sc != nil && sc.point {
 			return fmt.Sprintf("light %d: point projector cookie", i)
-		}
-	}
-	for i := range rt.lights {
-		l := &rt.lights[i]
-		if l.isSphere() {
-			return fmt.Sprintf("light %d: finite radius", i)
-		}
-		if l.narrowed() {
-			return fmt.Sprintf("light %d: narrowed area spread", i)
 		}
 	}
 	seenImgs := make(map[image.Image]struct{})
@@ -1182,9 +1176,12 @@ func packRQLights(lights []StaticLight, cookies []*spotCookie, cookieTexIdx []in
 		if !isFinite32(rng) || rng < 0 {
 			rng = 0
 		}
-		var coneScale, coneOffset, angleOrW, height float32
+		var coneScale, coneOffset, angleOrW, heightOrRadius float32
 		var right math3d.Vec3
-		var shape float32
+		var shape, spreadTan, spreadCos float32
+		if l.isSphere() {
+			heightOrRadius = min(l.Radius, rqMaxExtent)
+		}
 		switch l.Kind {
 		case LightDirectional:
 			if !dirValid {
@@ -1234,11 +1231,15 @@ func packRQLights(lights []StaticLight, cookies []*spotCookie, cookieTexIdx []in
 					dir, right = math3d.Vec3{}, math3d.Vec3{}
 				} else {
 					angleOrW = l.Width
-					height = l.Height
+					heightOrRadius = l.Height
 				}
 			}
 			if l.Shape == render3d.AreaShapeDisk {
 				shape = 1
+			}
+			if l.narrowed() {
+				half := 0.5 * float64(l.Spread)
+				spreadTan, spreadCos = float32(min(math.Tan(half), rqMaxExtent)), float32(math.Cos(half))
 			}
 		default:
 			intensity = 0
@@ -1256,12 +1257,12 @@ func packRQLights(lights []StaticLight, cookies []*spotCookie, cookieTexIdx []in
 			pos.X, pos.Y, pos.Z, float32(l.Kind),
 			dir.X, dir.Y, dir.Z, intensity,
 			color.X, color.Y, color.Z, rng,
-			coneScale, coneOffset, angleOrW, height,
+			coneScale, coneOffset, angleOrW, heightOrRadius,
 			right.X, right.Y, right.Z, shape,
 			cookieRX[0], cookieRX[1], cookieRX[2], cookieRX[3],
 			cookieRY[0], cookieRY[1], cookieRY[2], cookieRY[3],
 			cookieRW[0], cookieRW[1], cookieRW[2], cookieRW[3],
-			cookieMeta, 0, 0, 0,
+			cookieMeta, spreadTan, spreadCos, 0,
 		)
 	}
 	return out
@@ -1474,12 +1475,12 @@ struct RQLight {
 	pos_kind: vec4<f32>,      // pos.xyz, kind (0=dir,1=point,2=spot,3=area)
 	dir_intensity: vec4<f32>, // dir.xyz, intensity
 	color_range: vec4<f32>,   // color.xyz, range
-	spot_area: vec4<f32>,     // coneScale, coneOffset, angle_or_width, height
+	spot_area: vec4<f32>,     // coneScale, coneOffset, angle_or_width, height (area) or radius (point, spot)
 	right_shape: vec4<f32>,   // right.xyz, shape (0=rect,1=disk)
 	cookie_rx: vec4<f32>,     // spot cookie VP row 0
 	cookie_ry: vec4<f32>,     // spot cookie VP row 1
 	cookie_rw: vec4<f32>,     // spot cookie VP row 3
-	cookie_meta: vec4<f32>,   // x: -2=none, -1=frustum white, >=0=tex_idx
+	cookie_meta: vec4<f32>,   // x: -2=none, -1=frustum white, >=0=tex_idx; y, z: tangent and cosine of a narrowed area light's half spread (z=0: not narrowed)
 }
 
 @group(0) @binding(0) var rq_scene: acceleration_structure;
@@ -2104,8 +2105,8 @@ fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, track_dir: 
 			continue;
 		}
 		let kind = u32(l.pos_kind.w + 0.5);
-		if (kind == 3u) {
-			continue;
+		if (kind == 3u || (kind != 0u && l.spot_area.w > 0.0)) {
+			continue; // area lights and lights with a radius are sampled in sample_area_lights
 		}
 		var to_light = vec3<f32>(0.0);
 		var atten = 1.0;
@@ -2159,6 +2160,153 @@ fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, track_dir: 
 	return res;
 }
 
+// ShapedSample is a direction toward a light of finite size: the irradiance it stands for on a surface facing it is the light's color times intensity times weight.
+struct ShapedSample {
+	to_light: vec3<f32>,
+	dist: f32,
+	weight: vec3<f32>, // zero when the light gives the point nothing this way
+}
+
+fn range_window(dist: f32, range: f32) -> f32 {
+	if (range <= 0.0) {
+		return 1.0;
+	}
+	if (dist >= range) {
+		return 0.0;
+	}
+	let ratio = dist / range;
+	let r2 = ratio * ratio;
+	let w = clamp(1.0 - r2 * r2, 0.0, 1.0);
+	return w * w;
+}
+
+// sample_sphere_light is sampleSphereLight: a direction uniform over the cone the sphere of point or spot light l fills, or over all directions from inside it.
+fn sample_sphere_light(l: RQLight, pos: vec3<f32>, rng: ptr<function, u32>) -> ShapedSample {
+	var res: ShapedSample;
+	let u1 = rng_f32(rng);
+	let u2 = rng_f32(rng);
+	let delta = l.pos_kind.xyz - pos;
+	let center = length(delta);
+	var axis = vec3<f32>(0.0, 1.0, 0.0);
+	if (center > 0.0) {
+		axis = delta / center;
+	}
+	var weight = vec3<f32>(range_window(center, l.color_range.w));
+	if (l.pos_kind.w > 1.5) {
+		let cone = clamp(dot(-l.dir_intensity.xyz, axis) * l.spot_area.x + l.spot_area.y, 0.0, 1.0);
+		weight = weight * eval_spot_cookie(l, pos) * (cone * cone);
+	}
+	var radius = l.spot_area.w;
+	let outside = center > radius;
+	var one_minus_cos = 2.0;
+	if (outside) {
+		// The smallest sine a sphere is sampled with, minSphereLightSine.
+		let sin_max = max(radius / center, 1e-6);
+		radius = sin_max * center;
+		one_minus_cos = sin_max * sin_max / (1.0 + sqrt(max(1.0 - sin_max * sin_max, 0.0)));
+	}
+	let r2 = radius * radius;
+	if (!(weight.x > 0.0 || weight.y > 0.0 || weight.z > 0.0) || !(r2 > 1e-36)) {
+		return res;
+	}
+	// The radiance, intensity / (pi * radius^2), over the density of the direction, 1 / (2 * pi * one_minus_cos).
+	res.weight = weight * (2.0 * one_minus_cos / r2);
+	let delta_cos = u1 * one_minus_cos;
+	let cos_t = 1.0 - delta_cos;
+	let sin_t = sqrt(max(delta_cos * (2.0 - delta_cos), 0.0));
+	let phi = 2.0 * RQ_PI * u2;
+	let basis = build_basis(axis);
+	res.to_light = safe_norm(basis[0] * (sin_t * cos(phi)) + basis[1] * (sin_t * sin(phi)) + axis * cos_t, axis);
+	// The near side of the sphere from outside it, the far side from inside.
+	let miss = center * sin_t;
+	let half_chord = sqrt(max(r2 - miss * miss, 0.0));
+	res.dist = center * cos_t + select(half_chord, -half_chord, outside);
+	return res;
+}
+
+// sample_spread_light is sampleSpreadLight: a point of area light l uniform over the part its narrowed spread lets pos see.
+fn sample_spread_light(l: RQLight, pos: vec3<f32>, rng: ptr<function, u32>) -> ShapedSample {
+	var res: ShapedSample;
+	let u = rng_f32(rng);
+	let v = rng_f32(rng);
+	let w = l.spot_area.z;
+	let h = l.spot_area.w;
+	let dir = l.dir_intensity.xyz;
+	let right = l.right_shape.xyz;
+	let up = cross(right, dir);
+	let rel = pos - l.pos_kind.xyz;
+	let at = vec2<f32>(dot(rel, right), dot(rel, up));
+	let height = dot(rel, dir);
+	if (w <= 0.0 || h <= 0.0 || height <= 0.0) {
+		return res;
+	}
+	let half_size = vec2<f32>(0.5 * w, 0.5 * h);
+	let is_disk = l.right_shape.w > 0.5;
+	let light_area = w * h * select(1.0, 0.25 * RQ_PI, is_disk);
+	let reach = min(height * l.cookie_meta.y, 1e18);
+	let lo = max(at - vec2<f32>(reach), -half_size);
+	let hi = min(at + vec2<f32>(reach), half_size);
+	if (!(hi.x > lo.x) || !(hi.y > lo.y)) {
+		return res;
+	}
+	let win = range_window(length(vec3<f32>(area_closest(at, half_size, is_disk) - at, height)), l.color_range.w);
+	if (win <= 0.0) {
+		return res;
+	}
+	var region = light_area;
+	var p: vec2<f32>;
+	let box_area = (hi.x - lo.x) * (hi.y - lo.y);
+	if (box_area < light_area) {
+		region = box_area;
+		p = lo + vec2<f32>(u, v) * (hi - lo);
+		let q = p / half_size;
+		if (is_disk && dot(q, q) > 1.0) {
+			return res;
+		}
+	} else {
+		p = area_point(2.0 * u - 1.0, 2.0 * v - 1.0, half_size, is_disk);
+	}
+	let delta = l.pos_kind.xyz + right * p.x + up * p.y - pos;
+	let dist_sq = dot(delta, delta);
+	if (dist_sq <= 1e-12) {
+		return res;
+	}
+	res.dist = sqrt(dist_sq);
+	res.to_light = delta / res.dist;
+	let cos_emit = -dot(dir, res.to_light);
+	if (cos_emit <= 0.0 || cos_emit < l.cookie_meta.z) {
+		return res;
+	}
+	res.weight = vec3<f32>(win * cos_emit * (region / light_area) / max(dist_sq, 1e-4));
+	return res;
+}
+
+// area_closest is areaClosest: the point of an area light's shape nearest to offsets p in its plane.
+fn area_closest(p: vec2<f32>, half_size: vec2<f32>, is_disk: bool) -> vec2<f32> {
+	if (!is_disk) {
+		return clamp(p, -half_size, half_size);
+	}
+	let q = p / half_size;
+	let q2 = dot(q, q);
+	if (q2 > 1.0) {
+		return p / sqrt(q2);
+	}
+	return p;
+}
+
+// area_point is areaPoint: u and v, uniform in [-1, 1], mapped uniformly over an area light's shape.
+fn area_point(u: f32, v: f32, half_size: vec2<f32>, is_disk: bool) -> vec2<f32> {
+	if (!is_disk || (u == 0.0 && v == 0.0)) {
+		return vec2<f32>(u, v) * half_size;
+	}
+	if (abs(u) > abs(v)) {
+		let phi = (RQ_PI * 0.25) * (v / u);
+		return vec2<f32>(cos(phi), sin(phi)) * u * half_size;
+	}
+	let phi = (RQ_PI * 0.5) - (RQ_PI * 0.25) * (u / v);
+	return vec2<f32>(cos(phi), sin(phi)) * v * half_size;
+}
+
 fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
 	var res: DirectResult;
 	let n_lights = params.counts.w;
@@ -2192,6 +2340,30 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: ptr<fu
 			if (track_dir) {
 				let lum = luminance3(c);
 				res.dir_sum = res.dir_sum + to_light * lum;
+				res.lum_sum = res.lum_sum + lum;
+			}
+			continue;
+		}
+		let is_sphere = (kind == 1u || kind == 2u) && l.spot_area.w > 0.0;
+		if (is_sphere || (kind == 3u && l.cookie_meta.z > 0.0)) {
+			var s: ShapedSample;
+			if (is_sphere) {
+				s = sample_sphere_light(l, pos, rng);
+			} else {
+				s = sample_spread_light(l, pos, rng);
+			}
+			let cos_surf = dot(n, s.to_light);
+			if (cos_surf <= 0.0 || !(s.weight.x > 0.0 || s.weight.y > 0.0 || s.weight.z > 0.0)) {
+				continue;
+			}
+			if (trace_occluded(orig, s.to_light, RQ_SHADOW_TMIN, max(s.dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN))) {
+				continue;
+			}
+			let c = l.color_range.xyz * s.weight * (intensity * cos_surf * RQ_INV_PI);
+			res.rad = res.rad + c;
+			if (track_dir) {
+				let lum = luminance3(c);
+				res.dir_sum = res.dir_sum + s.to_light * lum;
 				res.lum_sum = res.lum_sum + lum;
 			}
 			continue;

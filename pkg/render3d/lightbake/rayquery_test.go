@@ -989,6 +989,25 @@ func TestCanUseFullRayQueryBakeFeatures(t *testing.T) {
 				}},
 			},
 		},
+		{
+			name: "point_radius",
+			scene: &Scene{
+				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
+				Lights: []StaticLight{{
+					Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Color: math3d.Vec3One(), Intensity: 5, Radius: 0.3,
+				}},
+			},
+		},
+		{
+			name: "area_spread",
+			scene: &Scene{
+				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
+				Lights: []StaticLight{{
+					Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1},
+					Width: 1, Height: 1, Color: math3d.Vec3One(), Intensity: 5, Spread: math3d.DegToRad(30),
+				}},
+			},
+		},
 	}
 	for _, tc := range supported {
 		t.Run("supported/"+tc.name, func(t *testing.T) {
@@ -1018,25 +1037,6 @@ func TestCanUseFullRayQueryBakeFeatures(t *testing.T) {
 				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
 				Lights: []StaticLight{{
 					Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Color: math3d.Vec3One(), Intensity: 5, Projector: pointStrip,
-				}},
-			},
-		},
-		{
-			name: "point_radius",
-			scene: &Scene{
-				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
-				Lights: []StaticLight{{
-					Kind: LightPoint, Position: math3d.Vec3{Y: 2}, Color: math3d.Vec3One(), Intensity: 5, Radius: 0.3,
-				}},
-			},
-		},
-		{
-			name: "area_spread",
-			scene: &Scene{
-				Meshes: []StaticMesh{{Object: "floor", Mesh: makeQuadMesh(2, 2), Material: Material{BaseColor: math3d.Vec3One()}}},
-				Lights: []StaticLight{{
-					Kind: LightArea, Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1},
-					Width: 1, Height: 1, Color: math3d.Vec3One(), Intensity: 5, Spread: math3d.DegToRad(30),
 				}},
 			},
 		},
