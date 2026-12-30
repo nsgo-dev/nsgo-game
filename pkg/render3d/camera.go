@@ -65,12 +65,14 @@ func (u *CameraUniform) Encode(dst []byte) []byte {
 //
 // Create it once when the device is ready, call Write with the frame's camera before recording draws, and bind BindGroup at CameraGroup; pipelines list Layout at that index of their PipelineDesc.Layouts. Its resources belong to the scope it was created with and are released with it, or earlier by Close.
 type CameraBuffer struct {
-	dev     *gpu.Device
-	buf     *gpu.Buffer
-	layout  *gpu.BindGroupLayout
-	group   *gpu.BindGroup
-	scratch [CameraUniformSize]byte
-	trackID uint64
+	dev      *gpu.Device
+	buf      *gpu.Buffer
+	layout   *gpu.BindGroupLayout
+	group    *gpu.BindGroup
+	scratch  [CameraUniformSize]byte
+	uploaded [CameraUniformSize]byte
+	written  bool
+	trackID  uint64
 }
 
 // NewCameraBuffer creates a camera uniform buffer, its bind group layout and its bind group on dev, owned by cx (nil for resources the caller closes itself, as in headless tests).
@@ -114,9 +116,15 @@ func NewCameraBuffer(cx *core.Scope, dev *gpu.Device) (*CameraBuffer, error) {
 	return &CameraBuffer{dev: dev, buf: buf, layout: layout, group: group, trackID: trackID}, nil
 }
 
-// Write uploads u to the buffer; draws recorded after it read the new values. It encodes into storage the CameraBuffer owns, so the only copy made is the one gpu.Device.WriteBuffer takes of the bytes it queues.
+// Write uploads u to the buffer; draws recorded after it read the new values. It encodes into storage the CameraBuffer owns and skips redundant GPU writes when the encoded bytes match the previous upload.
 func (b *CameraBuffer) Write(u CameraUniform) {
-	b.dev.WriteBuffer(b.buf, 0, u.Encode(b.scratch[:]))
+	encoded := u.Encode(b.scratch[:])
+	if b.written && b.scratch == b.uploaded {
+		return
+	}
+	b.dev.WriteBuffer(b.buf, 0, encoded)
+	b.uploaded = b.scratch
+	b.written = true
 }
 
 // WriteCamera uploads cam's current pose and projection; it is Write(NewCameraUniform(cam)).
@@ -138,6 +146,7 @@ func (b *CameraBuffer) Close() error {
 	if b == nil {
 		return nil
 	}
+	b.written = false
 	untrackGPUResource(b.trackID)
 	b.trackID = 0
 	var first error

@@ -434,6 +434,11 @@ func (r *Renderer) writeOutlineViewport(lights render3d.LightRig) {
 		return
 	}
 	r.encodeOutlineViewport(lights)
+	if r.outlineViewportWritten && r.outlineViewportScratch == r.outlineViewportUploaded {
+		return
+	}
+	r.outlineViewportUploaded = r.outlineViewportScratch
+	r.outlineViewportWritten = true
 	r.dev.WriteBuffer(r.outlineViewportBuf, 0, r.outlineViewportScratch[:])
 }
 

@@ -869,6 +869,7 @@ type ShadowPassTarget interface {
 // Create it once when the GPU device is ready (with Retained: true to survive device loss automatically), call [DirectionalShadowMap.Update] or [DirectionalShadowMap.UpdateBounds] each frame, record casters between [DirectionalShadowMap.BeginShadowPass] and pass.End(), and bind [DirectionalShadowMap.BindGroup] at [ShadowGroup] during the main lit render pass. Its resources belong to the [*core.Scope] passed to [NewDirectionalShadowMap] and are released when that scope is disposed or when [DirectionalShadowMap.Close] is called.
 type DirectionalShadowMap struct {
 	label       string
+	passLabel   string
 	resolution  uint32
 	maxCasters  uint32
 	casterAlign uint64
@@ -894,11 +895,25 @@ type DirectionalShadowMap struct {
 	passDev              *gpu.Device
 	casterSlot           uint32
 	curPipe              *gpu.Pipeline
+	curMesh              *GPUMesh
+	curColoredMesh       *GPUColoredMesh
+	uniformDev           *gpu.Device
+	uniformValid         bool
+	uniformUploaded      [ShadowUniformSize]byte
+	slotDev              *gpu.Device
+	slotKind             []uint8
+	slotMVP              []math3d.Mat4
 	uniformBytes         [ShadowUniformSize]byte
 	casterScratch        [ShadowCasterUniformSize]byte
 	cutoutScratch        [directionalCutoutCasterSize]byte
 	tracked              trackedResourceSet
 }
+
+const (
+	dirShadowSlotEmpty uint8 = iota
+	dirShadowSlotMVP
+	dirShadowSlotOther
+)
 
 // NewDirectionalShadowMap validates opts and allocates all GPU resources for directional shadow mapping on dev, scoped to cx. Invalid options return an error wrapping [ErrInvalidShadow] before creating any GPU object; a nil or lost device returns [gpu.ErrDeviceLost].
 func NewDirectionalShadowMap(cx *core.Scope, dev *gpu.Device, opts ShadowMapOptions) (*DirectionalShadowMap, error) {
@@ -929,10 +944,13 @@ func NewDirectionalShadowMap(cx *core.Scope, dev *gpu.Device, opts ShadowMapOpti
 
 	sm := &DirectionalShadowMap{
 		label:        label,
+		passLabel:    label + " pass",
 		resolution:   res,
 		maxCasters:   maxCasters,
 		casterAlign:  align,
 		activeFilter: opts.PCFKernel,
+		slotKind:     make([]uint8, maxCasters),
+		slotMVP:      make([]math3d.Mat4, maxCasters),
 	}
 	ok := false
 	defer func() {
@@ -1264,7 +1282,12 @@ func (s *DirectionalShadowMap) WriteUniforms(dev *gpu.Device, u ShadowUniforms) 
 	s.uniforms = u
 	s.activeFilter = u.PCFKernel
 	encodeShadowUniforms(s.uniformBytes[:], u)
-	dev.WriteBuffer(s.uniformBuf, 0, s.uniformBytes[:])
+	if !s.uniformValid || s.uniformDev != dev || s.uniformBytes != s.uniformUploaded {
+		dev.WriteBuffer(s.uniformBuf, 0, s.uniformBytes[:])
+		s.uniformUploaded = s.uniformBytes
+		s.uniformDev = dev
+		s.uniformValid = true
+	}
 }
 
 // Update computes the orthographic light matrix from cfg (using s.Resolution() if cfg.Resolution is zero), uploads the resulting [ShadowUniforms] on dev, and returns them.
@@ -1318,7 +1341,7 @@ func (s *DirectionalShadowMap) BeginShadowPass(dev *gpu.Device, target ShadowPas
 	s.casterSlot = 0
 	s.cutout.resetClipSlots()
 	pass := target.BeginRenderPass(gpu.RenderPassDesc{
-		Label: s.label + " pass",
+		Label: s.passLabel,
 		DepthStencil: &gpu.DepthStencilAttachment{
 			Texture:      s.rt.Depth,
 			DepthLoadOp:  gpu.LoadClear,
@@ -1332,6 +1355,8 @@ func (s *DirectionalShadowMap) BeginShadowPass(dev *gpu.Device, target ShadowPas
 	insertPassDebugMarker(pass, "render3d.shadow.directional")
 	pass.SetPipeline(s.depthPipe)
 	s.curPipe = s.depthPipe
+	s.curMesh = nil
+	s.curColoredMesh = nil
 	return pass
 }
 
@@ -1360,15 +1385,37 @@ func (s *DirectionalShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh 
 	if pipe != s.curPipe {
 		pass.SetPipeline(pipe)
 		s.curPipe = pipe
+		s.curMesh = nil
+		s.curColoredMesh = nil
 	}
-	offset := uint64(s.casterSlot) * s.casterAlign
+	slot := s.casterSlot
+	offset := uint64(slot) * s.casterAlign
 	s.casterSlot++
 
 	mvp := s.uniforms.LightViewProj.Mul(model)
-	putMat4(s.casterScratch[:], &mvp)
-	s.passDev.WriteBuffer(s.casterBuf, offset, s.casterScratch[:])
+	if s.slotDev != s.passDev || int(slot) >= len(s.slotKind) || s.slotKind[slot] != dirShadowSlotMVP || s.slotMVP[slot] != mvp {
+		putMat4(s.casterScratch[:], &mvp)
+		s.passDev.WriteBuffer(s.casterBuf, offset, s.casterScratch[:])
+		if s.slotDev != s.passDev {
+			clear(s.slotKind)
+			s.slotDev = s.passDev
+		}
+		if int(slot) < len(s.slotKind) {
+			s.slotKind[slot] = dirShadowSlotMVP
+			s.slotMVP[slot] = mvp
+		}
+	}
 	pass.SetBindGroup(0, s.casterBG, uint32(offset))
-	mesh.Draw(pass)
+	if s.curMesh != mesh {
+		mesh.Bind(pass)
+		s.curMesh = mesh
+		s.curColoredMesh = nil
+	}
+	if mesh.indices != nil {
+		pass.DrawIndexed(mesh.indexCount, 0, 0)
+	} else {
+		pass.Draw(mesh.vertexCount, 0)
+	}
 	return true
 }
 
@@ -1397,15 +1444,37 @@ func (s *DirectionalShadowMap) DrawColoredCasterWithWinding(pass *gpu.RenderPass
 	if pipe != s.curPipe {
 		pass.SetPipeline(pipe)
 		s.curPipe = pipe
+		s.curMesh = nil
+		s.curColoredMesh = nil
 	}
-	offset := uint64(s.casterSlot) * s.casterAlign
+	slot := s.casterSlot
+	offset := uint64(slot) * s.casterAlign
 	s.casterSlot++
 
 	mvp := s.uniforms.LightViewProj.Mul(model)
-	putMat4(s.casterScratch[:], &mvp)
-	s.passDev.WriteBuffer(s.casterBuf, offset, s.casterScratch[:])
+	if s.slotDev != s.passDev || int(slot) >= len(s.slotKind) || s.slotKind[slot] != dirShadowSlotMVP || s.slotMVP[slot] != mvp {
+		putMat4(s.casterScratch[:], &mvp)
+		s.passDev.WriteBuffer(s.casterBuf, offset, s.casterScratch[:])
+		if s.slotDev != s.passDev {
+			clear(s.slotKind)
+			s.slotDev = s.passDev
+		}
+		if int(slot) < len(s.slotKind) {
+			s.slotKind[slot] = dirShadowSlotMVP
+			s.slotMVP[slot] = mvp
+		}
+	}
 	pass.SetBindGroup(0, s.casterBG, uint32(offset))
-	mesh.Draw(pass)
+	if s.curColoredMesh != mesh {
+		mesh.Bind(pass)
+		s.curColoredMesh = mesh
+		s.curMesh = nil
+	}
+	if mesh.Indexed() {
+		pass.DrawIndexed(mesh.IndexCount(), 0, 0)
+	} else {
+		pass.Draw(mesh.VertexCount(), 0)
+	}
 	return true
 }
 
@@ -1417,9 +1486,13 @@ func (s *DirectionalShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh Shado
 	if s.casterSlot >= s.maxCasters {
 		return false
 	}
-	offset := uint64(s.casterSlot) * s.casterAlign
+	slot := s.casterSlot
+	offset := uint64(slot) * s.casterAlign
 	if !s.cutout.bind(s.passDev, pass, &s.curPipe, mesh, cut, mode, mirrored, uint32(offset)) {
 		return false
+	}
+	if int(slot) < len(s.slotKind) {
+		s.slotKind[slot] = dirShadowSlotOther
 	}
 	s.casterSlot++
 	mvp := s.uniforms.LightViewProj.Mul(model)
@@ -1427,6 +1500,8 @@ func (s *DirectionalShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh Shado
 	putMat4(s.cutoutScratch[ShadowCasterUniformSize:ShadowCasterUniformSize+64], &model)
 	encodeShadowCutout(s.cutoutScratch[ShadowCasterUniformSize+64:], cut)
 	s.passDev.WriteBuffer(s.casterBuf, offset, s.cutoutScratch[:])
+	s.curMesh = nil
+	s.curColoredMesh = nil
 	mesh.Draw(pass)
 	return true
 }
@@ -1439,12 +1514,18 @@ func (s *DirectionalShadowMap) DrawCustomCaster(pass *gpu.RenderPass, c CustomCa
 	if s.casterSlot >= s.maxCasters {
 		return false
 	}
-	offset := uint64(s.casterSlot) * s.casterAlign
+	slot := s.casterSlot
+	offset := uint64(slot) * s.casterAlign
 	cam := lightCamera(s.uniforms.LightViewProj, directionalLightEye(s.uniforms.LightDirection))
 	if !s.custom.bind(s.passDev, pass, &s.curPipe, c, mode, mirrored, offset, cam) {
 		return false
 	}
+	if int(slot) < len(s.slotKind) {
+		s.slotKind[slot] = dirShadowSlotOther
+	}
 	s.casterSlot++
+	s.curMesh = nil
+	s.curColoredMesh = nil
 	drawMeshWithInputs(pass, c.Mesh, c.Inputs)
 	return true
 }
@@ -1456,6 +1537,10 @@ func (s *DirectionalShadowMap) Close() error {
 	}
 	s.tracked.release()
 	s.passDev = nil
+	s.uniformDev = nil
+	s.uniformValid = false
+	s.slotDev = nil
+	clear(s.slotKind)
 	var err error
 	closeOne := func(c interface{ Close() error }) {
 		if c != nil {

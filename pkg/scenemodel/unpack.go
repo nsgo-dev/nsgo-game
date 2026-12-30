@@ -337,7 +337,64 @@ func decodeRGBA8MaybeDownscale(img image.Image, maxDim int, srgb bool) (render3d
 	if img != nil && maxDim > 0 {
 		b := img.Bounds()
 		if w, h := b.Dx(), b.Dy(); w > 0 && h > 0 {
-			if _, _, scaled := downscaledDimensions(w, h, maxDim); scaled {
+			if dstW, dstH, scaled := downscaledDimensions(w, h, maxDim); scaled {
+				if enc, ok := img.(*render3d.EncodedImage); ok {
+					dec, err := enc.Decode()
+					if err != nil {
+						return render3d.PixelBuffer{}, err
+					}
+					img = dec
+					b = img.Bounds()
+					w, h = b.Dx(), b.Dy()
+					if w <= 0 || h <= 0 {
+						return render3d.PixelBufferFromImageRGBA8(img)
+					}
+					dstW, dstH, scaled = downscaledDimensions(w, h, maxDim)
+					if !scaled {
+						return render3d.PixelBufferFromImageRGBA8(img)
+					}
+				}
+				// Fast path 1: tightly packed *image.NRGBA can be read directly by
+				// downscaleRGBA8 without copying into a full-res staging buffer.
+				if nrgba, ok := img.(*image.NRGBA); ok && nrgba.Rect.Min == (image.Point{}) && nrgba.Stride == w*4 && len(nrgba.Pix) >= w*h*4 {
+					pb := render3d.PixelBuffer{
+						Width:  w,
+						Height: h,
+						Stride: nrgba.Stride,
+						Format: gpu.FormatRGBA8Unorm,
+						Pixels: nrgba.Pix[:w*h*4],
+					}
+					return downscaleRGBA8(pb, maxDim, srgb), nil
+				}
+				// Fast path 2: 4:2:0 YCbCr (standard JPEG) with even dimensions >= 2x target
+				// fuses YCbCr->RGB and the first 2x2 box halving into a single pass,
+				// skipping the full-resolution RGBA8 staging buffer entirely.
+				if yc, ok := img.(*image.YCbCr); ok && yc.SubsampleRatio == image.YCbCrSubsampleRatio420 && w >= dstW*2 && h >= dstH*2 && w&1 == 0 && h&1 == 0 {
+					halfW, halfH := w>>1, h>>1
+					halfNeed := halfW * halfH * 4
+					if halfW == dstW && halfH == dstH {
+						dst := make([]byte, halfNeed)
+						render3d.DownsampleYCbCr420Box2x2RGBA8Into(dst, yc, b, srgb)
+						return render3d.PixelBuffer{
+							Width:  dstW,
+							Height: dstH,
+							Stride: dstW * 4,
+							Format: gpu.FormatRGBA8Unorm,
+							Pixels: dst,
+						}, nil
+					}
+					bp, halfBuf := acquireUnpackScratch(halfNeed)
+					defer releaseUnpackScratch(bp)
+					render3d.DownsampleYCbCr420Box2x2RGBA8Into(halfBuf, yc, b, srgb)
+					pb := render3d.PixelBuffer{
+						Width:  halfW,
+						Height: halfH,
+						Stride: halfW * 4,
+						Format: gpu.FormatRGBA8Unorm,
+						Pixels: halfBuf,
+					}
+					return downscaleRGBA8(pb, maxDim, srgb), nil
+				}
 				bp, scratch := acquireUnpackScratch(w * h * 4)
 				defer releaseUnpackScratch(bp)
 				pb, err := render3d.PixelBufferFromImageRGBA8Into(scratch, img)

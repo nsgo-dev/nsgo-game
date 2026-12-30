@@ -960,10 +960,13 @@ func mulSkinAffineMat4Into(dst, a, b *math3d.Mat4) {
 }
 
 func mat4AllFinite(m *math3d.Mat4) bool {
-	return finite(m[0]) && finite(m[1]) && finite(m[2]) && finite(m[3]) &&
-		finite(m[4]) && finite(m[5]) && finite(m[6]) && finite(m[7]) &&
-		finite(m[8]) && finite(m[9]) && finite(m[10]) && finite(m[11]) &&
-		finite(m[12]) && finite(m[13]) && finite(m[14]) && finite(m[15])
+	// Sum in float64: 16*MaxFloat32 (~5.4e39) cannot overflow float64 (~1.8e308),
+	// whereas any NaN or ±Inf makes s non-finite so s-s != 0.
+	s := (float64(m[0]) + float64(m[1]) + float64(m[2]) + float64(m[3])) +
+		(float64(m[4]) + float64(m[5]) + float64(m[6]) + float64(m[7])) +
+		(float64(m[8]) + float64(m[9]) + float64(m[10]) + float64(m[11])) +
+		(float64(m[12]) + float64(m[13]) + float64(m[14]) + float64(m[15]))
+	return s-s == 0
 }
 
 func firstNonFiniteMat4(m *math3d.Mat4) int {

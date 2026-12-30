@@ -409,22 +409,27 @@ func (u *PointShadowAtlasUniform) Encode(dst []byte) []byte {
 //
 // Create it once when the GPU device is ready (Retained: true survives device loss), call [PointShadowAtlas.Update] with the active shadowed point lights, record casters for each (tile, face) between [PointShadowAtlas.BeginTileFacePass] and pass.End(), and bind [PointShadowAtlas.BindGroup] at [LocalShadowGroup] when drawing with [NewLitPBRPointShadowAtlasPipeline]. Its resources belong to the [*core.Scope] passed to [NewPointShadowAtlas].
 type PointShadowAtlas struct {
-	cfg           PointShadowConfig
-	maxLights     uint32
-	gridCols      uint32
-	gridRows      uint32
-	atlasW        uint32
-	atlasH        uint32
-	res           localShadowResources
-	uniforms      PointShadowAtlasUniform
-	faceViewProj  [MaxShadowedPointLights][PointShadowFaceCount]math3d.Mat4
-	updated       bool
-	passDev       *gpu.Device
-	activeTile    uint32
-	activeFace    gpu.CubeFace
-	tileFaceSlot  [MaxShadowedPointLights][PointShadowFaceCount]uint32
-	uniformBytes  [PointShadowAtlasUniformSize]byte
-	casterScratch [localShadowCasterDataSize]byte
+	cfg                  PointShadowConfig
+	maxLights            uint32
+	gridCols             uint32
+	gridRows             uint32
+	atlasW               uint32
+	atlasH               uint32
+	res                  localShadowResources
+	uniforms             PointShadowAtlasUniform
+	faceViewProj         [MaxShadowedPointLights][PointShadowFaceCount]math3d.Mat4
+	updated              bool
+	passDev              *gpu.Device
+	activeTile           uint32
+	activeFace           gpu.CubeFace
+	tileFaceSlot         [MaxShadowedPointLights][PointShadowFaceCount]uint32
+	tileFacePassLabels   [MaxShadowedPointLights][PointShadowFaceCount]string
+	tileFaceMarkerLabels [MaxShadowedPointLights][PointShadowFaceCount]string
+	uniformDev           *gpu.Device
+	uniformValid         bool
+	uniformUploaded      [PointShadowAtlasUniformSize]byte
+	uniformBytes         [PointShadowAtlasUniformSize]byte
+	casterScratch        [localShadowCasterDataSize]byte
 }
 
 // NewPointShadowAtlas creates a multi-point Depth32Float shadow atlas and its GPU resources scoped to cx. cfg.MaxLights (default [MaxShadowedPointLights]) controls the atlas capacity: 1 light allocates a 3x2 face atlas, 2 lights a 6x2 atlas, and 3-4 lights a 6x4 atlas.
@@ -458,7 +463,7 @@ func NewPointShadowAtlas(cx *core.Scope, dev *gpu.Device, cfg PointShadowConfig)
 	if err != nil {
 		return nil, err
 	}
-	return &PointShadowAtlas{
+	a := &PointShadowAtlas{
 		cfg:       n,
 		maxLights: maxLights,
 		gridCols:  gridCols,
@@ -466,7 +471,14 @@ func NewPointShadowAtlas(cx *core.Scope, dev *gpu.Device, cfg PointShadowConfig)
 		atlasW:    atlasW,
 		atlasH:    atlasH,
 		res:       res,
-	}, nil
+	}
+	for t := range MaxShadowedPointLights {
+		for f := range PointShadowFaceCount {
+			a.tileFacePassLabels[t][f] = fmt.Sprintf("%s.t%d.f%d", n.Label, t, f)
+			a.tileFaceMarkerLabels[t][f] = fmt.Sprintf("render3d.shadow.point_atlas.t%d.f%d", t, f)
+		}
+	}
+	return a, nil
 }
 
 // Update computes the six face projections for up to [PointShadowAtlas.MaxLights] point lights and writes the uniform buffer on dev without heap allocations.
@@ -505,7 +517,13 @@ func (a *PointShadowAtlas) UpdateUniform(dev *gpu.Device, u PointShadowAtlasUnif
 	}
 	a.uniforms = u
 	a.updated = true
-	dev.WriteBuffer(a.res.uniformBuf, 0, a.uniforms.Encode(a.uniformBytes[:]))
+	encoded := a.uniforms.Encode(a.uniformBytes[:])
+	if !a.uniformValid || a.uniformDev != dev || a.uniformBytes != a.uniformUploaded {
+		dev.WriteBuffer(a.res.uniformBuf, 0, encoded)
+		a.uniformUploaded = a.uniformBytes
+		a.uniformDev = dev
+		a.uniformValid = true
+	}
 	return nil
 }
 
@@ -660,7 +678,7 @@ func (a *PointShadowAtlas) BeginTileFacePass(dev *gpu.Device, target ShadowPassT
 		loadOp = gpu.LoadClear
 	}
 	pass := target.BeginRenderPass(gpu.RenderPassDesc{
-		Label: fmt.Sprintf("%s.t%d.f%d", a.cfg.Label, tile, face),
+		Label: a.tileFacePassLabels[tile][face],
 		DepthStencil: &gpu.DepthStencilAttachment{
 			Texture:      a.res.rt.Depth,
 			DepthLoadOp:  loadOp,
@@ -671,7 +689,7 @@ func (a *PointShadowAtlas) BeginTileFacePass(dev *gpu.Device, target ShadowPassT
 	if pass == nil {
 		return nil
 	}
-	insertPassDebugMarker(pass, fmt.Sprintf("render3d.shadow.point_atlas.t%d.f%d", tile, face))
+	insertPassDebugMarker(pass, a.tileFaceMarkerLabels[tile][face])
 	a.passDev = dev
 	a.activeTile = tile
 	a.activeFace = face

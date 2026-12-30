@@ -135,6 +135,8 @@ func (a *Assets) forget() {
 	a.primCacheGen++
 	clear(a.gltfPrimMeshes)
 	clear(a.gltfPrimInflight)
+	clear(a.gltfPrimMorphMeshes)
+	clear(a.gltfPrimMorphInflight)
 	clear(a.gltfPrimSkins)
 	clear(a.gltfSkinLoss)
 	clear(a.gltfSkinBindBounds)

@@ -670,7 +670,8 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	}
 	jobs, runs := r.skinJobs[:0], r.skinRuns[:0]
 	clear(r.lodGroupBoxes)
-	var sharedJoints []math3d.Mat4
+	sharedJoints := r.skinJointScratch[:0]
+	defer func() { r.skinJointScratch = sharedJoints[:0] }()
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		if len(he.skinnedRuns) == 0 {
@@ -998,19 +999,41 @@ func skinReach(s *partSkinState, p *Part, mm *render3d.MorphMesh, weights []floa
 
 // jointRestBounds appends to dst, indexed by joint, the box of the positions in rest that ps gives each joint a non-zero normalized weight over (render3d.NormalizeSkinWeights, as render3d.SkinVertex weighs them), and reports whether every such weight is positive.
 func jointRestBounds(dst []math3d.AABB, rest []math3d.Vec3, ps *PartSkin) ([]math3d.AABB, bool) {
-	for i, p := range rest {
-		if i >= len(ps.Joints) || i >= len(ps.Weights) {
-			break
+	n := min(len(rest), min(len(ps.Joints), len(ps.Weights)))
+	preNorm := ps.normalized
+	for i := range n {
+		p := rest[i]
+		w := ps.Weights[i]
+		if !preNorm {
+			w = render3d.NormalizeSkinWeights(w)
 		}
-		w := render3d.NormalizeSkinWeights(ps.Weights[i])
-		for k, wk := range [4]float32{w.X, w.Y, w.Z, w.W} {
-			if wk == 0 {
-				continue
+		if w.X < 0 || w.Y < 0 || w.Z < 0 || w.W < 0 {
+			return dst, false
+		}
+		js := ps.Joints[i]
+		if w.X != 0 {
+			j := int(js[0])
+			for len(dst) <= j {
+				dst = append(dst, math3d.AABBEmpty())
 			}
-			if wk < 0 {
-				return dst, false
+			dst[j] = dst[j].ExpandPoint(p)
+		}
+		if w.Y != 0 {
+			j := int(js[1])
+			for len(dst) <= j {
+				dst = append(dst, math3d.AABBEmpty())
 			}
-			j := int(ps.Joints[i][k])
+			dst[j] = dst[j].ExpandPoint(p)
+		}
+		if w.Z != 0 {
+			j := int(js[2])
+			for len(dst) <= j {
+				dst = append(dst, math3d.AABBEmpty())
+			}
+			dst[j] = dst[j].ExpandPoint(p)
+		}
+		if w.W != 0 {
+			j := int(js[3])
 			for len(dst) <= j {
 				dst = append(dst, math3d.AABBEmpty())
 			}

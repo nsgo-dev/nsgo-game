@@ -1319,17 +1319,40 @@ type CascadedShadowMap struct {
 	cutout    *shadowCutoutCasters
 	custom    *shadowCustomCasters
 	// curPipe is the pipeline the open cascade pass has set and activeCascade its cascade, whose group the pass binds again after switching pipelines.
-	curPipe       *gpu.Pipeline
-	activeCascade int
+	curPipe        *gpu.Pipeline
+	curMesh        *GPUMesh
+	curColoredMesh *GPUColoredMesh
+	activeCascade  int
 
 	frame        CSMFrame
 	atlasCleared bool
+
+	uniformDev      *gpu.Device
+	uniformValid    bool
+	uniformUploaded [CSMUniformSize]byte
+	cascadeValid    [MaxCascades]bool
+	cascadeUploaded [MaxCascades]math3d.Mat4
+
+	slotDev   *gpu.Device
+	slotKind  []uint8
+	slotModel []math3d.Mat4
 
 	uniformScratch [CSMUniformSize]byte
 	matScratch     [64]byte
 	cutoutScratch  [csmCutoutCasterSize]byte
 	tracked        trackedResourceSet
 }
+
+const (
+	csmSlotEmpty uint8 = iota
+	csmSlotMat4
+	csmSlotOther
+)
+
+var (
+	csmCascadePassLabels   = [MaxCascades]string{"csm cascade 0", "csm cascade 1", "csm cascade 2", "csm cascade 3"}
+	csmCascadeMarkerLabels = [MaxCascades]string{"render3d.shadow.cascade.0", "render3d.shadow.cascade.1", "render3d.shadow.cascade.2", "render3d.shadow.cascade.3"}
+)
 
 // csmCutoutSlotKey identifies a cutout caster's slot: its model matrix and its encoded [ShadowCutout] block.
 type csmCutoutSlotKey struct {
@@ -1364,6 +1387,8 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 		maxCasters:  nCfg.MaxCasters,
 		casterSlot:  1,
 		casterSlots: make(map[math3d.Mat4]uint32),
+		slotKind:    make([]uint8, nCfg.MaxCasters),
+		slotModel:   make([]math3d.Mat4, nCfg.MaxCasters),
 	}
 	cleanup := func() {
 		_ = c.Close()
@@ -1569,7 +1594,11 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 
 	// Populate a valid initial frame so the uniform buffer starts well-defined.
 	c.frame = FitCascades(math3d.Mat4Identity(), math3d.Perspective(math3d.DegToRad(60), 1, 0.1, 100), 0.1, 100, math3d.Vec3{Y: -1}, nCfg)
-	dev.WriteBuffer(c.uniformBuf, 0, c.frame.EncodeUniforms(c.uniformScratch[:]))
+	encoded := c.frame.EncodeUniforms(c.uniformScratch[:])
+	dev.WriteBuffer(c.uniformBuf, 0, encoded)
+	c.uniformDev = dev
+	c.uniformUploaded = c.uniformScratch
+	c.uniformValid = true
 	return c, nil
 }
 
@@ -1594,17 +1623,31 @@ func (c *CascadedShadowMap) Update(dev *gpu.Device, frame CSMFrame) error {
 	}
 	c.dev = dev
 	c.frame = frame
-	c.casterSlot = 1
-	clear(c.casterSlots)
-	clear(c.cutoutSlots)
+	if c.casterSlot > 1 {
+		c.casterSlot = 1
+		clear(c.casterSlots)
+		clear(c.cutoutSlots)
+	}
 	c.cutout.resetClipSlots()
 	c.atlasCleared = false
 
-	dev.WriteBuffer(c.uniformBuf, 0, c.frame.EncodeUniforms(c.uniformScratch[:]))
-	for i := range frame.CascadeCount {
-		encodeMat4Into(c.matScratch[:], frame.Cascades[i].LightViewProj)
-		dev.WriteBuffer(c.cascadeBufs[i], 0, c.matScratch[:])
+	encoded := c.frame.EncodeUniforms(c.uniformScratch[:])
+	sameDev := c.uniformDev == dev
+	if !sameDev || !c.uniformValid || c.uniformScratch != c.uniformUploaded {
+		dev.WriteBuffer(c.uniformBuf, 0, encoded)
+		c.uniformUploaded = c.uniformScratch
+		c.uniformValid = true
 	}
+	for i := range frame.CascadeCount {
+		lvp := frame.Cascades[i].LightViewProj
+		if !sameDev || !c.cascadeValid[i] || c.cascadeUploaded[i] != lvp {
+			encodeMat4Into(c.matScratch[:], lvp)
+			dev.WriteBuffer(c.cascadeBufs[i], 0, c.matScratch[:])
+			c.cascadeUploaded[i] = lvp
+			c.cascadeValid[i] = true
+		}
+	}
+	c.uniformDev = dev
 	return nil
 }
 
@@ -1621,7 +1664,7 @@ func (c *CascadedShadowMap) BeginCascadePass(enc RenderPassStarter, cascadeIdx i
 		c.atlasCleared = true
 	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
-		Label: fmt.Sprintf("csm cascade %d", cascadeIdx),
+		Label: csmCascadePassLabels[cascadeIdx],
 		DepthStencil: &gpu.DepthStencilAttachment{
 			Texture:      c.rt.Depth,
 			DepthLoadOp:  loadOp,
@@ -1629,13 +1672,15 @@ func (c *CascadedShadowMap) BeginCascadePass(enc RenderPassStarter, cascadeIdx i
 			ClearDepth:   1.0,
 		},
 	})
-	insertPassDebugMarker(pass, fmt.Sprintf("render3d.shadow.cascade.%d", cascadeIdx))
+	insertPassDebugMarker(pass, csmCascadeMarkerLabels[cascadeIdx])
 	vp := c.frame.Cascades[cascadeIdx].Viewport
 	pass.SetViewport(vp[0], vp[1], vp[2], vp[3], 0, 1)
 	pass.SetScissor(int32(vp[0]), int32(vp[1]), int32(vp[2]), int32(vp[3]))
 	pass.SetPipeline(c.depthPipe)
 	pass.SetBindGroup(0, c.cascadeGroups[cascadeIdx])
 	c.curPipe = c.depthPipe
+	c.curMesh = nil
+	c.curColoredMesh = nil
 	c.activeCascade = cascadeIdx
 	return pass
 }
@@ -1648,6 +1693,8 @@ func (c *CascadedShadowMap) setCasterPipeline(pass *gpu.RenderPass, pipe *gpu.Pi
 	pass.SetPipeline(pipe)
 	pass.SetBindGroup(0, c.cascadeGroups[c.activeCascade])
 	c.curPipe = pipe
+	c.curMesh = nil
+	c.curColoredMesh = nil
 }
 
 // setDepthPipeline sets the vertex-only depth pipeline again after a cutout or colored caster switched pass to its own, binding the active cascade's group with it.
@@ -1665,9 +1712,20 @@ func (c *CascadedShadowMap) allocCasterSlot(model math3d.Mat4) (uint32, bool) {
 	if c.casterSlot >= c.maxCasters || c.dev == nil {
 		return 0, false
 	}
-	encodeMat4Into(c.matScratch[:], model)
-	byteOff := uint64(c.casterSlot) * c.casterStride
-	c.dev.WriteBuffer(c.casterBuf, byteOff, c.matScratch[:])
+	slot := c.casterSlot
+	byteOff := uint64(slot) * c.casterStride
+	if c.slotDev != c.dev || slot >= len(c.slotKind) || c.slotKind[slot] != csmSlotMat4 || c.slotModel[slot] != model {
+		encodeMat4Into(c.matScratch[:], model)
+		c.dev.WriteBuffer(c.casterBuf, byteOff, c.matScratch[:])
+		if c.slotDev != c.dev {
+			clear(c.slotKind)
+			c.slotDev = c.dev
+		}
+		if slot < len(c.slotKind) {
+			c.slotKind[slot] = csmSlotMat4
+			c.slotModel[slot] = model
+		}
+	}
 	off := uint32(byteOff)
 	c.casterSlot++
 	if finiteMat4(model) {
@@ -1689,7 +1747,16 @@ func (c *CascadedShadowMap) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, mode
 	}
 	c.setDepthPipeline(pass)
 	pass.SetBindGroup(1, c.casterGroup, dynOffset)
-	mesh.Draw(pass)
+	if c.curMesh != mesh {
+		mesh.Bind(pass)
+		c.curMesh = mesh
+		c.curColoredMesh = nil
+	}
+	if mesh.indices != nil {
+		pass.DrawIndexed(mesh.indexCount, 0, 0)
+	} else {
+		pass.Draw(mesh.vertexCount, 0)
+	}
 	return true
 }
 
@@ -1708,7 +1775,16 @@ func (c *CascadedShadowMap) DrawColoredCaster(pass *gpu.RenderPass, mesh *GPUCol
 	}
 	c.setCasterPipeline(pass, pipe)
 	pass.SetBindGroup(1, c.casterGroup, dynOffset)
-	mesh.Draw(pass)
+	if c.curColoredMesh != mesh {
+		mesh.Bind(pass)
+		c.curColoredMesh = mesh
+		c.curMesh = nil
+	}
+	if mesh.Indexed() {
+		pass.DrawIndexed(mesh.IndexCount(), 0, 0)
+	} else {
+		pass.Draw(mesh.VertexCount(), 0)
+	}
 	return true
 }
 
@@ -1726,7 +1802,8 @@ func (c *CascadedShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCu
 		return false
 	}
 	prev := c.curPipe
-	byteOff := uint64(c.casterSlot) * c.casterStride
+	slot := c.casterSlot
+	byteOff := uint64(slot) * c.casterStride
 	if ok {
 		byteOff = uint64(off)
 	}
@@ -1740,6 +1817,9 @@ func (c *CascadedShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCu
 		encodeMat4Into(c.cutoutScratch[:64], model)
 		copy(c.cutoutScratch[64:], key.cutout[:])
 		c.dev.WriteBuffer(c.casterBuf, byteOff, c.cutoutScratch[:])
+		if slot < len(c.slotKind) {
+			c.slotKind[slot] = csmSlotOther
+		}
 		c.casterSlot++
 		if finiteMat4(model) {
 			if c.cutoutSlots == nil {
@@ -1748,6 +1828,8 @@ func (c *CascadedShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCu
 			c.cutoutSlots[key] = uint32(byteOff)
 		}
 	}
+	c.curMesh = nil
+	c.curColoredMesh = nil
 	mesh.Draw(pass)
 	return true
 }
@@ -1762,12 +1844,18 @@ func (c *CascadedShadowMap) DrawCustomCaster(pass *gpu.RenderPass, cc CustomCast
 	if c.casterSlot >= c.maxCasters || c.activeCascade < 0 || c.activeCascade >= c.frame.CascadeCount {
 		return false
 	}
-	offset := uint64(c.casterSlot) * c.casterStride
+	slot := c.casterSlot
+	offset := uint64(slot) * c.casterStride
 	cam := lightCamera(c.frame.Cascades[c.activeCascade].LightViewProj, directionalLightEye(c.frame.LightDir))
 	if !c.custom.bind(c.dev, pass, &c.curPipe, cc, mode, false, offset, cam) {
 		return false
 	}
+	if slot < len(c.slotKind) {
+		c.slotKind[slot] = csmSlotOther
+	}
 	c.casterSlot++
+	c.curMesh = nil
+	c.curColoredMesh = nil
 	drawMeshWithInputs(pass, cc.Mesh, cc.Inputs)
 	return true
 }
@@ -1779,6 +1867,8 @@ func (c *CascadedShadowMap) DrawCasterGroup(pass *gpu.RenderPass, mesh *GPUMesh,
 	}
 	c.setDepthPipeline(pass)
 	pass.SetBindGroup(1, modelGroup, dynamicOffsets...)
+	c.curMesh = nil
+	c.curColoredMesh = nil
 	mesh.Draw(pass)
 }
 
@@ -1937,6 +2027,11 @@ func (c *CascadedShadowMap) Close() error {
 	if c == nil {
 		return nil
 	}
+	c.uniformValid = false
+	c.uniformDev = nil
+	c.cascadeValid = [MaxCascades]bool{}
+	c.slotDev = nil
+	clear(c.slotKind)
 	c.tracked.release()
 	var errs []error
 	closeIf := func(cl interface{ Close() error }) {
@@ -2050,10 +2145,5 @@ func encodeMat4Into(dst []byte, m math3d.Mat4) {
 
 // finiteMat4 reports whether every element of m is finite, so it can serve as a map key that compares equal to itself.
 func finiteMat4(m math3d.Mat4) bool {
-	for _, v := range m {
-		if !finite(v) {
-			return false
-		}
-	}
-	return true
+	return mat4AllFinite(&m)
 }

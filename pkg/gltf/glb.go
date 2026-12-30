@@ -55,6 +55,64 @@ func releaseGLBJSONBuf(bp *[]byte) {
 	glbJSONBufPool.Put(bp)
 }
 
+var glbBinPoolLimits = [...]int{
+	64 << 10,
+	256 << 10,
+	1 << 20,
+	4 << 20,
+	16 << 20,
+	32 << 20,
+}
+
+const maxPooledGLBBinBytes = 32 << 20
+
+var glbBinBufPools [len(glbBinPoolLimits)]sync.Pool
+
+func glbBinPoolBucket(n int) int {
+	for i, lim := range glbBinPoolLimits {
+		if n <= lim {
+			return i
+		}
+	}
+	return -1
+}
+
+func acquireGLBBinBuf(n int) (*[]byte, []byte) {
+	if n <= 0 {
+		return nil, make([]byte, 0)
+	}
+	b := glbBinPoolBucket(n)
+	if b < 0 {
+		return nil, make([]byte, n)
+	}
+	if v := glbBinBufPools[b].Get(); v != nil {
+		bp := v.(*[]byte)
+		buf := *bp
+		if cap(buf) >= n {
+			buf = buf[:n]
+			*bp = buf
+			return bp, buf
+		}
+	}
+	buf := make([]byte, n, glbBinPoolLimits[b])
+	bp := new([]byte)
+	*bp = buf
+	return bp, buf
+}
+
+func releaseGLBBinBuf(bp *[]byte) {
+	if bp == nil {
+		return
+	}
+	c := cap(*bp)
+	b := glbBinPoolBucket(c)
+	if b < 0 || c > maxPooledGLBBinBytes {
+		return
+	}
+	*bp = (*bp)[:0]
+	glbBinBufPools[b].Put(bp)
+}
+
 const (
 	glbMagic     uint32 = 0x46546C67 // "glTF"
 	glbVersion2  uint32 = 2
@@ -164,31 +222,31 @@ func parseGLB(data []byte) (jsonChunk []byte, binChunk []byte, err error) {
 	return jsonChunk, binChunk, nil
 }
 
-// readGLBFromFS streams a GLB container directly from fsys into separate JSON and BIN buffers so the JSON chunk and any unknown trailing chunks are not kept pinned by Document.Buffers[0].Data after loading. Returns handled=false if the file cannot be stat-sized and callers should fall back to fs.ReadFile.
-func readGLBFromFS(fsys fs.FS, cleanPath string) (jsonChunk []byte, jsonBuf *[]byte, binChunk []byte, handled bool, errFix string, err error) {
+// readGLBFromFS streams a GLB container directly from fsys into separate JSON and BIN buffers so the JSON chunk and any unknown trailing chunks are not kept pinned by Document.Buffers[0].Data after loading. When poolBin is true, the BIN chunk is read into a bounded pooled scratch buffer returned in binBuf so callers that compact Document.Buffers can release it back to the pool. Returns handled=false if the file cannot be stat-sized and callers should fall back to fs.ReadFile.
+func readGLBFromFS(fsys fs.FS, cleanPath string, poolBin bool) (jsonChunk []byte, jsonBuf *[]byte, binChunk []byte, binBuf *[]byte, handled bool, errFix string, err error) {
 	const fixOpen = "check that the model exists at this path and can be read"
 	f, err := fsys.Open(cleanPath)
 	if err != nil {
-		return nil, nil, nil, true, fixOpen, err
+		return nil, nil, nil, nil, true, fixOpen, err
 	}
 	defer f.Close()
 
 	info, statErr := f.Stat()
 	if statErr != nil || info.Size() < 0 {
-		return nil, nil, nil, false, "", nil
+		return nil, nil, nil, nil, false, "", nil
 	}
 	fileSize := uint64(info.Size())
 
 	var hdr [glbHeaderLen]byte
 	n, readErr := io.ReadFull(f, hdr[:])
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return nil, nil, nil, true, fixOpen, readErr
+		return nil, nil, nil, nil, true, fixOpen, readErr
 	}
 	if n < glbHeaderLen {
 		if err := glbFileError(hdr[:n]); err != nil {
-			return nil, nil, nil, true, fixNotGLB, err
+			return nil, nil, nil, nil, true, fixNotGLB, err
 		}
-		return nil, nil, nil, true, fixNotGLB, truncatedGLBError(hdr[:n])
+		return nil, nil, nil, nil, true, fixNotGLB, truncatedGLBError(hdr[:n])
 	}
 	if !isGLB(hdr[:]) {
 		// Read a small prefix so Git LFS pointers (~130 B) are recognized without reading an entire non-GLB file.
@@ -199,81 +257,90 @@ func readGLBFromFS(fsys fs.FS, cleanPath string) (jsonChunk []byte, jsonBuf *[]b
 			m, _ := io.ReadFull(f, sample[glbHeaderLen:])
 			sample = sample[:glbHeaderLen+m]
 		}
-		return nil, nil, nil, true, fixNotGLB, glbFileError(sample)
+		return nil, nil, nil, nil, true, fixNotGLB, glbFileError(sample)
 	}
 
 	version := binary.LittleEndian.Uint32(hdr[4:8])
 	if version != glbVersion2 {
-		return nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: unsupported GLB version %d", version)
+		return nil, nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: unsupported GLB version %d", version)
 	}
 	totalLen := uint64(binary.LittleEndian.Uint32(hdr[8:12]))
 	if totalLen < glbHeaderLen || totalLen > fileSize {
-		return nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: invalid GLB length %d (data size %d)", totalLen, fileSize)
+		return nil, nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: invalid GLB length %d (data size %d)", totalLen, fileSize)
 	}
 
 	offset := uint64(glbHeaderLen)
 	chunkIndex := 0
 	chHdr := hdr[:glbChunkHdr]
+	releaseAll := func() {
+		releaseGLBJSONBuf(jsonBuf)
+		releaseGLBBinBuf(binBuf)
+	}
 	for offset < totalLen {
 		if totalLen-offset < glbChunkHdr {
-			releaseGLBJSONBuf(jsonBuf)
-			return nil, nil, nil, true, fixGLTF, errors.New("gltf: truncated GLB chunk header")
+			releaseAll()
+			return nil, nil, nil, nil, true, fixGLTF, errors.New("gltf: truncated GLB chunk header")
 		}
 		if _, err := io.ReadFull(f, chHdr); err != nil {
-			releaseGLBJSONBuf(jsonBuf)
+			releaseAll()
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return nil, nil, nil, true, fixGLTF, errors.New("gltf: truncated GLB chunk header")
+				return nil, nil, nil, nil, true, fixGLTF, errors.New("gltf: truncated GLB chunk header")
 			}
-			return nil, nil, nil, true, fixOpen, err
+			return nil, nil, nil, nil, true, fixOpen, err
 		}
 		chunkLen := uint64(binary.LittleEndian.Uint32(chHdr[0:4]))
 		chunkType := binary.LittleEndian.Uint32(chHdr[4:8])
 		offset += glbChunkHdr
 
 		if chunkLen%4 != 0 {
-			releaseGLBJSONBuf(jsonBuf)
-			return nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: GLB chunk %d length %d is not 4-byte aligned", chunkIndex, chunkLen)
+			releaseAll()
+			return nil, nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: GLB chunk %d length %d is not 4-byte aligned", chunkIndex, chunkLen)
 		}
 		if chunkLen > totalLen-offset {
-			releaseGLBJSONBuf(jsonBuf)
-			return nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: GLB chunk %d length %d exceeds remaining %d bytes", chunkIndex, chunkLen, totalLen-offset)
+			releaseAll()
+			return nil, nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: GLB chunk %d length %d exceeds remaining %d bytes", chunkIndex, chunkLen, totalLen-offset)
 		}
 		offset += chunkLen
 
 		switch {
 		case chunkIndex == 0:
 			if chunkType != glbChunkJSON {
-				return nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: first GLB chunk must be JSON (0x%08x), got 0x%08x", glbChunkJSON, chunkType)
+				return nil, nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: first GLB chunk must be JSON (0x%08x), got 0x%08x", glbChunkJSON, chunkType)
 			}
 			jsonBuf, jsonChunk = acquireGLBJSONBuf(int(chunkLen))
 			if _, err := io.ReadFull(f, jsonChunk); err != nil {
-				releaseGLBJSONBuf(jsonBuf)
-				return nil, nil, nil, true, fixOpen, err
+				releaseAll()
+				return nil, nil, nil, nil, true, fixOpen, err
 			}
 		case chunkType == glbChunkJSON:
-			releaseGLBJSONBuf(jsonBuf)
-			return nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: GLB chunk %d is a second JSON chunk", chunkIndex)
+			releaseAll()
+			return nil, nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: GLB chunk %d is a second JSON chunk", chunkIndex)
 		case chunkType == glbChunkBIN:
 			if chunkIndex != 1 {
-				releaseGLBJSONBuf(jsonBuf)
-				return nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: GLB BIN chunk must be the second chunk, found at %d", chunkIndex)
+				releaseAll()
+				return nil, nil, nil, nil, true, fixGLTF, fmt.Errorf("gltf: GLB BIN chunk must be the second chunk, found at %d", chunkIndex)
 			}
-			binChunk = make([]byte, chunkLen)
+			if poolBin {
+				binBuf, binChunk = acquireGLBBinBuf(int(chunkLen))
+			} else {
+				binChunk = make([]byte, chunkLen)
+			}
 			if _, err := io.ReadFull(f, binChunk); err != nil {
-				releaseGLBJSONBuf(jsonBuf)
-				return nil, nil, nil, true, fixOpen, err
+				releaseAll()
+				return nil, nil, nil, nil, true, fixOpen, err
 			}
 		default:
 			if _, err := io.CopyN(io.Discard, f, int64(chunkLen)); err != nil {
-				releaseGLBJSONBuf(jsonBuf)
-				return nil, nil, nil, true, fixOpen, err
+				releaseAll()
+				return nil, nil, nil, nil, true, fixOpen, err
 			}
 		}
 		chunkIndex++
 	}
 
 	if jsonChunk == nil {
-		return nil, nil, nil, true, fixGLTF, errors.New("gltf: GLB missing JSON chunk")
+		releaseAll()
+		return nil, nil, nil, nil, true, fixGLTF, errors.New("gltf: GLB missing JSON chunk")
 	}
-	return jsonChunk, jsonBuf, binChunk, true, "", nil
+	return jsonChunk, jsonBuf, binChunk, binBuf, true, "", nil
 }

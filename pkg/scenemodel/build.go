@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
@@ -748,6 +749,11 @@ type Part struct {
 	// meshBounds caches Mesh.Bounds() when known from a cached glTF primitive so attach() skips rescanning vertices.
 	meshBounds    math3d.AABB
 	hasMeshBounds bool
+	// sharedMorphMesh is true while this morphed part shares its zero-weight base
+	// MeshID, meshKey, and immutable *render3d.MorphMesh template across instances;
+	// the first non-zero SetMorphWeights materializes a unique MeshID and private
+	// MorphMesh copy lazily.
+	sharedMorphMesh bool
 }
 
 // PartVariant is the material a [Part] draws with under one KHR_materials_variants variant. It reads the part's UVs, which follow the base color texture of the part's own Material.
@@ -814,6 +820,9 @@ type Drawable struct {
 	morphWeights []float32
 	// morphGen increments whenever morphWeights changes so any Renderer holding this drawable syncs its GPUMorphMesh.
 	morphGen uint64
+	// owner links back to the Built scene that created d so lazy copy-on-write
+	// morph materialization can allocate a valid unique MeshID below owner.Meshes.
+	owner *Built
 }
 
 // EffectiveLightLayer returns d.LightMask when non-zero, otherwise render3d.EffectiveLayer(d.Node.Layer).
@@ -909,9 +918,39 @@ func (d *Drawable) SetMorphWeights(weights []float32) error {
 			d.morphWeights[i] = 0
 		}
 	}
+	if anyNonZero(d.morphWeights) {
+		d.materializeSharedMorphMeshes()
+	}
 	d.morphGen++
 	d.syncMorphColliderAndBounds()
 	return nil
+}
+
+// materializeSharedMorphMeshes performs copy-on-write detachment for parts that
+// initially shared a zero-weight morphed primitive's MeshID, meshKey, and
+// immutable *render3d.MorphMesh template.
+func (d *Drawable) materializeSharedMorphMeshes() {
+	for i := range d.Parts {
+		p := &d.Parts[i]
+		if !p.sharedMorphMesh {
+			continue
+		}
+		p.sharedMorphMesh = false
+		p.meshKey = meshKey{}
+		if d.owner != nil {
+			p.MeshID = d.owner.allocRuntimeMeshID()
+		}
+		if p.morph != nil {
+			mmCopy := *p.morph
+			mmCopy.Weights = slices.Clone(p.morph.Weights)
+			p.morph = &mmCopy
+		}
+		if len(p.LODs) > 0 {
+			p.LODs[0].MeshID = p.MeshID
+			p.LODs[0].meshKey = meshKey{}
+			p.LODs[0].morph = p.morph
+		}
+	}
 }
 
 // MorphTarget is a named shape key for Drawable.SetMorphTargets: per-vertex deltas added to a part's Mesh, scaled by the target's weight.
@@ -1492,6 +1531,19 @@ type Built struct {
 	// onStepParticles is optionally set by a Renderer bound to this Built so Built.StepParticles also steps fire-and-forget spawned emitters.
 	onStepParticles      func(time.Duration)
 	onStepParticlesOwner *Renderer
+	// meshIDMu guards lazy MeshID allocation from Built.Meshes during copy-on-write morph materialization.
+	// Stored as a pointer so shallow copies of Built (e.g. shadow catcher setup) never copy a sync.Mutex value.
+	meshIDMu *sync.Mutex
+}
+
+func (b *Built) allocRuntimeMeshID() uint32 {
+	if b.meshIDMu != nil {
+		b.meshIDMu.Lock()
+		defer b.meshIDMu.Unlock()
+	}
+	id := uint32(b.Meshes)
+	b.Meshes++
+	return id
 }
 
 // Build builds doc's layers and objects into a 3D node tree under parent, as sceneformat.BuildNodes3D does, and gives every object that names a look its geometry and material:
@@ -1550,7 +1602,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	} else {
 		modelsMap = make(map[string]*Model)
 	}
-	b := newBuilder(&Built{Nodes3D: *nodes, Models: modelsMap, Drawables: drawables, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, Render: doc.Render.Clone(), models: models, dataLayers: dl}, models)
+	b := newBuilder(&Built{Nodes3D: *nodes, Models: modelsMap, Drawables: drawables, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, Render: doc.Render.Clone(), models: models, dataLayers: dl, meshIDMu: new(sync.Mutex)}, models)
 	b.physicsLayers = opts.PhysicsLayers
 	b.materialVariants = opts.MaterialVariants
 	if doc.Physics3D != nil && doc.Physics3D.Gravity != nil {
@@ -1722,7 +1774,7 @@ func buildObjectWithOptions(o *sceneformat.ObjectDoc, parent *scene3d.Node, mode
 	if linkErr != nil {
 		return nil, linkErr
 	}
-	b := newBuilder(&Built{Nodes3D: nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), models: models}, models)
+	b := newBuilder(&Built{Nodes3D: nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), models: models, meshIDMu: new(sync.Mutex)}, models)
 	b.physicsLayers = opts.PhysicsLayers
 	b.materialVariants = opts.MaterialVariants
 	b.initCSGIndex(wrapper)
@@ -1887,6 +1939,14 @@ type cachedGLTFPrimMesh struct {
 	mesh        render3d.Mesh
 	bounds      math3d.AABB
 	hasTangents bool
+}
+
+type cachedGLTFPrimMorphMesh struct {
+	mesh             render3d.Mesh
+	mm               *render3d.MorphMesh
+	bounds           math3d.AABB
+	hasTangents      bool
+	hasTangentDeltas bool
 }
 
 // gltfPrimSkinKey identifies a primitive's computed PartSkin for a given glTF skin
@@ -2099,15 +2159,16 @@ type builder struct {
 	fileTexts        map[fileTexKey]*Texture
 	gltfLightmaps    map[gltfLightmapKey]*LightmapTexture
 	simplifiedMeshes map[meshKey]render3d.Mesh
-	// gltfPrimMeshes, gltfPrimSkins, and gltfSkinLoss cache built non-morph primitive meshes
-	// (including their tangent variants), PartSkin influences, and per-primitive
-	// skin influence loss across instances of the same glTF model within one Build.
-	gltfPrimMeshes  map[gltfPrimMeshKey]cachedGLTFPrimMesh
-	gltfPrimSkins   map[gltfPrimSkinKey]*PartSkin
-	gltfSkinLoss    map[gltfPrimKey]render3d.SkinInfluenceLoss
-	primMeshBuilds  uint64
-	primTangentGens uint64
-	primSkinBuilds  uint64
+	// gltfPrimMeshes, gltfPrimMorphMeshes, gltfPrimSkins, and gltfSkinLoss cache built
+	// primitive meshes (including tangent and zero-weight morph templates), PartSkin
+	// influences, and per-primitive skin influence loss across instances within one Build.
+	gltfPrimMeshes      map[gltfPrimMeshKey]cachedGLTFPrimMesh
+	gltfPrimMorphMeshes map[gltfPrimMeshKey]cachedGLTFPrimMorphMesh
+	gltfPrimSkins       map[gltfPrimSkinKey]*PartSkin
+	gltfSkinLoss        map[gltfPrimKey]render3d.SkinInfluenceLoss
+	primMeshBuilds      uint64
+	primTangentGens     uint64
+	primSkinBuilds      uint64
 	// skinBindBounds caches bind-pose local AABBs per (doc, node, skin, mesh) across repeated glTF instances in one Build.
 	skinBindBounds map[skinBindBoundsKey]skinBindBoundsEntry
 	// materialVariants is BuildOptions.MaterialVariants: keep KHR_materials_variants mappings on Part.Variants.
@@ -2662,7 +2723,7 @@ func (b *builder) attach(id string, n *scene3d.Node, parts []Part) *Drawable {
 			copy(morphWeights, parts[i].morph.Weights)
 		}
 	}
-	d := &Drawable{Node: n, Object: id, Parts: parts, MeshName: parts[0].meshName}
+	d := &Drawable{Node: n, Object: id, Parts: parts, MeshName: parts[0].meshName, owner: b.built}
 	if len(morphRawNames) > 0 {
 		d.morphRawNames = morphRawNames
 		d.morphWeights = morphWeights
@@ -3548,10 +3609,12 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 	)
 	if len(gm.Primitives) > 0 && len(gm.Primitives[0].Targets) > 0 {
 		rawNames = gm.MorphTargetNames()
-		resolvedWeights = make([]float32, len(gm.Primitives[0].Targets))
-		copy(resolvedWeights, weights)
-		if len(g.morphWeights) > 0 {
-			applyMorphWeightOverrides(resolvedWeights, rawNames, g.morphWeights, g.matchedMorphKeys)
+		if len(g.morphWeights) > 0 || anyNonZero(weights) {
+			resolvedWeights = make([]float32, len(gm.Primitives[0].Targets))
+			copy(resolvedWeights, weights)
+			if len(g.morphWeights) > 0 {
+				applyMorphWeightOverrides(resolvedWeights, rawNames, g.morphWeights, g.matchedMorphKeys)
+			}
 		}
 	}
 	triPrims := 0
@@ -3661,43 +3724,82 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			}
 		}
 		if len(prim.Targets) > 0 {
-			primWeights := make([]float32, len(prim.Targets))
-			copy(primWeights, resolvedWeights)
-			mesh, colors, mm, err := g.primitiveMorphMesh(prim, uvRef, lmRef, primWeights)
+			cm, err := g.cachedPrimitiveMorphMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, uvSets, &mat)
 			if err != nil {
-				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+				return nil, err
 			}
-			written := prim.Tangents
-			if hasTangentDeltas(mm) {
-				// The morph keeps the written TANGENT with its deltas, and mesh holds it morphed at the initial weights; the part keeps those tangents only when its material samples a tangent-space map, as a part without targets does.
-				written, mesh.Tangents = mesh.Tangents, nil
-			} else if uvRef != nil || len(prim.Normals) == 0 || anyNonZero(primWeights) {
-				written = nil
-			}
-			if !hasTangentDeltas(mm) && !anyNonZero(primWeights) && (needsTangents(&mat) || len(prim.Tangents) > 0) {
-				cachedMesh, _, _, _, err := g.cachedPrimitiveMesh(mi, pi, gm.Name, prim, uvRef, lmRef, uvFrom, uvSets, &mat)
-				if err != nil {
-					return nil, err
+			var (
+				mesh          render3d.Mesh
+				colors        []math3d.Vec4
+				mm            *render3d.MorphMesh
+				meshID        uint32
+				mKey          meshKey
+				meshBounds    math3d.AABB
+				hasMeshBounds bool
+				sharedMorph   bool
+			)
+			if !anyNonZero(resolvedWeights) {
+				// Share the immutable zero-weight base mesh, morph template, bounds, and
+				// canonical MeshID across instances; SetMorphWeights detaches lazily on
+				// the first non-zero weight update.
+				mesh = cm.mesh
+				colors = cm.mesh.LinearColors
+				mm = cm.mm
+				mKey = makeGLTFMeshKey(g.modelPath, g.doc, mi, pi, uvFrom)
+				mKey.tangents = cm.hasTangents
+				mKey.secondUVTangents = cm.hasTangents && tangentUVSet(&mat) == 1
+				meshID = g.meshID(mKey)
+				meshBounds = cm.bounds
+				hasMeshBounds = true
+				sharedMorph = true
+			} else {
+				primWeights := make([]float32, len(prim.Targets))
+				copy(primWeights, resolvedWeights)
+				mmCopy := *cm.mm
+				mmCopy.Weights = primWeights
+				mm = &mmCopy
+				mesh = cm.mm.Base
+				colors = cm.mm.Base.LinearColors
+				pos, norm := evalMorphMeshCPU(mm, primWeights, nil, nil)
+				mesh.Positions = pos
+				if norm != nil {
+					mesh.Normals = norm
 				}
-				mesh.Tangents = cachedMesh.Tangents
-			} else if mesh, _, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
-				return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
+				if len(cm.mm.Base.Tangents) != 0 {
+					mesh.Tangents = render3d.MorphTangents(nil, cm.mm.Base.Tangents, mesh.Normals, mm.Targets, primWeights)
+				}
+				morphMeshSets(&mesh, mm, primWeights)
+				if len(colors) != 0 && hasColorDeltas(mm, 0) {
+					colors = mesh.LinearColors
+				}
+				var written []math3d.Vec4
+				if cm.hasTangentDeltas {
+					written, mesh.Tangents = mesh.Tangents, nil
+				}
+				if mesh, _, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
+					return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
+				}
+				meshID = g.allocUniqueMeshID()
 			}
 			part := Part{
 				Mesh:              mesh,
 				VertexColors:      colors,
-				MeshID:            g.allocUniqueMeshID(),
+				MeshID:            meshID,
 				Material:          mat,
 				MaterialID:        matID,
 				Variants:          variants,
 				droppedVariants:   droppedVariants,
 				Lightmap:          plm,
+				meshKey:           mKey,
 				materialKey:       matKey,
 				materialName:      matName,
 				gltfMatIndexPlus1: gltfMatIdxPlus1,
 				meshName:          gm.Name,
 				morph:             mm,
 				morphRawNames:     rawNames,
+				meshBounds:        meshBounds,
+				hasMeshBounds:     hasMeshBounds,
+				sharedMorphMesh:   sharedMorph,
 			}
 			if skin != nil {
 				if part.Skin, err = g.cachedPrimitiveSkin(mi, pi, prim, skin, len(mesh.Positions)); err != nil {
@@ -3826,6 +3928,82 @@ func (g *gltfObject) cachedPrimitiveMesh(mi, pi int, meshName string, prim *gltf
 	}
 	g.gltfPrimMeshes[pmKey] = entry
 	return entry.mesh, entry.mesh.LinearColors, entry.bounds, entry.hasTangents, nil
+}
+
+// cachedPrimitiveMorphMesh returns the immutable zero-weight morph primitive
+// template (base mesh with tangents, validated MorphMesh with zero weights,
+// rest-pose bounds, and tangent flags), computing it once per unique key within
+// a Build or across Builds sharing an *Assets.
+func (g *gltfObject) cachedPrimitiveMorphMesh(mi, pi int, meshName string, prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, uvFrom int, uvSets gltfUVSets, mat *Material) (cachedGLTFPrimMorphMesh, error) {
+	pmKey := gltfPrimMeshKey{
+		doc:          g.doc,
+		mesh:         mi,
+		prim:         pi,
+		uvFrom:       uvFrom,
+		uvSets:       uvSets,
+		hasLightmap:  lmRef != nil,
+		needTangents: needsTangents(mat),
+	}
+	pmKey.secondUVTangents = pmKey.needTangents && tangentUVSet(mat) == 1
+
+	buildEntry := func() (cachedGLTFPrimMorphMesh, error) {
+		zeroWeights := make([]float32, len(prim.Targets))
+		zeroWeights = zeroWeights[:len(prim.Targets):len(prim.Targets)]
+		mesh, _, mm, err := g.primitiveMorphMesh(prim, uvRef, lmRef, zeroWeights)
+		if err != nil {
+			return cachedGLTFPrimMorphMesh{}, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, meshName, pi, err)
+		}
+		// Keep mm.Weights capacity-capped so shared zero-weight templates cannot be mutated via append.
+		mm.Weights = zeroWeights
+		td := hasTangentDeltas(mm)
+		written := prim.Tangents
+		if td {
+			written, mesh.Tangents = mesh.Tangents, nil
+		} else if uvRef != nil || len(prim.Normals) == 0 {
+			written = nil
+		}
+		var hasTangents bool
+		if !td && (pmKey.needTangents || len(prim.Tangents) > 0) {
+			cachedMesh, _, _, ct, err := g.cachedPrimitiveMesh(mi, pi, meshName, prim, uvRef, lmRef, uvFrom, uvSets, mat)
+			if err != nil {
+				return cachedGLTFPrimMorphMesh{}, err
+			}
+			mesh.Tangents = cachedMesh.Tangents
+			hasTangents = ct
+		} else if mesh, hasTangents, err = withPrimitiveTangents(mesh, mat, written); err != nil {
+			return cachedGLTFPrimMorphMesh{}, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, meshName, pi, err)
+		}
+		var bounds math3d.AABB
+		if len(mesh.Positions) == len(prim.Positions) && !prim.Bounds.Empty() {
+			bounds = prim.Bounds
+		} else {
+			bounds = mesh.Bounds()
+		}
+		return cachedGLTFPrimMorphMesh{
+			mesh:             mesh,
+			mm:               mm,
+			bounds:           bounds,
+			hasTangents:      hasTangents,
+			hasTangentDeltas: td,
+		}, nil
+	}
+
+	if g.assets != nil {
+		c, _, err := g.assets.gltfPrimMorphMesh(pmKey, buildEntry)
+		return c, err
+	}
+	if c, ok := g.gltfPrimMorphMeshes[pmKey]; ok {
+		return c, nil
+	}
+	entry, err := buildEntry()
+	if err != nil {
+		return cachedGLTFPrimMorphMesh{}, err
+	}
+	if g.gltfPrimMorphMeshes == nil {
+		g.gltfPrimMorphMeshes = make(map[gltfPrimMeshKey]cachedGLTFPrimMorphMesh)
+	}
+	g.gltfPrimMorphMeshes[pmKey] = entry
+	return entry, nil
 }
 
 // cachedPrimitiveSkin returns the read-only PartSkin for (doc, mi, pi, skin, count), computing primitiveSkin at most once per unique key during a Build or across Builds sharing an *Assets. Returned Joints and Weights slices are shared read-only across instances; DropUploadedData replaces Part.Skin with a fresh empty &PartSkin{} rather than mutating elements.

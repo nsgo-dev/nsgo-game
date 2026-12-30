@@ -484,17 +484,22 @@ func (u *SpotShadowAtlasUniform) Encode(dst []byte) []byte {
 //
 // Create it once when the GPU device is ready (Retained: true survives device loss), call [SpotShadowAtlas.Update] with the active shadowed spot lights, record casters for each tile between [SpotShadowAtlas.BeginTilePass] and pass.End(), and bind [SpotShadowAtlas.BindGroup] at [LocalShadowGroup] when drawing with [NewLitPBRSpotShadowAtlasPipeline]. Its resources belong to the [*core.Scope] passed to [NewSpotShadowAtlas].
 type SpotShadowAtlas struct {
-	cfg           SpotShadowConfig
-	atlasW        uint32
-	atlasH        uint32
-	res           localShadowResources
-	uniforms      SpotShadowAtlasUniform
-	updated       bool
-	passDev       *gpu.Device
-	activeTile    uint32
-	tileSlot      [MaxShadowedSpotLights]uint32
-	uniformBytes  [SpotShadowAtlasUniformSize]byte
-	casterScratch [localShadowCasterDataSize]byte
+	cfg              SpotShadowConfig
+	atlasW           uint32
+	atlasH           uint32
+	res              localShadowResources
+	uniforms         SpotShadowAtlasUniform
+	updated          bool
+	passDev          *gpu.Device
+	activeTile       uint32
+	tileSlot         [MaxShadowedSpotLights]uint32
+	tilePassLabels   [MaxShadowedSpotLights]string
+	tileMarkerLabels [MaxShadowedSpotLights]string
+	uniformDev       *gpu.Device
+	uniformValid     bool
+	uniformUploaded  [SpotShadowAtlasUniformSize]byte
+	uniformBytes     [SpotShadowAtlasUniformSize]byte
+	casterScratch    [localShadowCasterDataSize]byte
 }
 
 // NewSpotShadowAtlas creates a 2x2 Depth32Float spot shadow atlas and its GPU resources scoped to cx. cfg.Resolution is the width and height of one tile in texels; the atlas texture has size (2 * Resolution) x (2 * Resolution). Invalid configuration, atlas dimensions above MaxTextureDimension2D, or a caster buffer above MaxBufferSize returns an error wrapping [ErrInvalidLocalShadow]; device errors are returned as [gpu.Error].
@@ -520,7 +525,12 @@ func NewSpotShadowAtlas(cx *core.Scope, dev *gpu.Device, cfg SpotShadowConfig) (
 	if err != nil {
 		return nil, err
 	}
-	return &SpotShadowAtlas{cfg: n, atlasW: atlasW, atlasH: atlasH, res: res}, nil
+	a := &SpotShadowAtlas{cfg: n, atlasW: atlasW, atlasH: atlasH, res: res}
+	for t := range MaxShadowedSpotLights {
+		a.tilePassLabels[t] = fmt.Sprintf("%s.tile%d", n.Label, t)
+		a.tileMarkerLabels[t] = fmt.Sprintf("render3d.shadow.spot.tile%d", t)
+	}
+	return a, nil
 }
 
 // Update computes the tile projections for up to [MaxShadowedSpotLights] spot lights (see [NewSpotShadowAtlasUniform]) and writes the uniform buffer on dev without heap allocations.
@@ -538,7 +548,13 @@ func (a *SpotShadowAtlas) Update(dev *gpu.Device, lights []SpotLight) error {
 	a.uniforms = u
 	a.updated = true
 	a.res.cutout.resetClipSlots()
-	dev.WriteBuffer(a.res.uniformBuf, 0, a.uniforms.Encode(a.uniformBytes[:]))
+	encoded := a.uniforms.Encode(a.uniformBytes[:])
+	if !a.uniformValid || a.uniformDev != dev || a.uniformBytes != a.uniformUploaded {
+		dev.WriteBuffer(a.res.uniformBuf, 0, encoded)
+		a.uniformUploaded = a.uniformBytes
+		a.uniformDev = dev
+		a.uniformValid = true
+	}
 	return nil
 }
 
@@ -556,7 +572,13 @@ func (a *SpotShadowAtlas) UpdateUniform(dev *gpu.Device, u SpotShadowAtlasUnifor
 	a.uniforms = u
 	a.updated = true
 	a.res.cutout.resetClipSlots()
-	dev.WriteBuffer(a.res.uniformBuf, 0, a.uniforms.Encode(a.uniformBytes[:]))
+	encoded := a.uniforms.Encode(a.uniformBytes[:])
+	if !a.uniformValid || a.uniformDev != dev || a.uniformBytes != a.uniformUploaded {
+		dev.WriteBuffer(a.res.uniformBuf, 0, encoded)
+		a.uniformUploaded = a.uniformBytes
+		a.uniformDev = dev
+		a.uniformValid = true
+	}
 	return nil
 }
 
@@ -693,7 +715,7 @@ func (a *SpotShadowAtlas) BeginTilePass(dev *gpu.Device, target ShadowPassTarget
 		loadOp = gpu.LoadClear
 	}
 	pass := target.BeginRenderPass(gpu.RenderPassDesc{
-		Label: fmt.Sprintf("%s.tile%d", a.cfg.Label, tile),
+		Label: a.tilePassLabels[tile],
 		DepthStencil: &gpu.DepthStencilAttachment{
 			Texture:      a.res.rt.Depth,
 			DepthLoadOp:  loadOp,
@@ -704,7 +726,7 @@ func (a *SpotShadowAtlas) BeginTilePass(dev *gpu.Device, target ShadowPassTarget
 	if pass == nil {
 		return nil
 	}
-	insertPassDebugMarker(pass, fmt.Sprintf("render3d.shadow.spot.tile%d", tile))
+	insertPassDebugMarker(pass, a.tileMarkerLabels[tile])
 	a.passDev = dev
 	a.activeTile = tile
 	a.tileSlot[tile] = 0

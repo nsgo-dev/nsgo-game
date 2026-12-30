@@ -49,6 +49,8 @@ type PartSkin struct {
 	Joints [][4]uint16
 	// Weights are the four influences' weights per vertex, normalized to sum to 1.
 	Weights []math3d.Vec4
+	// normalized is true when primitiveSkin already validated and normalized every entry of Weights.
+	normalized bool
 }
 
 // ApplyPose sets the Local transform of every joint whose glTF node index (JointNodes) has an entry in pose, such as anim3d.Player.Pose after Seek, and leaves the other joints as they are. Poses from anim3d index glTF nodes, so a pose sampled from the model's own clips applies as is.
@@ -63,47 +65,97 @@ func (s *Skin) ApplyPose(pose anim3d.Pose) {
 	}
 }
 
+// mulAffineMat4 multiplies two 4x4 matrices, using the 36-mul affine fast path
+// when both matrices have bottom row [0, 0, 0, 1] (all TRS and inverse-bind matrices).
+func mulAffineMat4(a, b math3d.Mat4) math3d.Mat4 {
+	if a[3] == 0 && a[7] == 0 && a[11] == 0 && a[15] == 1 &&
+		b[3] == 0 && b[7] == 0 && b[11] == 0 && b[15] == 1 {
+		return math3d.Mat4{
+			a[0]*b[0] + a[4]*b[1] + a[8]*b[2],
+			a[1]*b[0] + a[5]*b[1] + a[9]*b[2],
+			a[2]*b[0] + a[6]*b[1] + a[10]*b[2],
+			0,
+			a[0]*b[4] + a[4]*b[5] + a[8]*b[6],
+			a[1]*b[4] + a[5]*b[5] + a[9]*b[6],
+			a[2]*b[4] + a[6]*b[5] + a[10]*b[6],
+			0,
+			a[0]*b[8] + a[4]*b[9] + a[8]*b[10],
+			a[1]*b[8] + a[5]*b[9] + a[9]*b[10],
+			a[2]*b[8] + a[6]*b[9] + a[10]*b[10],
+			0,
+			a[0]*b[12] + a[4]*b[13] + a[8]*b[14] + a[12],
+			a[1]*b[12] + a[5]*b[13] + a[9]*b[14] + a[13],
+			a[2]*b[12] + a[6]*b[13] + a[10]*b[14] + a[14],
+			1,
+		}
+	}
+	return a.Mul(b)
+}
+
 // JointMatrices appends to dst[:0] each joint's skinning matrix in the space of node at: inverse(at's world) * joint world * inverse bind. They move a skinned vertex from the mesh's bind space to where it draws in at's space, so a mesh drawn at at with these matrices lands where glTF places it, by its joints alone. For a WorldSpace skin (ObjectDoc.Skin), at is ignored and world-space matrices are returned directly, with exact identity when a joint equals its rest world matrix so rest pose introduces no inverse drift. A nil at, or one whose world matrix has no inverse, also gives world-space matrices.
 func (s *Skin) JointMatrices(dst []math3d.Mat4, at *scene3d.Node) []math3d.Mat4 {
 	dst = dst[:0]
 	if s == nil {
 		return dst
 	}
+	n := len(s.Joints)
+	if n == 0 {
+		return dst
+	}
+	dst = slices.Grow(dst, n)[:n]
 	ident := math3d.Mat4Identity()
+	invBind := s.InverseBind
 	if s.WorldSpace {
+		restWorld := s.restWorld
 		for i, j := range s.Joints {
 			if j == nil {
-				dst = append(dst, ident)
+				dst[i] = ident
 				continue
 			}
 			w := j.WorldMatrix()
-			if i < len(s.restWorld) && w == s.restWorld[i] {
-				dst = append(dst, ident)
+			if i < len(restWorld) && w == restWorld[i] {
+				dst[i] = ident
 				continue
 			}
-			if i < len(s.InverseBind) {
-				w = w.Mul(s.InverseBind[i])
+			if i < len(invBind) {
+				w = mulAffineMat4(w, invBind[i])
 			}
-			dst = append(dst, w)
+			dst[i] = w
 		}
 		return dst
 	}
 	inv := ident
+	invIsIdent := true
 	if at != nil {
 		if m, ok := at.WorldMatrix().Inverse(); ok {
 			inv = m
+			invIsIdent = inv == ident
 		}
+	}
+	if invIsIdent {
+		for i, j := range s.Joints {
+			if j == nil {
+				dst[i] = ident
+				continue
+			}
+			m := j.WorldMatrix()
+			if i < len(invBind) {
+				m = mulAffineMat4(m, invBind[i])
+			}
+			dst[i] = m
+		}
+		return dst
 	}
 	for i, j := range s.Joints {
 		if j == nil {
-			dst = append(dst, ident)
+			dst[i] = ident
 			continue
 		}
 		m := j.WorldMatrix()
-		if i < len(s.InverseBind) {
-			m = m.Mul(s.InverseBind[i])
+		if i < len(invBind) {
+			m = mulAffineMat4(m, invBind[i])
 		}
-		dst = append(dst, inv.Mul(m))
+		dst[i] = mulAffineMat4(inv, m)
 	}
 	return dst
 }
@@ -428,14 +480,70 @@ func (e *skinBindBoundsEntry) reuse(joints []math3d.Mat4) (math3d.AABB, bool) {
 func skinBindBoundsReach(d *Drawable) math3d.Vec3 {
 	var reach math3d.Vec3
 	for i := range d.Parts {
-		if d.Parts[i].Skin == nil {
+		p := &d.Parts[i]
+		if p.Skin == nil {
 			continue
 		}
-		for _, p := range d.Parts[i].Mesh.Positions {
-			reach = math3d.Vec3{X: max(reach.X, abs32(p.X)), Y: max(reach.Y, abs32(p.Y)), Z: max(reach.Z, abs32(p.Z))}
+		if p.hasMeshBounds {
+			if !p.meshBounds.Empty() {
+				reach.X = max(reach.X, max(abs32(p.meshBounds.Min.X), abs32(p.meshBounds.Max.X)))
+				reach.Y = max(reach.Y, max(abs32(p.meshBounds.Min.Y), abs32(p.meshBounds.Max.Y)))
+				reach.Z = max(reach.Z, max(abs32(p.meshBounds.Min.Z), abs32(p.meshBounds.Max.Z)))
+			}
+			continue
+		}
+		for _, pos := range p.Mesh.Positions {
+			reach.X = max(reach.X, abs32(pos.X))
+			reach.Y = max(reach.Y, abs32(pos.Y))
+			reach.Z = max(reach.Z, abs32(pos.Z))
 		}
 	}
 	return reach
+}
+
+// nearIdentityBindBounds returns the conservative bind-pose AABB and vertex reach
+// directly from cached rest-pose part bounds when every joint matrix is within
+// skinBindBoundsTolerance of identity (the common glTF bind pose with float32
+// inverse-bind rounding), avoiding an O(vertices) skinning pass.
+func nearIdentityBindBounds(d *Drawable, joints []math3d.Mat4) (bounds math3d.AABB, reach math3d.Vec3, ok bool) {
+	if len(d.Parts) == 0 {
+		return math3d.AABB{}, math3d.Vec3{}, false
+	}
+	bounds = math3d.AABBEmpty()
+	hasSkinned := false
+	for i := range d.Parts {
+		p := &d.Parts[i]
+		if !p.hasMeshBounds {
+			return math3d.AABB{}, math3d.Vec3{}, false
+		}
+		bounds = bounds.Union(p.meshBounds)
+		if p.Skin != nil && !p.meshBounds.Empty() {
+			hasSkinned = true
+			reach.X = max(reach.X, max(abs32(p.meshBounds.Min.X), abs32(p.meshBounds.Max.X)))
+			reach.Y = max(reach.Y, max(abs32(p.meshBounds.Min.Y), abs32(p.meshBounds.Max.Y)))
+			reach.Z = max(reach.Z, max(abs32(p.meshBounds.Min.Z), abs32(p.meshBounds.Max.Z)))
+		}
+	}
+	if !hasSkinned || bounds.Empty() {
+		return bounds, reach, true
+	}
+	var drift [3]float32
+	for i := range joints {
+		m := &joints[i]
+		dx := abs32(m[0]-1)*reach.X + abs32(m[4])*reach.Y + abs32(m[8])*reach.Z + abs32(m[12])
+		dy := abs32(m[1])*reach.X + abs32(m[5]-1)*reach.Y + abs32(m[9])*reach.Z + abs32(m[13])
+		dz := abs32(m[2])*reach.X + abs32(m[6])*reach.Y + abs32(m[10]-1)*reach.Z + abs32(m[14])
+		drift[0] = max(drift[0], dx)
+		drift[1] = max(drift[1], dy)
+		drift[2] = max(drift[2], dz)
+	}
+	size := bounds.Size()
+	// Negated so NaN drift is a miss.
+	if !(max(drift[0], drift[1], drift[2]) <= skinBindBoundsTolerance*max(size.X, size.Y, size.Z)) {
+		return math3d.AABB{}, math3d.Vec3{}, false
+	}
+	pad := math3d.Vec3{X: drift[0], Y: drift[1], Z: drift[2]}
+	return math3d.AABB{Min: bounds.Min.Sub(pad), Max: bounds.Max.Add(pad)}, reach, true
 }
 
 // bindBounds returns the box joints pose d's parts into, from b.assets (or
@@ -451,11 +559,16 @@ func (b *builder) bindBounds(key skinBindBoundsKey, d *Drawable, joints []math3d
 			return bounds
 		}
 	}
-	bounds := d.skinnedBounds(joints)
+	bounds, reach, fastOK := nearIdentityBindBounds(d, joints)
+	if !fastOK {
+		bounds = d.skinnedBounds(joints)
+	}
 	if cached {
 		return bounds
 	}
-	reach := skinBindBoundsReach(d)
+	if !fastOK {
+		reach = skinBindBoundsReach(d)
+	}
 	if b.skinBindBounds == nil {
 		b.skinBindBounds = make(map[skinBindBoundsKey]skinBindBoundsEntry)
 	}
@@ -498,8 +611,8 @@ func (g *gltfObject) bindSkins() {
 		}
 		d.Skin = s
 		jointBuf = s.JointMatrices(jointBuf, d.Node)
-		if len(g.morphWeights) > 0 {
-			// The object's own morph weights shape its parts, so no other instance shares the box.
+		if len(d.morphWeights) > 0 && anyNonZero(d.morphWeights) {
+			// The object's own non-zero morph weights shape its parts, so no other instance shares the box.
 			d.Node.SetLocalBounds(d.skinnedBounds(jointBuf))
 			continue
 		}
@@ -594,34 +707,138 @@ func skinMesh(pos, nrm []math3d.Vec3, m *render3d.Mesh, ps *PartSkin, joints []m
 
 // skinnedBounds returns the box skinMesh gives m's positions skinned by joints, without keeping the vertices, for a part the GPU skins.
 func skinnedBounds(m *render3d.Mesh, ps *PartSkin, joints []math3d.Mat4) math3d.AABB {
-	bounds := math3d.AABBEmpty()
-	if allIdentityMatrices(joints) {
-		for _, p := range m.Positions {
-			bounds = bounds.ExpandPoint(p)
-		}
-		return bounds
+	positions := m.Positions
+	n := len(positions)
+	if n == 0 {
+		return math3d.AABBEmpty()
 	}
-	ident := math3d.Mat4Identity()
-	for i, p := range m.Positions {
-		w := render3d.NormalizeSkinWeights(ps.Weights[i])
-		ws := [4]float32{w.X, w.Y, w.Z, w.W}
-		js := ps.Joints[i]
-		var x, y, z float32
-		for k, wk := range ws {
-			if wk == 0 {
-				continue
+	if allIdentityMatrices(joints) {
+		p0 := positions[0]
+		minX, minY, minZ := p0.X, p0.Y, p0.Z
+		maxX, maxY, maxZ := p0.X, p0.Y, p0.Z
+		for _, p := range positions[1:] {
+			if p.X < minX {
+				minX = p.X
+			} else if p.X > maxX {
+				maxX = p.X
 			}
+			if p.Y < minY {
+				minY = p.Y
+			} else if p.Y > maxY {
+				maxY = p.Y
+			}
+			if p.Z < minZ {
+				minZ = p.Z
+			} else if p.Z > maxZ {
+				maxZ = p.Z
+			}
+		}
+		return math3d.AABB{
+			Min: math3d.Vec3{X: minX, Y: minY, Z: minZ},
+			Max: math3d.Vec3{X: maxX, Y: maxY, Z: maxZ},
+		}
+	}
+	weights := ps.Weights[:n]
+	jointIdxs := ps.Joints[:n]
+	nJoints := len(joints)
+	ident := math3d.Mat4Identity()
+	preNorm := ps.normalized
+
+	var minX, minY, minZ, maxX, maxY, maxZ float32
+	for i := range positions {
+		p := positions[i]
+		w := weights[i]
+		if !preNorm {
+			if w.X >= 0 && w.Y >= 0 && w.Z >= 0 && w.W >= 0 {
+				sum := w.X + w.Y + w.Z + w.W
+				if sum != 1 {
+					if sum >= 1e-30 && sum <= 1e30 {
+						inv := 1 / sum
+						w.X *= inv
+						w.Y *= inv
+						w.Z *= inv
+						w.W *= inv
+					} else {
+						w = render3d.NormalizeSkinWeights(w)
+					}
+				}
+			} else {
+				w = render3d.NormalizeSkinWeights(w)
+			}
+		}
+		js := jointIdxs[i]
+		var x, y, z float32
+		if w.Y == 0 && w.Z == 0 && w.W == 0 && w.X == 1 {
 			jm := &ident
-			if idx := int(js[k]); idx < len(joints) {
+			if idx := int(js[0]); idx < nJoints {
 				jm = &joints[idx]
 			}
-			x += (jm[0]*p.X + jm[4]*p.Y + jm[8]*p.Z + jm[12]) * wk
-			y += (jm[1]*p.X + jm[5]*p.Y + jm[9]*p.Z + jm[13]) * wk
-			z += (jm[2]*p.X + jm[6]*p.Y + jm[10]*p.Z + jm[14]) * wk
+			x = jm[0]*p.X + jm[4]*p.Y + jm[8]*p.Z + jm[12]
+			y = jm[1]*p.X + jm[5]*p.Y + jm[9]*p.Z + jm[13]
+			z = jm[2]*p.X + jm[6]*p.Y + jm[10]*p.Z + jm[14]
+		} else {
+			if w.X != 0 {
+				jm := &ident
+				if idx := int(js[0]); idx < nJoints {
+					jm = &joints[idx]
+				}
+				x = (jm[0]*p.X + jm[4]*p.Y + jm[8]*p.Z + jm[12]) * w.X
+				y = (jm[1]*p.X + jm[5]*p.Y + jm[9]*p.Z + jm[13]) * w.X
+				z = (jm[2]*p.X + jm[6]*p.Y + jm[10]*p.Z + jm[14]) * w.X
+			}
+			if w.Y != 0 {
+				jm := &ident
+				if idx := int(js[1]); idx < nJoints {
+					jm = &joints[idx]
+				}
+				x += (jm[0]*p.X + jm[4]*p.Y + jm[8]*p.Z + jm[12]) * w.Y
+				y += (jm[1]*p.X + jm[5]*p.Y + jm[9]*p.Z + jm[13]) * w.Y
+				z += (jm[2]*p.X + jm[6]*p.Y + jm[10]*p.Z + jm[14]) * w.Y
+			}
+			if w.Z != 0 {
+				jm := &ident
+				if idx := int(js[2]); idx < nJoints {
+					jm = &joints[idx]
+				}
+				x += (jm[0]*p.X + jm[4]*p.Y + jm[8]*p.Z + jm[12]) * w.Z
+				y += (jm[1]*p.X + jm[5]*p.Y + jm[9]*p.Z + jm[13]) * w.Z
+				z += (jm[2]*p.X + jm[6]*p.Y + jm[10]*p.Z + jm[14]) * w.Z
+			}
+			if w.W != 0 {
+				jm := &ident
+				if idx := int(js[3]); idx < nJoints {
+					jm = &joints[idx]
+				}
+				x += (jm[0]*p.X + jm[4]*p.Y + jm[8]*p.Z + jm[12]) * w.W
+				y += (jm[1]*p.X + jm[5]*p.Y + jm[9]*p.Z + jm[13]) * w.W
+				z += (jm[2]*p.X + jm[6]*p.Y + jm[10]*p.Z + jm[14]) * w.W
+			}
 		}
-		bounds = bounds.ExpandPoint(math3d.Vec3{X: x, Y: y, Z: z})
+		if i == 0 {
+			minX, minY, minZ = x, y, z
+			maxX, maxY, maxZ = x, y, z
+		} else {
+			if x < minX {
+				minX = x
+			} else if x > maxX {
+				maxX = x
+			}
+			if y < minY {
+				minY = y
+			} else if y > maxY {
+				maxY = y
+			}
+			if z < minZ {
+				minZ = z
+			} else if z > maxZ {
+				maxZ = z
+			}
+		}
 	}
-	return bounds
+	return math3d.AABB{
+		Min: math3d.Vec3{X: minX, Y: minY, Z: minZ},
+		Max: math3d.Vec3{X: maxX, Y: maxY, Z: maxZ},
+	}
 }
 
 // skinWeightPerJoint returns the normalized skin weight ps gives each joint, summed over its vertices and indexed by joint.
@@ -779,7 +996,7 @@ func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin,
 		if weights == nil {
 			weights = prim.Weights0
 		}
-		return &PartSkin{Joints: prim.Joints0, Weights: weights}, nil
+		return &PartSkin{Joints: prim.Joints0, Weights: weights, normalized: true}, nil
 	}
 	src := func(v int) int { return v }
 	// primitiveMesh flat-shades exactly the primitives without normals, through their triangle list, so the corner mapping follows that test and not the vertex counts, which can match by accident.
@@ -801,7 +1018,7 @@ func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin,
 	} else if count != n {
 		return nil, fmt.Errorf("%d skinned vertices for %d mesh vertices", n, count)
 	}
-	ps := &PartSkin{Joints: make([][4]uint16, count), Weights: make([]math3d.Vec4, count)}
+	ps := &PartSkin{Joints: make([][4]uint16, count), Weights: make([]math3d.Vec4, count), normalized: true}
 	for v := range count {
 		s := src(v)
 		ps.Joints[v], ps.Weights[v], _ = render3d.GLTFSkinInfluences(prim, s)

@@ -299,7 +299,7 @@ func mikkDistSQ2(a, b math3d.Vec2) float32 {
 }
 
 func mikkNotZero(x float32) bool {
-	return math.Float32frombits(math.Float32bits(x)&0x7fffffff) > mikkFltMin
+	return math.Float32bits(x)&0x7fffffff > 0x00800000
 }
 
 func mikkVNotZero(v math3d.Vec3) bool {
@@ -358,10 +358,11 @@ type mikkScratch struct {
 }
 
 // maxRetainedMikkScratchBytes bounds the single persistent MikkTSpace scratch cache slot
-// so sequential scene-load calls under tight GOGC avoid repeated sync.Pool eviction churn
-// while keeping idle heap bounded to at most 2 MB.
+// so sequential scene-load calls under tight GOGC (including subdivided normal-mapped
+// props up to ~60k triangles) avoid repeated sync.Pool eviction churn while keeping
+// idle heap bounded to at most 8 MB.
 const (
-	maxRetainedMikkScratchBytes = 2 << 20
+	maxRetainedMikkScratchBytes = 8 << 20
 	maxPooledMikkCorners        = 1_500_000
 )
 
@@ -440,10 +441,8 @@ func mikkNextPow2(n int) int {
 }
 
 func mikkFloatBits(f float32) uint32 {
-	if f == 0 {
-		return 0
-	}
-	return math.Float32bits(f)
+	// Adding +0 normalizes -0.0 to +0.0 branchlessly per IEEE 754.
+	return math.Float32bits(f + 0)
 }
 
 func mikkHashVertex(p, n math3d.Vec3, uv math3d.Vec2) uint64 {
@@ -488,44 +487,49 @@ func (sc *mikkScratch) generateCore(pos, nrm []math3d.Vec3, uv []math3d.Vec2, ra
 	var welded []uint32
 	anyWelded := false
 	degenCount := 0
+	if nTris > 0 {
+		_ = rawTris[nTris*3-1]
+		_ = flags[nTris-1]
+	}
+	weldVert := func(v uint32) uint32 {
+		cp1 := canon[v]
+		if cp1 != 0 {
+			return cp1 - 1
+		}
+		p, n, tc := pos[v], nrm[v], uv[v]
+		h := mikkHashVertex(p, n, tc) & mask
+		for {
+			entry := weldSlots[h]
+			if entry == 0 {
+				cp1 = v + 1
+				weldSlots[h] = cp1
+				canon[v] = cp1
+				return v
+			}
+			u := entry - 1
+			if pos[u] == p && nrm[u] == n && uv[u] == tc {
+				canon[v] = entry
+				return u
+			}
+			h = (h + 1) & mask
+		}
+	}
 	for t := range nTris {
 		base := 3 * t
-		var wIdx [3]uint32
-		for c := range 3 {
-			v := rawTris[base+c]
-			cp1 := canon[v]
-			if cp1 == 0 {
-				p, n, tc := pos[v], nrm[v], uv[v]
-				h := mikkHashVertex(p, n, tc) & mask
-				for {
-					entry := weldSlots[h]
-					if entry == 0 {
-						cp1 = v + 1
-						weldSlots[h] = cp1
-						canon[v] = cp1
-						break
-					}
-					u := entry - 1
-					if pos[u] == p && nrm[u] == n && uv[u] == tc {
-						cp1 = entry
-						canon[v] = cp1
-						break
-					}
-					h = (h + 1) & mask
-				}
-			}
-			w := cp1 - 1
-			if w != v && !anyWelded {
+		v0, v1, v2 := rawTris[base], rawTris[base+1], rawTris[base+2]
+		i0 := weldVert(v0)
+		i1 := weldVert(v1)
+		i2 := weldVert(v2)
+		if !anyWelded {
+			if i0 != v0 || i1 != v1 || i2 != v2 {
 				anyWelded = true
 				welded = mikkResizeNoZero(&sc.welded, len(rawTris))
-				copy(welded[:base+c], rawTris[:base+c])
+				copy(welded[:base], rawTris[:base])
+				welded[base], welded[base+1], welded[base+2] = i0, i1, i2
 			}
-			if anyWelded {
-				welded[base+c] = w
-			}
-			wIdx[c] = w
+		} else {
+			welded[base], welded[base+1], welded[base+2] = i0, i1, i2
 		}
-		i0, i1, i2 := wIdx[0], wIdx[1], wIdx[2]
 		if i0 == i1 || i0 == i2 || i1 == i2 {
 			flags[t] = mikkMarkDegenerate
 			degenCount++
@@ -739,7 +743,12 @@ func mikkCalcTexArea(uv []math3d.Vec2, idx []uint32) float32 {
 
 // mikkInitTriInfo evaluates each good triangle's first-order derivatives and orientation, then forces healthy quads to a single orientation (InitTriInfo, up to its neighbors).
 func mikkInitTriInfo(basis []mikkBasis, flags []uint8, meta []mikkTriMeta, list []uint32, pos []math3d.Vec3, uv []math3d.Vec2) {
+	if len(basis) == 0 {
+		return
+	}
 	hasQuads := meta != nil
+	_ = flags[len(basis)-1]
+	_ = list[len(basis)*3-1]
 	for f := range basis {
 		fl := (flags[f] & mikkQuadOneDegenTri) | mikkGroupWithAny
 		b3 := 3 * f
@@ -748,33 +757,42 @@ func mikkInitTriInfo(basis []mikkBasis, flags []uint8, meta []mikkTriMeta, list 
 		t1, t2, t3 := uv[i0], uv[i1], uv[i2]
 		t21x, t21y := t2.X-t1.X, t2.Y-t1.Y
 		t31x, t31y := t3.X-t1.X, t3.Y-t1.Y
-		d1, d2 := v2.Sub(v1), v3.Sub(v1)
+		d1x, d1y, d1z := v2.X-v1.X, v2.Y-v1.Y, v2.Z-v1.Z
+		d2x, d2y, d2z := v3.X-v1.X, v3.Y-v1.Y, v3.Z-v1.Z
 		area := t21x*t31y - t21y*t31x
-		vOs := d1.Scale(t31y).Sub(d2.Scale(t21y))
-		vOt := d1.Scale(-t31x).Add(d2.Scale(t21x))
 		if area > 0 {
 			fl |= mikkOrientPreserve
 		}
 		var os, ot math3d.Vec3
 		var magS, magT float32
 		if mikkNotZero(area) {
+			vOsX := d1x*t31y - d2x*t21y
+			vOsY := d1y*t31y - d2y*t21y
+			vOsZ := d1z*t31y - d2z*t21y
+			vOtX := d2x*t21x - d1x*t31x
+			vOtY := d2y*t21x - d1y*t31x
+			vOtZ := d2z*t21x - d1z*t31x
 			absArea := area
 			if absArea < 0 {
 				absArea = -absArea
 			}
-			lenOs, lenOt := vOs.Len(), vOt.Len()
+			lenOs := float32(math.Sqrt(float64(vOsX*vOsX + vOsY*vOsY + vOsZ*vOsZ)))
+			lenOt := float32(math.Sqrt(float64(vOtX*vOtX + vOtY*vOtY + vOtZ*vOtZ)))
 			s := float32(1)
 			if fl&mikkOrientPreserve == 0 {
 				s = -1
 			}
 			if mikkNotZero(lenOs) {
-				os = vOs.Scale(s / lenOs)
+				inv := s / lenOs
+				os = math3d.Vec3{X: vOsX * inv, Y: vOsY * inv, Z: vOsZ * inv}
 			}
 			if mikkNotZero(lenOt) {
-				ot = vOt.Scale(s / lenOt)
+				inv := s / lenOt
+				ot = math3d.Vec3{X: vOtX * inv, Y: vOtY * inv, Z: vOtZ * inv}
 			}
-			magS = lenOs / absArea
-			magT = lenOt / absArea
+			invArea := 1 / absArea
+			magS = lenOs * invArea
+			magT = lenOt * invArea
 			if mikkNotZero(magS) && mikkNotZero(magT) {
 				fl &^= mikkGroupWithAny
 			}
@@ -898,18 +916,36 @@ func (sc *mikkScratch) buildNeighbors(nTris int, list []uint32, nVerts int) []in
 		}
 	}
 	for v := range nVerts {
-		bucket := pairs[starts[v]:starts[v+1]]
-		if len(bucket) < 2 {
+		s0, s1 := starts[v], starts[v+1]
+		blen := s1 - s0
+		if blen < 2 {
 			continue
 		}
-		if len(bucket) > 32 {
+		bucket := pairs[s0:s1]
+		if blen == 2 && packed {
+			e0, e1 := bucket[0], bucket[1]
+			if e0.hi == e1.hi && (e0.meta^e1.meta)&1 != 0 {
+				f0 := int32(e0.meta >> 3)
+				ea0 := (e0.meta >> 1) & 3
+				f1 := int32(e1.meta >> 3)
+				ea1 := (e1.meta >> 1) & 3
+				neighbors[3*uint32(f0)+ea0] = f1
+				neighbors[3*uint32(f1)+ea1] = f0
+			}
+			continue
+		}
+		if blen > 32 {
 			// A fan's hub can carry thousands of edges.
 			slices.SortStableFunc(bucket, func(x, y mikkEdgePair) int { return cmp.Compare(x.hi, y.hi) })
 		} else {
-			for i := 1; i < len(bucket); i++ {
-				for j := i; j > 0 && bucket[j].hi < bucket[j-1].hi; j-- {
-					bucket[j], bucket[j-1] = bucket[j-1], bucket[j]
+			for i := uint32(1); i < blen; i++ {
+				key := bucket[i]
+				j := i
+				for j > 0 && key.hi < bucket[j-1].hi {
+					bucket[j] = bucket[j-1]
+					j--
 				}
+				bucket[j] = key
 			}
 		}
 		if packed {
@@ -1023,16 +1059,14 @@ func (sc *mikkScratch) buildGroups(nTris int, flags []uint8, neighbors []int32, 
 						break
 					}
 					cBase := 3 * int(cur)
-					triList := list[cBase : cBase+3 : cBase+3]
 					var ci int
-					switch vertRep {
-					case triList[0]:
+					if list[cBase] == vertRep {
 						ci = 0
-					case triList[1]:
+					} else if list[cBase+1] == vertRep {
 						ci = 1
-					case triList[2]:
+					} else if list[cBase+2] == vertRep {
 						ci = 2
-					default:
+					} else {
 						cur = -1
 						continue
 					}
@@ -1051,9 +1085,8 @@ func (sc *mikkScratch) buildGroups(nTris int, flags []uint8, neighbors []int32, 
 					flags[cur] = fl | cMask
 					faces[nFaces] = (uint32(cur) << 2) | uint32(ci)
 					nFaces++
-					triNb := neighbors[cBase : cBase+3 : cBase+3]
-					nl := triNb[ci]
-					nr := triNb[mikkPrevCorner[ci]]
+					nl := neighbors[cBase+ci]
+					nr := neighbors[cBase+mikkPrevCorner[ci]]
 					if nl == prev {
 						prev, cur = cur, nr
 					} else {
@@ -1546,6 +1579,31 @@ func mikkCornerAngleSlow(ux, uy, uz, vx, vy, vz float32) float32 {
 	return e1.Dot(e2)
 }
 
+// mikkAcos32 computes acos(c) for c in [-1, 1] using a degree-8 Chebyshev
+// approximation of acos(x)/sqrt(1-x) accurate to <= 1 float32 ULP across [-1, 1],
+// matching math.Acos exactly at +-1.
+func mikkAcos32(c float32) float32 {
+	ax := float64(c)
+	neg := ax < 0
+	if neg {
+		ax = -ax
+	}
+	p := 0.000684531816299
+	p = p*ax - 0.00397457770314
+	p = p*ax + 0.0110283806663
+	p = p*ax - 0.0207276652541
+	p = p*ax + 0.0325711701749
+	p = p*ax - 0.0505935738842
+	p = p*ax + 0.0890301369397
+	p = p*ax - 0.214601160732
+	p = p*ax + 1.57079632264
+	r := math.Sqrt(max(0.0, 1.0-ax)) * p
+	if neg {
+		r = math.Pi - r
+	}
+	return float32(r)
+}
+
 func mikkCornerAngle(f, cornerIdx uint32, list []uint32, pos []math3d.Vec3, p1, n math3d.Vec3) float32 {
 	base := 3 * int(f)
 	var p0, p2 math3d.Vec3
@@ -1572,7 +1630,7 @@ func mikkCornerAngle(f, cornerIdx uint32, list []uint32, pos []math3d.Vec3, p1, 
 		c = mikkCornerAngleSlow(ux, uy, uz, vx, vy, vz)
 	}
 	c = min(max(c, -1), 1)
-	return float32(math.Acos(float64(c)))
+	return mikkAcos32(c)
 }
 
 func mikkEvalSingleTri(f, cornerIdx uint32, pOs math3d.Vec3, list []uint32, pos []math3d.Vec3, pRep, n math3d.Vec3) math3d.Vec3 {

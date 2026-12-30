@@ -256,9 +256,7 @@ func (b *Built) GeometryChanged(d *Drawable) {
 		}
 		// A Renderer may hold the old geometry under any of the IDs, so every one is fresh.
 		refreshPartGeometry(p, func(uint32, meshKey) uint32 {
-			id := uint32(b.Meshes)
-			b.Meshes++
-			return id
+			return b.allocRuntimeMeshID()
 		})
 	}
 	d.syncLODNodes()
@@ -279,6 +277,7 @@ func (b *Built) GeometryChanged(d *Drawable) {
 func refreshPartGeometry(p *Part, newID func(id uint32, key meshKey) uint32) {
 	p.MeshID = newID(p.MeshID, p.meshKey)
 	p.meshKey = meshKey{}
+	p.sharedMorphMesh = false
 	p.morphBounds = morphBoundsCache{}
 	for k := range p.LODs {
 		lv := &p.LODs[k]

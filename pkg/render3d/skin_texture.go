@@ -1203,13 +1203,16 @@ type GPUBoneTexture struct {
 	layout *gpu.BindGroupLayout
 
 	// Dynamic-offset uniform ring.
-	uScope   *core.Scope
-	uBuf     *gpu.Buffer
-	uTrackID uint64
-	uStride  uint64
-	uCap     uint32
-	uSlot    uint32
-	uWritten bool
+	uScope       *core.Scope
+	uBuf         *gpu.Buffer
+	uTrackID     uint64
+	uStride      uint64
+	uCap         uint32
+	uSlot        uint32
+	uWritten     bool
+	uSlotDev     *gpu.Device
+	uSlotWritten []bool
+	uSlotVals    [][BoneTextureUniformSize]byte
 
 	// 2D RGBA32Float bone texture ring (rows suballocated per update within a frame).
 	texScope        *core.Scope
@@ -1402,6 +1405,20 @@ func (b *GPUBoneTexture) commitUniformRing(s *stagedBoneUniformRing) {
 	b.uCap = s.cap
 	b.uSlot = 0
 	b.texGen++
+	b.uSlotDev = b.dev
+	if cap(b.uSlotWritten) < int(s.cap) {
+		b.uSlotWritten = make([]bool, s.cap)
+		b.uSlotVals = make([][BoneTextureUniformSize]byte, s.cap)
+	} else {
+		b.uSlotWritten = b.uSlotWritten[:s.cap]
+		b.uSlotVals = b.uSlotVals[:s.cap]
+		clear(b.uSlotWritten)
+	}
+	if s.cap > 0 {
+		// stageUniformRing initialized slot 0 with initial bytes when created.
+		b.uSlotWritten[0] = true
+		b.uSlotVals[0] = b.uScratch
+	}
 }
 
 func (b *GPUBoneTexture) stageTexture(dev *gpu.Device, minJoints uint64, maxDim uint32) (*stagedBoneTex, error) {
@@ -1805,7 +1822,22 @@ func (b *GPUBoneTexture) updateMatricesChecked(dev *gpu.Device, jointCount int, 
 	b.uScratch = nextUniform
 	b.uSlot = uint32(uSlot)
 	if stagedU == nil {
-		dev.WriteBuffer(b.uBuf, uSlot*b.uStride, b.uScratch[:])
+		slotIdx := int(uSlot)
+		if b.uSlotDev != dev || slotIdx >= len(b.uSlotWritten) || !b.uSlotWritten[slotIdx] || b.uSlotVals[slotIdx] != nextUniform {
+			dev.WriteBuffer(b.uBuf, uSlot*b.uStride, b.uScratch[:])
+			if b.uSlotDev != dev {
+				clear(b.uSlotWritten)
+				b.uSlotDev = dev
+			}
+			if slotIdx < len(b.uSlotWritten) {
+				b.uSlotWritten[slotIdx] = true
+				b.uSlotVals[slotIdx] = nextUniform
+			}
+		}
+	} else if b.uCap > 0 {
+		b.uSlotDev = dev
+		b.uSlotWritten[0] = true
+		b.uSlotVals[0] = nextUniform
 	}
 	b.uWritten = true
 	b.frameReset = false

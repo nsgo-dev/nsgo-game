@@ -2373,6 +2373,150 @@ func DownsampleRGBA8BoxInto(dst, src []byte, srcW, srcH, dstW, dstH int, srgb bo
 	downsamplePixelsBoxInto(dst, src, srcW, srcH, dstW, dstH, 4, srgb)
 }
 
+// DownsampleYCbCr420Box2x2RGBA8Into fuses 4:2:0 YCbCr->RGB conversion with an exact
+// 2x2 area-weighted box downsample into tightly packed opaque RGBA8 in dst
+// (dstW = bounds.Dx()/2, dstH = bounds.Dy()/2), producing output bit-identical to
+// [PixelBufferFromImageRGBA8] followed by [DownsampleRGBA8BoxInto] without
+// allocating or touching a full-resolution RGBA8 intermediate buffer.
+//
+// It returns false when src is not 4:2:0, bounds has negative or odd origin, odd
+// width/height, or dst is too small; callers should fall back to separate
+// conversion and downsampling in that case.
+func DownsampleYCbCr420Box2x2RGBA8Into(dst []byte, src *image.YCbCr, bounds image.Rectangle, srgb bool) bool {
+	if src == nil || src.SubsampleRatio != image.YCbCrSubsampleRatio420 {
+		return false
+	}
+	minX, minY := bounds.Min.X, bounds.Min.Y
+	w, h := bounds.Dx(), bounds.Dy()
+	if minX < 0 || minY < 0 || (minX&1) != 0 || (minY&1) != 0 || w <= 0 || h <= 0 || (w&1) != 0 || (h&1) != 0 {
+		return false
+	}
+	dstW, dstH := w>>1, h>>1
+	dstRow := dstW * 4
+	if len(dst) < dstRow*dstH {
+		return false
+	}
+	yTab := &yCbCrYTab
+	clamp := &yCbCrClampTab
+	if srgb {
+		ensureSRGBLUTs()
+		sLUT := &srgbToLinearQuarter4K
+		cLUT := &linearToSRGB4K
+		tLUT := &linearToSRGBThresh4K
+		for dy := range dstH {
+			sy := minY + dy*2
+			yi0 := src.YOffset(minX, sy)
+			yi1 := yi0 + src.YStride
+			ci := src.COffset(minX, sy)
+			y0 := src.Y[yi0 : yi0+w : yi0+w]
+			y1 := src.Y[yi1 : yi1+w : yi1+w]
+			cbRow := src.Cb[ci : ci+dstW : ci+dstW]
+			crRow := src.Cr[ci : ci+dstW : ci+dstW]
+			d := dst[dy*dstRow : (dy+1)*dstRow : (dy+1)*dstRow]
+			for dx, cb := range cbRow {
+				cb1 := int32(cb) - 128
+				cr1 := int32(crRow[dx]) - 128
+				crR := 91881 * cr1
+				cbCrG := -22554*cb1 - 46802*cr1
+				cbB := 116130 * cb1
+
+				_ = y0[1]
+				_ = y1[1]
+				_ = d[3]
+
+				yy00 := yTab[y0[0]]
+				r00 := clamp[uint32(yy00+crR)>>16&1023]
+				g00 := clamp[uint32(yy00+cbCrG)>>16&1023]
+				b00 := clamp[uint32(yy00+cbB)>>16&1023]
+
+				yy01 := yTab[y0[1]]
+				r01 := clamp[uint32(yy01+crR)>>16&1023]
+				g01 := clamp[uint32(yy01+cbCrG)>>16&1023]
+				b01 := clamp[uint32(yy01+cbB)>>16&1023]
+
+				yy10 := yTab[y1[0]]
+				r10 := clamp[uint32(yy10+crR)>>16&1023]
+				g10 := clamp[uint32(yy10+cbCrG)>>16&1023]
+				b10 := clamp[uint32(yy10+cbB)>>16&1023]
+
+				yy11 := yTab[y1[1]]
+				r11 := clamp[uint32(yy11+crR)>>16&1023]
+				g11 := clamp[uint32(yy11+cbCrG)>>16&1023]
+				b11 := clamp[uint32(yy11+cbB)>>16&1023]
+
+				vr := sLUT[r00] + sLUT[r01] + sLUT[r10] + sLUT[r11]
+				kr := cLUT[int(vr)]
+				if vr >= tLUT[kr] {
+					kr++
+				}
+				vg := sLUT[g00] + sLUT[g01] + sLUT[g10] + sLUT[g11]
+				kg := cLUT[int(vg)]
+				if vg >= tLUT[kg] {
+					kg++
+				}
+				vb := sLUT[b00] + sLUT[b01] + sLUT[b10] + sLUT[b11]
+				kb := cLUT[int(vb)]
+				if vb >= tLUT[kb] {
+					kb++
+				}
+
+				binary.LittleEndian.PutUint32(d, uint32(kr)|uint32(kg)<<8|uint32(kb)<<16|0xff000000)
+				y0 = y0[2:]
+				y1 = y1[2:]
+				d = d[4:]
+			}
+		}
+		return true
+	}
+
+	for dy := range dstH {
+		sy := minY + dy*2
+		yi0 := src.YOffset(minX, sy)
+		yi1 := yi0 + src.YStride
+		ci := src.COffset(minX, sy)
+		y0 := src.Y[yi0 : yi0+w : yi0+w]
+		y1 := src.Y[yi1 : yi1+w : yi1+w]
+		cbRow := src.Cb[ci : ci+dstW : ci+dstW]
+		crRow := src.Cr[ci : ci+dstW : ci+dstW]
+		d := dst[dy*dstRow : (dy+1)*dstRow : (dy+1)*dstRow]
+		for dx, cb := range cbRow {
+			cb1 := int32(cb) - 128
+			cr1 := int32(crRow[dx]) - 128
+			crR := 91881 * cr1
+			cbCrG := -22554*cb1 - 46802*cr1
+			cbB := 116130 * cb1
+
+			_ = y0[1]
+			_ = y1[1]
+			_ = d[3]
+
+			yy00 := yTab[y0[0]]
+			yy01 := yTab[y0[1]]
+			yy10 := yTab[y1[0]]
+			yy11 := yTab[y1[1]]
+
+			r := uint32((int(clamp[uint32(yy00+crR)>>16&1023]) +
+				int(clamp[uint32(yy01+crR)>>16&1023]) +
+				int(clamp[uint32(yy10+crR)>>16&1023]) +
+				int(clamp[uint32(yy11+crR)>>16&1023]) + 2) >> 2)
+			g := uint32((int(clamp[uint32(yy00+cbCrG)>>16&1023]) +
+				int(clamp[uint32(yy01+cbCrG)>>16&1023]) +
+				int(clamp[uint32(yy10+cbCrG)>>16&1023]) +
+				int(clamp[uint32(yy11+cbCrG)>>16&1023]) + 2) >> 2)
+			b := uint32((int(clamp[uint32(yy00+cbB)>>16&1023]) +
+				int(clamp[uint32(yy01+cbB)>>16&1023]) +
+				int(clamp[uint32(yy10+cbB)>>16&1023]) +
+				int(clamp[uint32(yy11+cbB)>>16&1023]) + 2) >> 2)
+
+			binary.LittleEndian.PutUint32(d, r|g<<8|b<<16|0xff000000)
+			y0 = y0[2:]
+			y1 = y1[2:]
+			d = d[4:]
+		}
+	}
+	return true
+}
+
 type boxSpan struct {
 	ix0, ix1      int
 	wLeft, wRight float32

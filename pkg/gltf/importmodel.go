@@ -34,11 +34,17 @@ import (
 //
 // No unit or axis conversion is applied to OBJ, STL, PLY, or PCD; 3MF scales units to meters without rotating axes, while FBX, Collada, and USD normalize both units and axes to glTF right-handed Y-up meters. A malformed file, a missing .mtl or texture, and a face that mixes vertices with and without texture coordinates or normals are errors naming the file and the line or byte offset.
 func LoadModelFS(fsys fs.FS, path string) (*Document, error) {
+	return LoadModelFSWithOptions(fsys, path, LoadOptions{})
+}
+
+// LoadModelFSWithOptions is [LoadModelFS] passing opts to [LoadFSWithOptions]
+// for glTF/GLB/VRM files.
+func LoadModelFSWithOptions(fsys fs.FS, path string, opts LoadOptions) (*Document, error) {
 	ext := strings.ToLower(pathpkg.Ext(path))
 	switch ext {
 	case ".obj", ".stl", ".ply", ".fbx", ".3mf", ".dae", ".pcd", ".usdz", ".usda", ".usdc", ".usd":
 	default:
-		return LoadFS(fsys, path)
+		return LoadFSWithOptions(fsys, path, opts)
 	}
 	if fsys == nil {
 		return nil, errors.New("gltf: nil fs.FS")

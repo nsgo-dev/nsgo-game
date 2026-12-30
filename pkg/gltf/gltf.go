@@ -2,6 +2,7 @@ package gltf
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -217,6 +218,16 @@ type LoadOptions struct {
 	// geometry, buffer, and data-URI bytes during a single load. Zero uses
 	// [DefaultMaxDecodedBytes] (128 MiB).
 	MaxDecodedBytes uint64
+
+	// CompactBuffers compacts Document.Buffers after decoding meshes, skins,
+	// animations, and node instancing so raw decoded geometry/animation bytes
+	// are not retained alongside the decoded Go slices. Embedded image buffer
+	// views (and any buffer views referenced by undecoded accessors or
+	// extensions) remain intact and accessible through ImageBytes, DecodeImage,
+	// ImageKTX2, and BufferViews. When loading a GLB from fs.FS, the full BIN
+	// chunk is read into a bounded pooled scratch buffer and released before
+	// LoadFSWithOptions returns.
+	CompactBuffers bool
 }
 
 func (o LoadOptions) decodedLimit() uint64 {
@@ -273,7 +284,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 		}
 	}
 
-	return loadParsed(jsonData, binChunk, resolver, opts)
+	return loadParsed(jsonData, binChunk, nil, resolver, opts)
 }
 
 const maxPooledRawSliceCap = 4096
@@ -322,7 +333,7 @@ func releaseRawGLTF(r *rawGLTF) {
 	rawGLTFScratchPool.Put(r)
 }
 
-func loadParsed(jsonData, binChunk []byte, resolver BufferResolver, opts LoadOptions) (*Document, []byte, error) {
+func loadParsed(jsonData, binChunk []byte, binBuf *[]byte, resolver BufferResolver, opts LoadOptions) (*Document, []byte, error) {
 	raw := acquireRawGLTF()
 	defer releaseRawGLTF(raw)
 	if err := json.Unmarshal(jsonData, raw); err != nil {
@@ -454,7 +465,235 @@ func loadParsed(jsonData, binChunk []byte, resolver BufferResolver, opts LoadOpt
 		}
 	}
 
+	if opts.CompactBuffers {
+		doc.compactBuffers(raw, binBuf)
+	}
 	return doc, jsonData, nil
+}
+
+// compactBuffers drops raw binary ranges from d.Buffers that were already
+// decoded into Go slices (meshes, skins, animations, and node instancing),
+// keeping embedded image buffer views and any buffer views still needed by
+// undecoded accessors or extensions intact. When binBuf is non-nil (pooled GLB
+// BIN chunk), it is returned to glbBinBufPools whenever buffer 0 is compacted
+// or emptied.
+func (d *Document) compactBuffers(raw *rawGLTF, binBuf *[]byte) {
+	if len(d.Buffers) == 0 {
+		releaseGLBBinBuf(binBuf)
+		return
+	}
+	decodedAcc := make([]bool, len(d.Accessors))
+	markAcc := func(idx int) {
+		if idx >= 0 && idx < len(decodedAcc) {
+			decodedAcc[idx] = true
+		}
+	}
+	for mi := range raw.Meshes {
+		rm := &raw.Meshes[mi]
+		for pi := range rm.Primitives {
+			rp := &rm.Primitives[pi]
+			var prim *Primitive
+			if mi < len(d.Meshes) && pi < len(d.Meshes[mi].Primitives) {
+				prim = &d.Meshes[mi].Primitives[pi]
+			}
+			for _, name := range [...]string{"POSITION", "NORMAL", "TANGENT", "TEXCOORD_0", "TEXCOORD_1"} {
+				if accIdx, ok := rp.Attributes[name]; ok {
+					markAcc(accIdx)
+				}
+			}
+			if prim != nil {
+				for set := 2; set < len(prim.TexCoords); set++ {
+					if accIdx, ok := rp.Attributes[indexedAttrName("TEXCOORD_", set)]; ok {
+						markAcc(accIdx)
+					}
+				}
+				for set := 0; set < len(prim.Colors); set++ {
+					if accIdx, ok := rp.Attributes[indexedAttrName("COLOR_", set)]; ok {
+						markAcc(accIdx)
+					}
+				}
+				for set := 0; set < len(prim.Joints); set++ {
+					if accIdx, ok := rp.Attributes[indexedAttrName("JOINTS_", set)]; ok {
+						markAcc(accIdx)
+					}
+				}
+				for set := 0; set < len(prim.Weights); set++ {
+					if accIdx, ok := rp.Attributes[indexedAttrName("WEIGHTS_", set)]; ok {
+						markAcc(accIdx)
+					}
+				}
+				for name := range prim.Custom {
+					if accIdx, ok := rp.Attributes[name]; ok {
+						markAcc(accIdx)
+					}
+				}
+			}
+			if rp.Indices != nil {
+				markAcc(*rp.Indices)
+			}
+			for _, rt := range rp.Targets {
+				for _, name := range [...]string{"POSITION", "NORMAL", "TANGENT"} {
+					if accIdx, ok := rt[name]; ok {
+						markAcc(accIdx)
+					}
+				}
+				for name, accIdx := range rt {
+					if strings.HasPrefix(name, "TEXCOORD_") || strings.HasPrefix(name, "COLOR_") {
+						if _, inBase := rp.Attributes[name]; inBase {
+							markAcc(accIdx)
+						}
+					}
+				}
+			}
+		}
+	}
+	for i := range raw.Skins {
+		if raw.Skins[i].InverseBindMatrices != nil {
+			markAcc(*raw.Skins[i].InverseBindMatrices)
+		}
+	}
+	for i := range raw.Animations {
+		for j := range raw.Animations[i].Samplers {
+			if p := raw.Animations[i].Samplers[j].Input; p != nil {
+				markAcc(*p)
+			}
+			if p := raw.Animations[i].Samplers[j].Output; p != nil {
+				markAcc(*p)
+			}
+		}
+	}
+	for i := range d.Nodes {
+		if in := d.Nodes[i].Instances; in != nil {
+			for _, name := range [...]string{"TRANSLATION", "ROTATION", "SCALE"} {
+				if accIdx, ok := in.Attributes[name]; ok {
+					markAcc(accIdx)
+				}
+			}
+			for name := range in.Custom {
+				if accIdx, ok := in.Attributes[name]; ok {
+					markAcc(accIdx)
+				}
+			}
+		}
+	}
+
+	keepBV := make([]bool, len(d.BufferViews))
+	markBV := func(idx int) {
+		if idx >= 0 && idx < len(keepBV) {
+			keepBV[idx] = true
+		}
+	}
+	for i := range d.Images {
+		markBV(d.Images[i].BufferView)
+	}
+	for ai := range d.Accessors {
+		if decodedAcc[ai] {
+			continue
+		}
+		acc := &d.Accessors[ai]
+		markBV(acc.BufferView)
+		if acc.Sparse != nil {
+			markBV(acc.Sparse.Indices.BufferView)
+			markBV(acc.Sparse.Values.BufferView)
+		}
+	}
+	for bi := range d.BufferViews {
+		bv := &d.BufferViews[bi]
+		if len(bv.Extras) > 0 {
+			keepBV[bi] = true
+			continue
+		}
+		for extName := range bv.Extensions {
+			if extName != extMeshoptEXT && extName != extMeshoptKHR {
+				keepBV[bi] = true
+				break
+			}
+		}
+	}
+
+	type bvInterval struct {
+		start, end int
+		dstOff     int
+	}
+	binReleased := false
+	for bi := range d.Buffers {
+		buf := &d.Buffers[bi]
+		isPooled := bi == 0 && binBuf != nil
+		if len(buf.Data) == 0 {
+			if isPooled {
+				releaseGLBBinBuf(binBuf)
+				binReleased = true
+			}
+			continue
+		}
+		var kept []int
+		for bvi := range d.BufferViews {
+			if keepBV[bvi] && d.BufferViews[bvi].Buffer == bi && d.BufferViews[bvi].ByteLength > 0 {
+				kept = append(kept, bvi)
+			}
+		}
+		if len(kept) == 0 {
+			buf.Data = nil
+			buf.ByteLength = 0
+			if isPooled {
+				releaseGLBBinBuf(binBuf)
+				binReleased = true
+			}
+			continue
+		}
+		slices.SortFunc(kept, func(a, b int) int {
+			return cmp.Compare(d.BufferViews[a].ByteOffset, d.BufferViews[b].ByteOffset)
+		})
+		intervals := make([]bvInterval, 0, len(kept))
+		totalKeep := 0
+		for _, bvi := range kept {
+			bv := &d.BufferViews[bvi]
+			s := bv.ByteOffset
+			e := s + bv.ByteLength
+			if n := len(intervals); n > 0 && s <= intervals[n-1].end {
+				if e > intervals[n-1].end {
+					totalKeep += e - intervals[n-1].end
+					intervals[n-1].end = e
+				}
+			} else {
+				intervals = append(intervals, bvInterval{start: s, end: e, dstOff: totalKeep})
+				totalKeep += e - s
+			}
+		}
+		// Copy kept slices into a tight buffer when pooling (to release the pooled BIN
+		// scratch) or when compaction reclaims at least 25% of the buffer.
+		shouldCopy := (isPooled && (totalKeep < len(buf.Data) || cap(buf.Data) > totalKeep+4096)) ||
+			(!isPooled && totalKeep*4 < len(buf.Data)*3)
+		if !shouldCopy {
+			// Retain buf.Data directly; do not return binBuf to the pool if it backs buf.Data.
+			if isPooled {
+				binReleased = true
+			}
+			continue
+		}
+		compact := make([]byte, totalKeep)
+		for _, iv := range intervals {
+			copy(compact[iv.dstOff:], buf.Data[iv.start:iv.end])
+		}
+		ivIdx := 0
+		for _, bvi := range kept {
+			bv := &d.BufferViews[bvi]
+			for ivIdx+1 < len(intervals) && bv.ByteOffset >= intervals[ivIdx].end {
+				ivIdx++
+			}
+			iv := intervals[ivIdx]
+			bv.ByteOffset = iv.dstOff + (bv.ByteOffset - iv.start)
+		}
+		buf.Data = compact
+		buf.ByteLength = totalKeep
+		if isPooled {
+			releaseGLBBinBuf(binBuf)
+			binReleased = true
+		}
+	}
+	if binBuf != nil && !binReleased {
+		releaseGLBBinBuf(binBuf)
+	}
 }
 
 // readBoundedFS reads path from fsys, refusing files larger than limit bytes so untrusted external URIs cannot trigger unbounded allocations.
@@ -539,12 +778,15 @@ func LoadFSWithOptions(fsys fs.FS, path string, opts LoadOptions) (*Document, er
 		return readBoundedFS(fsys, joined, limit)
 	}
 	if ext := pathpkg.Ext(cleanPath); strings.EqualFold(ext, ".glb") || strings.EqualFold(ext, ".vrm") {
-		jsonChunk, jsonBuf, binChunk, handled, errFix, err := readGLBFromFS(fsys, cleanPath)
+		jsonChunk, jsonBuf, binChunk, binBuf, handled, errFix, err := readGLBFromFS(fsys, cleanPath, opts.CompactBuffers)
 		if handled {
 			if err != nil {
 				return nil, loaderr.Locate(err, path, nil, errFix)
 			}
-			doc, jsonData, err := loadParsed(jsonChunk, binChunk, resolver, opts)
+			doc, jsonData, err := loadParsed(jsonChunk, binChunk, binBuf, resolver, opts)
+			if err != nil {
+				releaseGLBBinBuf(binBuf)
+			}
 			locErr := loaderr.Locate(err, path, jsonData, fixGLTF)
 			releaseGLBJSONBuf(jsonBuf)
 			return doc, locErr
@@ -1523,6 +1765,59 @@ func (d *Document) readTargetSets(rt, base map[string]int, t *MorphTarget, decod
 	return allFinite, nil
 }
 
+// bytesAllZero reports whether every byte in b is 0 using 8-byte little-endian loads.
+func bytesAllZero(b []byte) bool {
+	i := 0
+	for ; i+8 <= len(b); i += 8 {
+		if binary.LittleEndian.Uint64(b[i:i+8]) != 0 {
+			return false
+		}
+	}
+	for ; i < len(b); i++ {
+		if b[i] != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// isZeroVec3Accessor reports whether accessorIndex is a valid VEC3 accessor
+// whose decoded values are guaranteed to be all zero (either a zero-initialized
+// bufferView-less accessor without active sparse overrides, or a tightly packed
+// float32 bufferView slice of all-zero bytes).
+func (d *Document) isZeroVec3Accessor(accessorIndex int) bool {
+	if accessorIndex < 0 || accessorIndex >= len(d.Accessors) {
+		return false
+	}
+	acc := &d.Accessors[accessorIndex]
+	if acc.Type != AccessorVec3 || acc.Count <= 0 {
+		return false
+	}
+	if acc.BufferView < 0 {
+		return acc.Sparse == nil || acc.Sparse.Count == 0
+	}
+	if acc.Sparse != nil || acc.ComponentType != ComponentFloat {
+		return false
+	}
+	if acc.BufferView >= len(d.BufferViews) {
+		return false
+	}
+	bv := &d.BufferViews[acc.BufferView]
+	if bv.ByteStride != 0 && bv.ByteStride != 12 {
+		return false
+	}
+	if bv.Buffer < 0 || bv.Buffer >= len(d.Buffers) {
+		return false
+	}
+	buf := d.Buffers[bv.Buffer].Data
+	need := uint64(acc.Count) * 12
+	off := uint64(bv.ByteOffset) + uint64(acc.ByteOffset)
+	if off > uint64(len(buf)) || need > uint64(len(buf))-off || uint64(acc.ByteOffset)+need > uint64(bv.ByteLength) {
+		return false
+	}
+	return bytesAllZero(buf[off : off+need])
+}
+
 func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoints [][]int32, err error) {
 	at := -1
 	defer func() { err = itemError(err, "meshes", at) }()
@@ -1536,12 +1831,46 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 	// indices stay live after scenemodel.DropUploadedData; normals, UVs, tangents,
 	// colors, weights, and joints are dropped; morph primitives use separate slabs
 	// so they never pin rigid/GPU-skinned droppable slabs).
+	// Deduplicate repeated accessor references within the same slab class and fold
+	// all-zero morph target VEC3 accessors into one shared read-only zero slice.
+	const (
+		accZeroTarget uint8 = 1 << 0
+		accRigidSeen  uint8 = 1 << 1
+		accRigidMulti uint8 = 1 << 2
+		accMorphSeen  uint8 = 1 << 3
+		accMorphMulti uint8 = 1 << 4
+	)
+	var accFlagsStack [256]uint8
+	var accFlags []uint8
+	if len(d.Accessors) <= len(accFlagsStack) {
+		accFlags = accFlagsStack[:len(d.Accessors)]
+	} else {
+		accFlags = make([]uint8, len(d.Accessors))
+	}
+	markSlabAcc := func(accIdx int, isMorph bool) (first bool) {
+		if isMorph {
+			if accFlags[accIdx]&accMorphSeen != 0 {
+				accFlags[accIdx] |= accMorphMulti
+				return false
+			}
+			accFlags[accIdx] |= accMorphSeen
+			return true
+		}
+		if accFlags[accIdx]&accRigidSeen != 0 {
+			accFlags[accIdx] |= accRigidMulti
+			return false
+		}
+		accFlags[accIdx] |= accRigidSeen
+		return true
+	}
+
 	var (
-		rigidCounts meshAttrSlabCounts
-		morphCounts meshAttrSlabCounts
-		totalPrims  int
-		estBytes    uint64
-		canSlab     = true
+		rigidCounts       meshAttrSlabCounts
+		morphCounts       meshAttrSlabCounts
+		maxZeroTargetVec3 int
+		totalPrims        int
+		estBytes          uint64
+		canSlab           = true
 	)
 	limit := d.decodedLimit()
 	remBytes := uint64(0)
@@ -1570,8 +1899,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 		}
 		for pi := range rm.Primitives {
 			rp := &rm.Primitives[pi]
+			isMorph := len(rp.Targets) > 0
 			c := &rigidCounts
-			if len(rp.Targets) > 0 {
+			if isMorph {
 				c = &morphCounts
 			}
 			if accIdx, ok := rp.Attributes["POSITION"]; ok {
@@ -1580,7 +1910,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					canSlab = false
 					break
 				}
-				c.pos += n
+				if markSlabAcc(accIdx, isMorph) {
+					c.pos += n
+				}
 			}
 			if accIdx, ok := rp.Attributes["NORMAL"]; ok {
 				n, ok := accCount(accIdx)
@@ -1588,7 +1920,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					canSlab = false
 					break
 				}
-				c.norm += n
+				if markSlabAcc(accIdx, isMorph) {
+					c.norm += n
+				}
 			}
 			if accIdx, ok := rp.Attributes["TANGENT"]; ok {
 				n, ok := accCount(accIdx)
@@ -1596,7 +1930,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					canSlab = false
 					break
 				}
-				c.vec4 += n
+				if markSlabAcc(accIdx, isMorph) {
+					c.vec4 += n
+				}
 			}
 			if accIdx, ok := rp.Attributes["TEXCOORD_0"]; ok {
 				n, ok := accCount(accIdx)
@@ -1604,7 +1940,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					canSlab = false
 					break
 				}
-				c.uv += n
+				if markSlabAcc(accIdx, isMorph) {
+					c.uv += n
+				}
 				uvSetCount := 1
 				if accIdx1, ok1 := rp.Attributes["TEXCOORD_1"]; ok1 {
 					n1, ok := accCount(accIdx1)
@@ -1612,7 +1950,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						canSlab = false
 						break
 					}
-					c.uv += n1
+					if markSlabAcc(accIdx1, isMorph) {
+						c.uv += n1
+					}
 					uvSetCount = 2
 					for set := 2; ; set++ {
 						accIdxN, okN := rp.Attributes[indexedAttrName("TEXCOORD_", set)]
@@ -1624,7 +1964,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 							canSlab = false
 							break
 						}
-						c.uv += nn
+						if markSlabAcc(accIdxN, isMorph) {
+							c.uv += nn
+						}
 						uvSetCount++
 					}
 					if !canSlab {
@@ -1638,7 +1980,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					canSlab = false
 					break
 				}
-				c.uv += n1
+				if markSlabAcc(accIdx1, isMorph) {
+					c.uv += n1
+				}
 			}
 			colSets := 0
 			for set := 0; ; set++ {
@@ -1651,7 +1995,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					canSlab = false
 					break
 				}
-				c.vec4 += n
+				if markSlabAcc(accIdx, isMorph) {
+					c.vec4 += n
+				}
 				colSets++
 			}
 			if !canSlab {
@@ -1671,7 +2017,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						canSlab = false
 						break
 					}
-					c.joints += n
+					if markSlabAcc(jAcc, isMorph) {
+						c.joints += n
+					}
 				}
 				if hasW {
 					n, ok := accCount(wAcc)
@@ -1679,7 +2027,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						canSlab = false
 						break
 					}
-					c.vec4 += n
+					if markSlabAcc(wAcc, isMorph) {
+						c.vec4 += n
+					}
 				}
 				skinSets++
 			}
@@ -1696,9 +2046,11 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					canSlab = false
 					break
 				}
-				c.idx += n
+				if markSlabAcc(*rp.Indices, isMorph) {
+					c.idx += n
+				}
 			}
-			if len(rp.Targets) > 0 {
+			if isMorph {
 				c.targets += len(rp.Targets)
 				for _, rt := range rp.Targets {
 					if accIdx, ok := rt["POSITION"]; ok {
@@ -1707,7 +2059,14 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 							canSlab = false
 							break
 						}
-						c.pos += n
+						if accFlags[accIdx]&accZeroTarget != 0 || (accFlags[accIdx]&accMorphSeen == 0 && d.isZeroVec3Accessor(accIdx)) {
+							accFlags[accIdx] |= accZeroTarget
+							if n > maxZeroTargetVec3 {
+								maxZeroTargetVec3 = n
+							}
+						} else if markSlabAcc(accIdx, true) {
+							c.pos += n
+						}
 					}
 					if accIdx, ok := rt["NORMAL"]; ok {
 						n, ok := accCount(accIdx)
@@ -1715,7 +2074,14 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 							canSlab = false
 							break
 						}
-						c.norm += n
+						if accFlags[accIdx]&accZeroTarget != 0 || (accFlags[accIdx]&accMorphSeen == 0 && d.isZeroVec3Accessor(accIdx)) {
+							accFlags[accIdx] |= accZeroTarget
+							if n > maxZeroTargetVec3 {
+								maxZeroTargetVec3 = n
+							}
+						} else if markSlabAcc(accIdx, true) {
+							c.norm += n
+						}
 					}
 					if accIdx, ok := rt["TANGENT"]; ok {
 						n, ok := accCount(accIdx)
@@ -1723,7 +2089,14 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 							canSlab = false
 							break
 						}
-						c.norm += n
+						if accFlags[accIdx]&accZeroTarget != 0 || (accFlags[accIdx]&accMorphSeen == 0 && d.isZeroVec3Accessor(accIdx)) {
+							accFlags[accIdx] |= accZeroTarget
+							if n > maxZeroTargetVec3 {
+								maxZeroTargetVec3 = n
+							}
+						} else if markSlabAcc(accIdx, true) {
+							c.norm += n
+						}
 					}
 				}
 				if !canSlab {
@@ -1734,10 +2107,11 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 	}
 
 	var (
-		rigidSlabs meshAttrSlabs
-		morphSlabs meshAttrSlabs
-		primSlab   []Primitive
-		primOff    int
+		rigidSlabs     meshAttrSlabs
+		morphSlabs     meshAttrSlabs
+		zeroTargetVec3 []math3d.Vec3
+		primSlab       []Primitive
+		primOff        int
 	)
 	if totalPrims > 0 {
 		primSlab = make([]Primitive, totalPrims)
@@ -1745,6 +2119,57 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 	if canSlab {
 		rigidSlabs.init(rigidCounts)
 		morphSlabs.init(morphCounts)
+		if maxZeroTargetVec3 > 0 {
+			zeroTargetVec3 = make([]math3d.Vec3, maxZeroTargetVec3)
+		}
+	}
+
+	type cachedPosEntry struct {
+		pos    []math3d.Vec3
+		bounds math3d.AABB
+		fin    bool
+	}
+	type cachedVec3Entry struct {
+		vals []math3d.Vec3
+		fin  bool
+	}
+	type cachedVec2Entry struct {
+		vals []math3d.Vec2
+		fin  bool
+	}
+	type cachedVec4Entry struct {
+		vals []math3d.Vec4
+		fin  bool
+	}
+	type cachedJointsEntry struct {
+		vals [][4]uint16
+		maxJ uint16
+	}
+	type cachedIdxEntry struct {
+		vals   []uint32
+		maxIdx uint32
+	}
+	type attrCacheKey struct {
+		accIdx  int
+		isMorph bool
+	}
+	var (
+		posCache    map[attrCacheKey]cachedPosEntry
+		vec3Cache   map[attrCacheKey]cachedVec3Entry
+		vec2Cache   map[attrCacheKey]cachedVec2Entry
+		vec4Cache   map[attrCacheKey]cachedVec4Entry
+		colorCache  map[attrCacheKey]cachedVec4Entry
+		jointsCache map[attrCacheKey]cachedJointsEntry
+		idxCache    map[attrCacheKey]cachedIdxEntry
+	)
+	isMultiAcc := func(accIdx int, isMorph bool) bool {
+		if !canSlab {
+			return false
+		}
+		if isMorph {
+			return accFlags[accIdx]&accMorphMulti != 0
+		}
+		return accFlags[accIdx]&accRigidMulti != 0
 	}
 
 	for mi, rm := range raws {
@@ -1786,8 +2211,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 				}
 			}
 
+			isMorph := len(rp.Targets) > 0
 			slabs := &rigidSlabs
-			if len(rp.Targets) > 0 {
+			if isMorph {
 				slabs = &morphSlabs
 			}
 
@@ -1820,61 +2246,122 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*12); err != nil {
 					return nil, err
 				}
-				pos, bounds, fin, err := d.readVec3Into(accIdx, slabs.allocPos(cnt), true)
-				if err != nil {
-					return nil, fmt.Errorf("gltf: mesh %d primitive %d POSITION: %w", mi, pi, err)
+				key := attrCacheKey{accIdx: accIdx, isMorph: isMorph}
+				if e, hit := posCache[key]; hit {
+					prim.Positions = e.pos
+					prim.Bounds = e.bounds
+					chk.posFinite = e.fin
+				} else {
+					pos, bounds, fin, err := d.readVec3Into(accIdx, slabs.allocPos(cnt), true)
+					if err != nil {
+						return nil, fmt.Errorf("gltf: mesh %d primitive %d POSITION: %w", mi, pi, err)
+					}
+					prim.Positions = pos
+					prim.Bounds = bounds
+					chk.posFinite = fin
+					if isMultiAcc(accIdx, isMorph) {
+						if posCache == nil {
+							posCache = make(map[attrCacheKey]cachedPosEntry)
+						}
+						posCache[key] = cachedPosEntry{pos: pos, bounds: bounds, fin: fin}
+					}
 				}
-				prim.Positions = pos
-				prim.Bounds = bounds
-				chk.posFinite = fin
 			}
 			if accIdx, ok := rp.Attributes["NORMAL"]; ok {
 				cnt := d.Accessors[accIdx].Count
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*12); err != nil {
 					return nil, err
 				}
-				norms, _, fin, err := d.readVec3Into(accIdx, slabs.allocNorm(cnt), false)
-				if err != nil {
-					return nil, fmt.Errorf("gltf: mesh %d primitive %d NORMAL: %w", mi, pi, err)
+				key := attrCacheKey{accIdx: accIdx, isMorph: isMorph}
+				if e, hit := vec3Cache[key]; hit {
+					prim.Normals = e.vals
+					chk.nrmFinite = e.fin
+				} else {
+					norms, _, fin, err := d.readVec3Into(accIdx, slabs.allocNorm(cnt), false)
+					if err != nil {
+						return nil, fmt.Errorf("gltf: mesh %d primitive %d NORMAL: %w", mi, pi, err)
+					}
+					prim.Normals = norms
+					chk.nrmFinite = fin
+					if isMultiAcc(accIdx, isMorph) {
+						if vec3Cache == nil {
+							vec3Cache = make(map[attrCacheKey]cachedVec3Entry)
+						}
+						vec3Cache[key] = cachedVec3Entry{vals: norms, fin: fin}
+					}
 				}
-				prim.Normals = norms
-				chk.nrmFinite = fin
 			}
 			if accIdx, ok := rp.Attributes["TANGENT"]; ok {
 				cnt := d.Accessors[accIdx].Count
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*16); err != nil {
 					return nil, err
 				}
-				tans, fin, err := d.readVec4Into(accIdx, slabs.allocVec4(cnt))
-				if err != nil {
-					return nil, fmt.Errorf("gltf: mesh %d primitive %d TANGENT: %w", mi, pi, err)
+				key := attrCacheKey{accIdx: accIdx, isMorph: isMorph}
+				if e, hit := vec4Cache[key]; hit {
+					prim.Tangents = e.vals
+					chk.tanFinite = e.fin
+				} else {
+					tans, fin, err := d.readVec4Into(accIdx, slabs.allocVec4(cnt))
+					if err != nil {
+						return nil, fmt.Errorf("gltf: mesh %d primitive %d TANGENT: %w", mi, pi, err)
+					}
+					prim.Tangents = tans
+					chk.tanFinite = fin
+					if isMultiAcc(accIdx, isMorph) {
+						if vec4Cache == nil {
+							vec4Cache = make(map[attrCacheKey]cachedVec4Entry)
+						}
+						vec4Cache[key] = cachedVec4Entry{vals: tans, fin: fin}
+					}
 				}
-				prim.Tangents = tans
-				chk.tanFinite = fin
 			}
 			if accIdx, ok := rp.Attributes["TEXCOORD_0"]; ok {
 				cnt := d.Accessors[accIdx].Count
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*8); err != nil {
 					return nil, err
 				}
-				uv, fin, err := d.readVec2Into(accIdx, slabs.allocUV(cnt))
-				if err != nil {
-					return nil, fmt.Errorf("gltf: mesh %d primitive %d TEXCOORD_0: %w", mi, pi, err)
+				key := attrCacheKey{accIdx: accIdx, isMorph: isMorph}
+				if e, hit := vec2Cache[key]; hit {
+					prim.TexCoords0 = e.vals
+					chk.uvFinite = chk.uvFinite && e.fin
+				} else {
+					uv, fin, err := d.readVec2Into(accIdx, slabs.allocUV(cnt))
+					if err != nil {
+						return nil, fmt.Errorf("gltf: mesh %d primitive %d TEXCOORD_0: %w", mi, pi, err)
+					}
+					prim.TexCoords0 = uv
+					chk.uvFinite = chk.uvFinite && fin
+					if isMultiAcc(accIdx, isMorph) {
+						if vec2Cache == nil {
+							vec2Cache = make(map[attrCacheKey]cachedVec2Entry)
+						}
+						vec2Cache[key] = cachedVec2Entry{vals: uv, fin: fin}
+					}
 				}
-				prim.TexCoords0 = uv
-				chk.uvFinite = chk.uvFinite && fin
 			}
 			if accIdx, ok := rp.Attributes["TEXCOORD_1"]; ok {
 				cnt := d.Accessors[accIdx].Count
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*8); err != nil {
 					return nil, err
 				}
-				uv, fin, err := d.readVec2Into(accIdx, slabs.allocUV(cnt))
-				if err != nil {
-					return nil, fmt.Errorf("gltf: mesh %d primitive %d TEXCOORD_1: %w", mi, pi, err)
+				key := attrCacheKey{accIdx: accIdx, isMorph: isMorph}
+				if e, hit := vec2Cache[key]; hit {
+					prim.TexCoords1 = e.vals
+					chk.uvFinite = chk.uvFinite && e.fin
+				} else {
+					uv, fin, err := d.readVec2Into(accIdx, slabs.allocUV(cnt))
+					if err != nil {
+						return nil, fmt.Errorf("gltf: mesh %d primitive %d TEXCOORD_1: %w", mi, pi, err)
+					}
+					prim.TexCoords1 = uv
+					chk.uvFinite = chk.uvFinite && fin
+					if isMultiAcc(accIdx, isMorph) {
+						if vec2Cache == nil {
+							vec2Cache = make(map[attrCacheKey]cachedVec2Entry)
+						}
+						vec2Cache[key] = cachedVec2Entry{vals: uv, fin: fin}
+					}
 				}
-				prim.TexCoords1 = uv
-				chk.uvFinite = chk.uvFinite && fin
 			}
 			// UV sets are numbered from 0 without gaps (glTF 2.0 §3.7.2.1), so TexCoords stops at the first missing TEXCOORD_n; a later set stays reachable through PrimitiveTexCoords.
 			if prim.TexCoords0 != nil {
@@ -1899,12 +2386,24 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*8); err != nil {
 							return nil, err
 						}
-						uv, fin, err := d.readVec2Into(accIdx, slabs.allocUV(cnt))
-						if err != nil {
-							return nil, fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, name, err)
+						key := attrCacheKey{accIdx: accIdx, isMorph: isMorph}
+						if e, hit := vec2Cache[key]; hit {
+							tcSets[set] = e.vals
+							chk.uvFinite = chk.uvFinite && e.fin
+						} else {
+							uv, fin, err := d.readVec2Into(accIdx, slabs.allocUV(cnt))
+							if err != nil {
+								return nil, fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, name, err)
+							}
+							tcSets[set] = uv
+							chk.uvFinite = chk.uvFinite && fin
+							if isMultiAcc(accIdx, isMorph) {
+								if vec2Cache == nil {
+									vec2Cache = make(map[attrCacheKey]cachedVec2Entry)
+								}
+								vec2Cache[key] = cachedVec2Entry{vals: uv, fin: fin}
+							}
 						}
-						tcSets[set] = uv
-						chk.uvFinite = chk.uvFinite && fin
 					}
 				}
 				prim.TexCoords = tcSets
@@ -1926,6 +2425,12 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*16); err != nil {
 						return nil, err
 					}
+					key := attrCacheKey{accIdx: accIdx, isMorph: isMorph}
+					if e, hit := colorCache[key]; hit {
+						colSets[set] = e.vals
+						chk.colFinite = chk.colFinite && e.fin
+						continue
+					}
 					var colors []math3d.Vec4
 					var fin bool
 					switch acc.Type {
@@ -1946,6 +2451,12 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 					}
 					colSets[set] = colors
 					chk.colFinite = chk.colFinite && fin
+					if isMultiAcc(accIdx, isMorph) {
+						if colorCache == nil {
+							colorCache = make(map[attrCacheKey]cachedVec4Entry)
+						}
+						colorCache[key] = cachedVec4Entry{vals: colors, fin: fin}
+					}
 				}
 				prim.Colors = colSets
 				prim.Colors0 = colSets[0]
@@ -2004,13 +2515,27 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*8); err != nil {
 							return nil, err
 						}
-						joints, maxJ, err := d.readJointsInto(jointsAcc, slabs.allocJoints(cnt))
-						if err != nil {
-							return nil, fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, jointsName, err)
-						}
-						jSets[set] = joints
-						if len(joints) > 0 && int32(maxJ) > primMaxJoint {
-							primMaxJoint = int32(maxJ)
+						key := attrCacheKey{accIdx: jointsAcc, isMorph: isMorph}
+						if e, hit := jointsCache[key]; hit {
+							jSets[set] = e.vals
+							if len(e.vals) > 0 && int32(e.maxJ) > primMaxJoint {
+								primMaxJoint = int32(e.maxJ)
+							}
+						} else {
+							joints, maxJ, err := d.readJointsInto(jointsAcc, slabs.allocJoints(cnt))
+							if err != nil {
+								return nil, fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, jointsName, err)
+							}
+							jSets[set] = joints
+							if len(joints) > 0 && int32(maxJ) > primMaxJoint {
+								primMaxJoint = int32(maxJ)
+							}
+							if isMultiAcc(jointsAcc, isMorph) {
+								if jointsCache == nil {
+									jointsCache = make(map[attrCacheKey]cachedJointsEntry)
+								}
+								jointsCache[key] = cachedJointsEntry{vals: joints, maxJ: maxJ}
+							}
 						}
 					}
 					if hasWeights {
@@ -2018,12 +2543,24 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*16); err != nil {
 							return nil, err
 						}
-						weights, fin, err := d.readWeightsInto(weightsAcc, slabs.allocVec4(cnt))
-						if err != nil {
-							return nil, fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, weightsName, err)
+						key := attrCacheKey{accIdx: weightsAcc, isMorph: isMorph}
+						if e, hit := vec4Cache[key]; hit {
+							wSets[set] = e.vals
+							chk.wgtFinite = chk.wgtFinite && e.fin
+						} else {
+							weights, fin, err := d.readWeightsInto(weightsAcc, slabs.allocVec4(cnt))
+							if err != nil {
+								return nil, fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, weightsName, err)
+							}
+							wSets[set] = weights
+							chk.wgtFinite = chk.wgtFinite && fin
+							if isMultiAcc(weightsAcc, isMorph) {
+								if vec4Cache == nil {
+									vec4Cache = make(map[attrCacheKey]cachedVec4Entry)
+								}
+								vec4Cache[key] = cachedVec4Entry{vals: weights, fin: fin}
+							}
 						}
-						wSets[set] = weights
-						chk.wgtFinite = chk.wgtFinite && fin
 					}
 				}
 				prim.Joints = jSets
@@ -2053,16 +2590,29 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*4); err != nil {
 					return nil, err
 				}
-				indices, maxIdx, err := d.readIndicesInto(idxAcc, slabs.allocIdx(cnt))
-				if err != nil {
-					return nil, fmt.Errorf("gltf: mesh %d primitive %d indices: %w", mi, pi, err)
+				key := attrCacheKey{accIdx: idxAcc, isMorph: isMorph}
+				if e, hit := idxCache[key]; hit {
+					prim.Indices = e.vals
+					chk.idxChecked = true
+					chk.maxIdx = e.maxIdx
+				} else {
+					indices, maxIdx, err := d.readIndicesInto(idxAcc, slabs.allocIdx(cnt))
+					if err != nil {
+						return nil, fmt.Errorf("gltf: mesh %d primitive %d indices: %w", mi, pi, err)
+					}
+					prim.Indices = indices
+					chk.idxChecked = true
+					chk.maxIdx = maxIdx
+					if isMultiAcc(idxAcc, isMorph) {
+						if idxCache == nil {
+							idxCache = make(map[attrCacheKey]cachedIdxEntry)
+						}
+						idxCache[key] = cachedIdxEntry{vals: indices, maxIdx: maxIdx}
+					}
 				}
-				prim.Indices = indices
-				chk.idxChecked = true
-				chk.maxIdx = maxIdx
 			}
 
-			if len(rp.Targets) > 0 {
+			if isMorph {
 				prim.Targets = slabs.allocTargets(len(rp.Targets))
 				for ti, rt := range rp.Targets {
 					var target MorphTarget
@@ -2074,12 +2624,25 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*12); err != nil {
 							return nil, err
 						}
-						pos, _, fin, err := d.readVec3Into(accIdx, slabs.allocPos(cnt), false)
-						if err != nil {
-							return nil, fmt.Errorf("gltf: mesh %d primitive %d target %d POSITION: %w", mi, pi, ti, err)
+						if canSlab && accFlags[accIdx]&accZeroTarget != 0 {
+							target.Positions = zeroTargetVec3[:cnt:cnt]
+						} else if e, hit := vec3Cache[attrCacheKey{accIdx: accIdx, isMorph: true}]; hit {
+							target.Positions = e.vals
+							chk.targetFinite = chk.targetFinite && e.fin
+						} else {
+							pos, _, fin, err := d.readVec3Into(accIdx, slabs.allocPos(cnt), false)
+							if err != nil {
+								return nil, fmt.Errorf("gltf: mesh %d primitive %d target %d POSITION: %w", mi, pi, ti, err)
+							}
+							target.Positions = pos
+							chk.targetFinite = chk.targetFinite && fin
+							if isMultiAcc(accIdx, true) {
+								if vec3Cache == nil {
+									vec3Cache = make(map[attrCacheKey]cachedVec3Entry)
+								}
+								vec3Cache[attrCacheKey{accIdx: accIdx, isMorph: true}] = cachedVec3Entry{vals: pos, fin: fin}
+							}
 						}
-						target.Positions = pos
-						chk.targetFinite = chk.targetFinite && fin
 					}
 					if accIdx, ok := rt["NORMAL"]; ok {
 						if accIdx < 0 || accIdx >= len(d.Accessors) {
@@ -2089,12 +2652,25 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*12); err != nil {
 							return nil, err
 						}
-						norms, _, fin, err := d.readVec3Into(accIdx, slabs.allocNorm(cnt), false)
-						if err != nil {
-							return nil, fmt.Errorf("gltf: mesh %d primitive %d target %d NORMAL: %w", mi, pi, ti, err)
+						if canSlab && accFlags[accIdx]&accZeroTarget != 0 {
+							target.Normals = zeroTargetVec3[:cnt:cnt]
+						} else if e, hit := vec3Cache[attrCacheKey{accIdx: accIdx, isMorph: true}]; hit {
+							target.Normals = e.vals
+							chk.targetFinite = chk.targetFinite && e.fin
+						} else {
+							norms, _, fin, err := d.readVec3Into(accIdx, slabs.allocNorm(cnt), false)
+							if err != nil {
+								return nil, fmt.Errorf("gltf: mesh %d primitive %d target %d NORMAL: %w", mi, pi, ti, err)
+							}
+							target.Normals = norms
+							chk.targetFinite = chk.targetFinite && fin
+							if isMultiAcc(accIdx, true) {
+								if vec3Cache == nil {
+									vec3Cache = make(map[attrCacheKey]cachedVec3Entry)
+								}
+								vec3Cache[attrCacheKey{accIdx: accIdx, isMorph: true}] = cachedVec3Entry{vals: norms, fin: fin}
+							}
 						}
-						target.Normals = norms
-						chk.targetFinite = chk.targetFinite && fin
 					}
 					if accIdx, ok := rt["TANGENT"]; ok {
 						if accIdx < 0 || accIdx >= len(d.Accessors) {
@@ -2104,12 +2680,25 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 						if err := d.chargeDecodedBytes(decodedBytes, uint64(cnt)*12); err != nil {
 							return nil, err
 						}
-						tans, _, fin, err := d.readVec3Into(accIdx, slabs.allocNorm(cnt), false)
-						if err != nil {
-							return nil, fmt.Errorf("gltf: mesh %d primitive %d target %d TANGENT: %w", mi, pi, ti, err)
+						if canSlab && accFlags[accIdx]&accZeroTarget != 0 {
+							target.Tangents = zeroTargetVec3[:cnt:cnt]
+						} else if e, hit := vec3Cache[attrCacheKey{accIdx: accIdx, isMorph: true}]; hit {
+							target.Tangents = e.vals
+							chk.targetFinite = chk.targetFinite && e.fin
+						} else {
+							tans, _, fin, err := d.readVec3Into(accIdx, slabs.allocNorm(cnt), false)
+							if err != nil {
+								return nil, fmt.Errorf("gltf: mesh %d primitive %d target %d TANGENT: %w", mi, pi, ti, err)
+							}
+							target.Tangents = tans
+							chk.targetFinite = chk.targetFinite && fin
+							if isMultiAcc(accIdx, true) {
+								if vec3Cache == nil {
+									vec3Cache = make(map[attrCacheKey]cachedVec3Entry)
+								}
+								vec3Cache[attrCacheKey{accIdx: accIdx, isMorph: true}] = cachedVec3Entry{vals: tans, fin: fin}
+							}
 						}
-						target.Tangents = tans
-						chk.targetFinite = chk.targetFinite && fin
 					}
 					fin, err := d.readTargetSets(rt, rp.Attributes, &target, decodedBytes)
 					if err != nil {

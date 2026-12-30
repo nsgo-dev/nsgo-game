@@ -160,22 +160,26 @@ type Assets struct {
 	maxTexDim            int
 	maxTexDimFor         func(modelPath, imageName string) int
 
-	primMu             sync.RWMutex
-	primCacheGen       uint64
-	gltfPrimMeshes     map[gltfPrimMeshKey]cachedGLTFPrimMesh
-	gltfPrimInflight   map[gltfPrimMeshKey]*primMeshCall
-	gltfPrimSkins      map[gltfPrimSkinKey]*PartSkin
-	gltfSkinLoss       map[gltfPrimKey]render3d.SkinInfluenceLoss
-	gltfSkinBindBounds map[skinBindBoundsKey]skinBindBoundsEntry
-	primMeshHits       atomic.Uint64
-	primMeshMisses     atomic.Uint64
-	primTangentGens    atomic.Uint64
-	primSkinHits       atomic.Uint64
-	primSkinMisses     atomic.Uint64
-	skinLossHits       atomic.Uint64
-	skinLossMisses     atomic.Uint64
-	skinBoundsHits     atomic.Uint64
-	skinBoundsMisses   atomic.Uint64
+	primMu                sync.RWMutex
+	primCacheGen          uint64
+	gltfPrimMeshes        map[gltfPrimMeshKey]cachedGLTFPrimMesh
+	gltfPrimInflight      map[gltfPrimMeshKey]*primMeshCall
+	gltfPrimMorphMeshes   map[gltfPrimMeshKey]cachedGLTFPrimMorphMesh
+	gltfPrimMorphInflight map[gltfPrimMeshKey]*primMorphMeshCall
+	gltfPrimSkins         map[gltfPrimSkinKey]*PartSkin
+	gltfSkinLoss          map[gltfPrimKey]render3d.SkinInfluenceLoss
+	gltfSkinBindBounds    map[skinBindBoundsKey]skinBindBoundsEntry
+	primMeshHits          atomic.Uint64
+	primMeshMisses        atomic.Uint64
+	primMorphHits         atomic.Uint64
+	primMorphMisses       atomic.Uint64
+	primTangentGens       atomic.Uint64
+	primSkinHits          atomic.Uint64
+	primSkinMisses        atomic.Uint64
+	skinLossHits          atomic.Uint64
+	skinLossMisses        atomic.Uint64
+	skinBoundsHits        atomic.Uint64
+	skinBoundsMisses      atomic.Uint64
 }
 
 // KeepImagesPacked makes a leave the pictures inside glTF models packed, as [render3d.EncodedImage]s, and returns a. Without it each of them is decoded while Build runs and stays decoded in memory for the life of a and of every Built scene, next to the texture on the GPU; with it a [Renderer] decodes a few at a time, each for its upload alone. A picture that is damaged behind its header then fails NewRenderer instead of Build, and a scene added again is decoded again.
@@ -276,6 +280,12 @@ type primMeshCall struct {
 	err   error
 }
 
+type primMorphMeshCall struct {
+	done  chan struct{}
+	entry cachedGLTFPrimMorphMesh
+	err   error
+}
+
 type gltfPrimCacheStats struct {
 	MeshHits         uint64
 	MeshMisses       uint64
@@ -339,6 +349,8 @@ func (a *Assets) Clear() {
 	a.primCacheGen++
 	clear(a.gltfPrimMeshes)
 	clear(a.gltfPrimInflight)
+	clear(a.gltfPrimMorphMeshes)
+	clear(a.gltfPrimMorphInflight)
 	clear(a.gltfPrimSkins)
 	clear(a.gltfSkinLoss)
 	clear(a.gltfSkinBindBounds)
@@ -405,7 +417,7 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 		completed = true
 		return nil, err
 	}
-	doc, err = gltf.LoadModelFS(a.fsys, path)
+	doc, err = gltf.LoadModelFSWithOptions(a.fsys, path, gltf.LoadOptions{CompactBuffers: true})
 	completed = true
 	if err != nil {
 		return nil, err
@@ -1379,6 +1391,77 @@ func (a *Assets) gltfPrimMesh(key gltfPrimMeshKey, compute func(alt cachedGLTFPr
 	return entry, false, nil
 }
 
+// gltfPrimMorphMesh returns the immutable cached zero-weight morph primitive
+// template for key across Build, BuildObject, and BuildPrefab calls sharing a.
+// Concurrent misses deduplicate through gltfPrimMorphInflight outside primMu.
+// Returned mesh, target, and weight slices are shared read-only across zero-weight instances.
+func (a *Assets) gltfPrimMorphMesh(key gltfPrimMeshKey, compute func() (cachedGLTFPrimMorphMesh, error)) (cachedGLTFPrimMorphMesh, bool, error) {
+	a.primMu.RLock()
+	if c, ok := a.gltfPrimMorphMeshes[key]; ok {
+		a.primMu.RUnlock()
+		a.primMorphHits.Add(1)
+		return c, true, nil
+	}
+	a.primMu.RUnlock()
+
+	a.primMu.Lock()
+	if c, ok := a.gltfPrimMorphMeshes[key]; ok {
+		a.primMu.Unlock()
+		a.primMorphHits.Add(1)
+		return c, true, nil
+	}
+	if call, ok := a.gltfPrimMorphInflight[key]; ok {
+		a.primMu.Unlock()
+		<-call.done
+		if call.err != nil {
+			return cachedGLTFPrimMorphMesh{}, false, call.err
+		}
+		a.primMorphHits.Add(1)
+		return call.entry, true, nil
+	}
+	gen := a.primCacheGen
+	call := &primMorphMeshCall{done: make(chan struct{})}
+	if a.gltfPrimMorphInflight == nil {
+		a.gltfPrimMorphInflight = make(map[gltfPrimMeshKey]*primMorphMeshCall)
+	}
+	a.gltfPrimMorphInflight[key] = call
+	a.primMu.Unlock()
+
+	var (
+		entry     cachedGLTFPrimMorphMesh
+		err       error
+		completed bool
+	)
+	defer func() {
+		a.primMu.Lock()
+		if a.gltfPrimMorphInflight[key] == call {
+			delete(a.gltfPrimMorphInflight, key)
+		}
+		if completed && err == nil && a.primCacheGen == gen {
+			if a.gltfPrimMorphMeshes == nil {
+				a.gltfPrimMorphMeshes = make(map[gltfPrimMeshKey]cachedGLTFPrimMorphMesh)
+			}
+			a.gltfPrimMorphMeshes[key] = entry
+		}
+		a.primMu.Unlock()
+		call.entry = entry
+		if !completed && err == nil {
+			call.err = errPrimMeshPanicked
+		} else {
+			call.err = err
+		}
+		close(call.done)
+	}()
+
+	entry, err = compute()
+	completed = true
+	if err != nil {
+		return cachedGLTFPrimMorphMesh{}, false, err
+	}
+	a.primMorphMisses.Add(1)
+	return entry, false, nil
+}
+
 // gltfPrimSkin returns the immutable cached PartSkin for key across builds
 // sharing a. Returned slices are shared read-only across callers.
 func (a *Assets) gltfPrimSkin(key gltfPrimSkinKey, compute func() (*PartSkin, error)) (*PartSkin, bool, error) {
@@ -1459,8 +1542,11 @@ func (a *Assets) skinBindBounds(key skinBindBoundsKey, d *Drawable, joints []mat
 		return d.skinnedBounds(joints)
 	}
 
-	bounds := d.skinnedBounds(joints)
-	reach := skinBindBoundsReach(d)
+	bounds, reach, fastOK := nearIdentityBindBounds(d, joints)
+	if !fastOK {
+		bounds = d.skinnedBounds(joints)
+		reach = skinBindBoundsReach(d)
+	}
 
 	a.primMu.Lock()
 	if existing, ok := a.gltfSkinBindBounds[key]; ok {
