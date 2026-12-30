@@ -17,10 +17,17 @@ func FuzzFindField(f *testing.F) {
 	f.Add([]byte("{\"a\":"), "a")
 	f.Add([]byte(""), "")
 	f.Add([]byte("a: 1"), `["\"]`)
+	f.Add([]byte("a: {b: 1}\na: {c: 2}\n"), "a.c")
+	f.Add([]byte("{\"a\": {\"b\": 1}, \"a\": {\"c\": 2}}"), "a.c")
+	f.Add([]byte("{\n  a: 1,\n  \"b\": 2}"), "b")
+	f.Add([]byte("a:\n  - b:\n"), "a[0].b")
 	f.Fuzz(func(t *testing.T, data []byte, field string) {
 		line, col := loaderr.FindField(data, field)
 		if n := maxLines(data); line < 0 || col < 0 || line > n {
 			t.Fatalf("FindField = %d:%d outside a document of at most %d lines", line, col, n)
+		}
+		if l, c := loaderr.Parse(data).FindField(field); l != line || c != col {
+			t.Fatalf("Parse(data).FindField = %d:%d, FindField = %d:%d", l, c, line, col)
 		}
 	})
 }

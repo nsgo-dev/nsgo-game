@@ -148,7 +148,25 @@ func TestFindField(t *testing.T) {
 		if l != tc.wantLine || c != tc.wantColn {
 			t.Errorf("FindField(%q) = %d:%d, want %d:%d", tc.field, l, c, tc.wantLine, tc.wantColn)
 		}
+		if l, c := loaderr.Parse([]byte(tc.data)).FindField(tc.field); l != tc.wantLine || c != tc.wantColn {
+			t.Errorf("Parse.FindField(%q) = %d:%d, want %d:%d", tc.field, l, c, tc.wantLine, tc.wantColn)
+		}
 	}
+}
+
+func BenchmarkFindField(b *testing.B) {
+	data := []byte("items:\n" + strings.Repeat("  - {name: part, at: [1, 2, 3], size: 0.5}\n", 1000))
+	b.Run("each", func(b *testing.B) {
+		for b.Loop() {
+			loaderr.FindField(data, "items[900].size")
+		}
+	})
+	b.Run("document", func(b *testing.B) {
+		d := loaderr.Parse(data)
+		for b.Loop() {
+			d.FindField("items[900].size")
+		}
+	})
 }
 
 func TestFindFieldAliasCycle(t *testing.T) {

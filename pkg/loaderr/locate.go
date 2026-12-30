@@ -91,7 +91,7 @@ func LocateJSON(err error, file string, data []byte, fix string) error {
 	return &Error{File: file, Problem: err.Error(), Fix: fix, Err: err}
 }
 
-// FindField returns the 1-based line and column of the value at field (a path as Path writes it) in data, a YAML or JSON document. For a mapping key it is the key's position. When field is not in data it returns the position of the nearest enclosing value that is, the document's start for an empty field, and 0, 0 when data does not parse.
+// FindField returns the 1-based line and column of the value at field (a path as Path writes it) in data, a YAML or JSON document. Parse looks up many fields without parsing data again for each. For a mapping key it is the key's position. When field is not in data it returns the position of the nearest enclosing value that is, the document's start for an empty field, and 0, 0 when data does not parse.
 func FindField(data []byte, field string) (line, column int) {
 	return findFieldWith(data, field, walk)
 }
