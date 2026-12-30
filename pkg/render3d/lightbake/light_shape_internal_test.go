@@ -719,7 +719,7 @@ func TestSphereLightOnRandomWalkSubsurface(t *testing.T) {
 	}
 }
 
-// TestRayQueryShapedLightsMatchCPU checks that a RayQuery device, whose bake shader has no light shapes, leaves bakes of shaped lights to the CPU, and that RenderCamera, which shades on the CPU, renders them through it.
+// TestRayQueryShapedLightsMatchCPU checks that RenderCamera renders shaped lights through a RayQuery device that traces the rays while the CPU shades. TestRayQuerySoftLightsMatchCPU holds the bakes, whose shader samples them, to the CPU.
 func TestRayQueryShapedLightsMatchCPU(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
 	defer sr.Close()
@@ -727,23 +727,6 @@ func TestRayQueryShapedLightsMatchCPU(t *testing.T) {
 	for name, light := range map[string]StaticLight{"sphere": pointAt(math3d.Vec3{X: -1, Y: 2}, 0.5), "area": area} {
 		scene := testRayQueryBakeScene()
 		scene.Lights = append(scene.Lights, light)
-		opts := Options{Resolution: 32, TexelsPerUnit: 2, Samples: 4, Bounces: 1, ProbeSamples: 16, Workers: 2, Denoise: DenoiseNone}
-		bake := func(o Options) ([]math3d.Vec3, []render3d.IrradianceSH) {
-			res, err := Bake(scene, o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			grid, err := BakeLightProbeGrid(nil, scene, math3d.AABB{Min: math3d.Vec3{X: -1, Y: 0.5, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1.5, Z: 1}}, [3]int{2, 1, 2}, o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return res.Atlases[0].Irradiance, grid.Probes
-		}
-		cpuTexels, cpuProbes := bake(opts)
-		opts.GPUDevice, opts.GPUWaiter = sr.Device(), sr
-		if texels, probes := bake(opts); !slices.Equal(cpuTexels, texels) || !slices.Equal(cpuProbes, probes) {
-			t.Errorf("%s: a RayQuery device changes the bake", name)
-		}
 		cam := CameraRenderOptions{Width: 24, Height: 16, Samples: 4, Bounces: 2, Seed: 9}
 		cpu := renderShape(t, scene, frontCamera(), cam)
 		cam.GPUDevice, cam.GPUWaiter = sr.Device(), sr
