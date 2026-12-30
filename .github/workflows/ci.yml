@@ -25,7 +25,7 @@ jobs:
   scope:
     name: Classify change scope
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     outputs:
       full: ${{ steps.scope.outputs.full }}
@@ -95,7 +95,7 @@ jobs:
   linux:
     name: Test (Linux)
     needs: scope
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'blacksmith-4vcpu-ubuntu-2404' }}
     # On GitHub's runner, with no Go cache, the root module's tests took 62 to 89 minutes over five runs (2026-12-26 and 12-27), and the rest of the job 19 to 24.
     timeout-minutes: 150
     # The Postgres stores' tests skip without a database, so the job gives them one.
@@ -136,7 +136,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/apt-debs
-          key: apt-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-fish-mesa-egl
+          key: apt-${{ runner.os }}-${{ runner.arch }}-blacksmith-4vcpu-ubuntu-2404-fish-mesa-egl
       - name: Install fish and Mesa's EGL
         if: needs.scope.outputs.full == 'true'
         run: |
@@ -351,7 +351,7 @@ jobs:
     name: Check and examples (Linux)
     needs: scope
     if: needs.scope.outputs.full == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'blacksmith-4vcpu-ubuntu-2404' }}
     # On GitHub's runner pull requests took 74 to 119 minutes from 2026-12-26 to 12-27, one more and three pushes to main ran out of 120, and a nightly run ran out of 150 on 12-24. Each step's slowest run adds up to about 155 minutes. A Go cache would not save the longest step, which vets each target from an empty one.
     timeout-minutes: 180
     permissions:
@@ -604,8 +604,8 @@ jobs:
     name: Test (Windows)
     needs: scope
     if: needs.scope.outputs.full == 'true'
-    # NSGO_WINDOWS_RUNNER (cirun-windows, as in nsgo and headless-kiln) moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's twenty shared runners; unset, it stays on the hosted windows-2025, and fork pull requests get no repository variables.
-    runs-on: ${{ vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || 'windows-2025' }}
+    # NSGO_WINDOWS_RUNNER (cirun-windows, as in nsgo and headless-kiln) moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's twenty shared runners; unset, it stays on the Blacksmith runner, and fork pull requests get no repository variables.
+    runs-on: ${{ vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || 'blacksmith-4vcpu-windows-2025' }}
     # Windows runs the suite several times more slowly than Linux, mostly in internal/gamecli and pkg/editor, whose tests run one at a time, and in pkg/scenemodel, whose hardware test compiles every shader variant on Direct3D. Test (Linux) runs both modules' whole suites on every change, so a pull request tests here only the packages scope selects (internal/ciscope/windows.go): those whose tests load a changed Go file that can behave differently on Windows (built for only one of Windows and Linux, or importing the file system, processes, the runtime, sockets or NSGo's GPU and system packages), or everything when the toolchain, a dependency, this workflow, an action or the classifier changes. Pushes to main, manual runs and the nightly run test every package.
     timeout-minutes: 120
     defaults:
@@ -625,7 +625,7 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: windows
-      # GitHub-hosted windows-2025 runners have no discrete GPU (WARP software adapter), so leave NSGO_REQUIRE_HARDWARE_GPU unset until NSGo supports opt-in software adapters on HardwareRenderer (https://github.com/nsgo-dev/nsgo/issues/5360).
+      # Blacksmith's Windows runner has no discrete GPU (WARP software adapter), so leave NSGO_REQUIRE_HARDWARE_GPU unset until NSGo supports opt-in software adapters on HardwareRenderer (https://github.com/nsgo-dev/nsgo/issues/5360).
       - name: Test
         if: needs.scope.outputs.windows != '[]'
         env:
@@ -719,7 +719,7 @@ jobs:
     name: Test (macOS)
     needs: scope
     if: needs.scope.outputs.full == 'true'
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     # Vetting iOS takes 24 seconds when the cache holds every package and 17 to over 28 minutes when a change reaches pkg/editor (2026-12-26 and 12-27). go vet compiles three variants of that package at once at about 3.6 GB each, more than this runner's 7 GB. The other steps add up to 10 minutes.
     timeout-minutes: 60
     steps:

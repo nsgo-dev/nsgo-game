@@ -21,7 +21,7 @@ jobs:
     if: >-
       ${{ !endsWith(github.actor, '[bot]')
       && !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association || github.event.pull_request.author_association) }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       # Not actions/first-interaction: v3.1.0 greets when either "the author has opened no issue" or "the repository has no earlier pull request" holds, without telling issues from pull requests and without filtering the pull requests by author, so a contributor who only ever opens pull requests is thanked for a "first pull request" every time. Instead, list the author's issues and pull requests here and count only those of the same kind as this event with a lower number.
