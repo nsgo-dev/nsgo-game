@@ -295,6 +295,14 @@ func TestDegenerateAndCrossingFacesLoad(t *testing.T) {
 	checkFan(t, [][3]float32{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}}, []int{0, 1, 1, 2, 2})
 }
 
+// TestDroppedFaceIsAnError checks that a face gwob drops never leaves the faces after it out of step with the index list, even where its text looks like the message of a smoothing group, which is ignored.
+func TestDroppedFaceIsAnError(t *testing.T) {
+	src := "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf bad boolean smooth=[ x\nf 1 2 3 4\n"
+	if _, err := LoadModelFS(fstest.MapFS{"m.obj": {Data: []byte(src)}}, "m.obj"); err == nil || !strings.Contains(err.Error(), "line=5 bad face") {
+		t.Fatalf("error %v, want the face on line 5", err)
+	}
+}
+
 func checkFan(t *testing.T, pts [][3]float32, corners []int) {
 	t.Helper()
 	ply := loadPolygonFile(t, "m.ply", plyPolygon(pts, corners, false))

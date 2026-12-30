@@ -701,7 +701,7 @@ func readMTLImage(fsys fs.FS, mtlPath string, mp mtlMap) ([]byte, string, error)
 func objParseError(msg string) error {
 	for _, prefix := range []string{"readLines: ", "scanLines: "} {
 		if rest, ok := strings.CutPrefix(msg, prefix); ok {
-			if strings.HasSuffix(rest, "]: unexpected") || strings.Contains(rest, "bad boolean smooth") {
+			if strings.HasSuffix(rest, "]: unexpected") || strings.Contains(rest, "bad boolean smooth=[") && !strings.Contains(rest, "bad face=[") {
 				return nil
 			}
 			return errors.New(rest)
