@@ -23,7 +23,7 @@ import (
 
 // LoadModelFS loads a glTF, VRM, OBJ, STL, PLY, FBX, 3MF, Collada, PCD, or USD/USDZ model from fsys by the extension of path, in any case. A .gltf, .glb, or .vrm file loads with LoadFS. An OBJ, STL, PLY, FBX, 3MF, Collada, PCD, or USD/USDZ file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
 //
-//   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
+//   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. In a file whose header names a version of Blender, which writes Pr and Pm only on request, Ns, Ka, illum, map_Ns and map_refl give the roughness and metallic of its Principled shader instead. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
 //   - STL, ASCII or binary: one node and mesh named after the file, with flat normals derived from each facet's winding (the facet normals in the file are ignored).
 //   - PLY, ASCII or binary (little- or big-endian): one node and mesh named after the file, supporting triangle/polygon meshes (fan-triangulated) and point clouds (ModePoints when 0 faces), with POSITION, optional NORMAL, COLOR_0, TEXCOORD_0, and custom scalar attributes.
 //   - FBX, binary (v7100–v7700, including zlib-compressed arrays) or ASCII: normalized from GlobalSettings axes and UnitScaleFactor (default 1 cm = 0.01 m) to glTF right-handed Y-up meters, with triangulated polygons, normals (or smoothing-group/flat normals when omitted), multi-set UVs (V-flipped), vertex colors, multi-material primitives, Phong/Lambert/PBR materials with embedded Video Content or external PNG/JPEG/WebP textures, node hierarchies (including PreRotation/PostRotation/RotationOrder/pivots/geometric transforms), skeletal skins (top-4 normalized joints), BlendShape morph targets, and keyframe TRS and morph-weight animations.
@@ -221,10 +221,15 @@ func importOBJ(fsys fs.FS, path string, data []byte) (*Document, error) {
 		}
 		if mm.mapPr.file != "" || mm.mapPm.file != "" {
 			img, activeMap, err := m.metallicRoughnessImage(fsys, mtlPath, mm.mapPr, mm.mapPm, imageIndex)
-			if err != nil {
+			switch {
+			case err == nil:
+				pbr["metallicRoughnessTexture"] = m.textureInfo(img, activeMap)
+			case mm.blender != nil && mm.blender.legacyMaps:
+				// Blender names its maps in any format and size, and by paths of the machine it ran on. A model that only lacks these two still opens, with plain factors.
+				pbr["roughnessFactor"], pbr["metallicFactor"] = mm.blender.roughness, mm.blender.metallic
+			default:
 				return 0, err
 			}
-			pbr["metallicRoughnessTexture"] = m.textureInfo(img, activeMap)
 		}
 		i := len(m.materials)
 		m.materials = append(m.materials, out)
@@ -755,6 +760,21 @@ type mtlMaterial struct {
 	bumpScale float32
 	mapPr     mtlMap
 	mapPm     mtlMap
+	// blender holds what only a file Blender wrote is read for, nil for every other program's.
+	blender *mtlBlender
+}
+
+// mtlBlender is the metallic of a material Blender exported without its PBR extensions option: the grey Ka where the illumination model reflects, so its illum and the metallic map's map_refl are kept too.
+type mtlBlender struct {
+	ka    float32
+	hasKa bool
+	illum int
+	hasPm bool
+	// mapNs is the roughness map itself, not an exponent, and mapRefl the metallic one.
+	mapNs, mapRefl mtlMap
+	// legacyMaps is set when either of those two is used, and roughness and metallic are the factors without them.
+	legacyMaps          bool
+	roughness, metallic float32
 }
 
 // mtlMap is an image file named by an MTL texture statement, with optional -s/-o UV transform and the statement and line that named it for errors; file is empty when the material has no such map.
@@ -765,6 +785,49 @@ type mtlMap struct {
 	hasTransform bool
 	scale        [2]float32
 	offset       [2]float32
+}
+
+// blenderMTL reports whether an MTL file's leading comments name the version of Blender that wrote it, as in "# Blender 5.2.0 LTS MTL File: 'None'".
+func blenderMTL(data []byte) bool {
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		if line != "" && line[0] != '#' {
+			return false
+		}
+		if v, ok := strings.CutPrefix(line, "# Blender "); ok && v != "" && v[0] >= '0' && v[0] <= '9' && strings.Contains(v, " MTL File") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveBlender turns what Blender's exporter wrote of a Principled material into Pr and Pm where the file has neither: Ns is 1000 * (1 - roughness)^2, and Ka the metallic, except that a metallic of 0 is written as 1 with an illum that does not reflect. map_Ns and map_refl take the place of map_Pr and map_Pm, with the factors to use without them kept in blender.
+func (m *mtlMaterial) resolveBlender() {
+	b := m.blender
+	if !b.hasPm && b.hasKa && (b.illum == 3 || b.illum == 6 || b.ka < 1) {
+		m.metallic = b.ka
+	}
+	if !m.hasPr && m.hasNs {
+		m.roughness, m.hasPr = clamp01(1-float32(math.Sqrt(float64(m.ns)/1000))), true
+	}
+	b.roughness, b.metallic = m.roughness, m.metallic
+	if !m.hasPr {
+		// The Principled default, for a roughness map that cannot be read.
+		b.roughness = 0.5
+	}
+	if m.mapPr.file == "" && b.mapNs.file != "" {
+		m.mapPr, b.legacyMaps = b.mapNs, true
+	}
+	if m.mapPm.file == "" && b.mapRefl.file != "" {
+		m.mapPm, b.legacyMaps = b.mapRefl, true
+	}
+	// Blender writes a map instead of the value, so the map is the whole of it.
+	if m.mapPr.file != "" && !m.hasPr {
+		m.roughness, m.hasPr = 1, true
+	}
+	if m.mapPm.file != "" && !b.hasPm {
+		m.metallic = 1
+	}
 }
 
 // effectiveRoughness returns Pr when set, else converts Ns/Ks to PBR roughness,
@@ -811,6 +874,7 @@ func (m *mtlMaterial) gltf() map[string]any {
 // parseMTL reads the materials of an MTL file by name. gwob's own MTL reader cannot tell an absent Kd from black, ignores Tr and keeps Ke as unparsed text, so the importer reads the statements it converts itself and ignores the rest.
 func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 	lib := map[string]*mtlMaterial{}
+	blender := blenderMTL(data)
 	var cur *mtlMaterial
 	for n, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -825,9 +889,16 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 				return nil, fmt.Errorf("line %d: newmtl without a name", n+1)
 			}
 			cur = &mtlMaterial{name: rest, alpha: 1, roughness: 1, bumpScale: 1}
+			if blender {
+				cur.blender = &mtlBlender{}
+			}
 			lib[rest] = cur
 			continue
 		case "Kd", "Ke", "Ks", "Ns", "d", "Tr", "Pr", "Pm", "map_Kd", "map_Ke", "map_d", "map_Pr", "map_Pm", "map_Bump", "bump", "norm":
+		case "Ka", "illum", "map_Ns", "map_refl":
+			if !blender {
+				continue
+			}
 		default:
 			continue
 		}
@@ -835,8 +906,12 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 			return nil, fmt.Errorf("line %d: %s before any newmtl", n+1, key)
 		}
 		switch key {
-		case "Kd", "Ke", "Ks":
+		case "Kd", "Ke", "Ks", "Ka":
 			c, err := mtlFloats(rest, 3)
+			if err != nil && key == "Ka" {
+				// Nothing Blender wrote, and of no use to anyone else.
+				continue
+			}
 			if err != nil {
 				return nil, fmt.Errorf("line %d: %s: %w", n+1, key, err)
 			}
@@ -848,6 +923,12 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 				cur.ke, cur.hasKe = v, true
 			case "Ks":
 				cur.ks, cur.hasKs = v, true
+			case "Ka":
+				cur.blender.ka, cur.blender.hasKa = v[0], true
+			}
+		case "illum":
+			if c, err := mtlFloats(rest, 1); err == nil {
+				cur.blender.illum = int(c[0])
 			}
 		case "Ns":
 			c, err := mtlFloats(rest, 1)
@@ -873,10 +954,16 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 				cur.roughness, cur.hasPr = v, true
 			case "Pm":
 				cur.metallic = v
+				if blender {
+					cur.blender.hasPm = true
+				}
 			}
-		case "map_Kd", "map_Ke", "map_d", "map_Pr", "map_Pm":
+		case "map_Kd", "map_Ke", "map_d", "map_Pr", "map_Pm", "map_Ns", "map_refl":
 			mp, _, err := parseMTLMap(key, rest, n+1, false)
 			if err != nil {
+				if key == "map_Ns" || key == "map_refl" {
+					continue
+				}
 				return nil, err
 			}
 			switch key {
@@ -890,6 +977,10 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 				cur.mapPr = mp
 			case "map_Pm":
 				cur.mapPm = mp
+			case "map_Ns":
+				cur.blender.mapNs = mp
+			case "map_refl":
+				cur.blender.mapRefl = mp
 			}
 		case "map_Bump", "bump", "norm":
 			mp, scale, err := parseMTLMap(key, rest, n+1, true)
@@ -897,6 +988,11 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 				return nil, err
 			}
 			cur.bump, cur.bumpScale = mp, scale
+		}
+	}
+	if blender {
+		for _, m := range lib {
+			m.resolveBlender()
 		}
 	}
 	return lib, nil

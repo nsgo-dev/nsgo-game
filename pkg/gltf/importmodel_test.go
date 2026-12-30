@@ -3,9 +3,11 @@ package gltf
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -174,6 +176,157 @@ func TestLoadModelFSMTLPBRFactors(t *testing.T) {
 		if m.RoughnessFactor != w[0] || m.MetallicFactor != w[1] {
 			t.Errorf("%s roughness, metallic = %v, %v; want %v, %v", m.Name, m.RoughnessFactor, m.MetallicFactor, w[0], w[1])
 		}
+	}
+}
+
+// The statements are those Blender 5.2 writes without its PBR extensions option, for the metallic and roughness each name gives.
+func TestLoadModelFSMTLFromBlender(t *testing.T) {
+	const header = "# Blender 5.2.0 LTS MTL File: 'None'\n# www.blender.org\n\n"
+	const mtl = `newmtl m0.4:0.35
+Ns 422.499969
+Ka 0.400000 0.400000 0.400000
+Ks 0.500000 0.500000 0.500000
+illum 3
+newmtl m1:0.1
+Ns 810.000000
+Ka 1.000000 1.000000 1.000000
+illum 3
+newmtl m0:0.8
+Ns 39.999996
+Ka 1.000000 1.000000 1.000000
+d 0.400000
+illum 9
+newmtl m0:0.2
+Ns 640.000000
+Ka 1.000000 1.000000 1.000000
+illum 2
+newmtl m0.3:0.7
+Ns 90.000000
+Ka 0.300000 0.300000 0.300000
+d 0.500000
+illum 6
+newmtl m0.02:0
+Ns 1000.000000
+Ka 0.020000 0.020000 0.020000
+Ks 0.000000 0.000000 0.000000
+illum 1
+newmtl m0.7:1
+Ns 0.000000
+Ka 0.700000 0.700000 0.700000
+illum 3
+newmtl m0.6:0.25
+Pr 0.250000
+Pm 0.600000
+Ks 0.500000 0.500000 0.500000
+illum 3
+`
+	var names []string
+	obj := "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n"
+	for line := range strings.Lines(mtl) {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "newmtl "); ok {
+			names = append(names, name)
+			obj += "usemtl " + name + "\nf 1 2 3\n"
+		}
+	}
+	load := func(t *testing.T, text string) []Material {
+		t.Helper()
+		doc, err := LoadModelFS(fstest.MapFS{"m.obj": {Data: []byte(obj)}, "m.mtl": {Data: []byte(text)}}, "m.obj")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Materials) != len(names) {
+			t.Fatalf("%d materials, want %d", len(doc.Materials), len(names))
+		}
+		return doc.Materials
+	}
+	for _, m := range load(t, header+mtl) {
+		var metallic, roughness float64
+		if _, err := fmt.Sscanf(m.Name, "m%g:%g", &metallic, &roughness); err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(float64(m.MetallicFactor)-metallic) > 1e-4 || math.Abs(float64(m.RoughnessFactor)-roughness) > 1e-4 {
+			t.Errorf("metallic and roughness = %v and %v, want %v and %v", m.MetallicFactor, m.RoughnessFactor, metallic, roughness)
+		}
+	}
+	// What Blender never writes there is skipped, as in the files of every other program.
+	odd := strings.Replace(mtl, "Ka 0.400000 0.400000 0.400000\n", "Ka 0.400000 0.400000 0.400000\nKa spectral a.rfl 1\nillum\nmap_refl -type sphere\n", 1)
+	if m := load(t, header+odd)[0]; math.Abs(float64(m.MetallicFactor-0.4)) > 1e-4 {
+		t.Errorf("odd statements: metallic = %v, want 0.4", m.MetallicFactor)
+	}
+	// Without the header, or with one that names no version of Blender, the same statements keep the meaning they have everywhere else.
+	for _, h := range []string{"", "# Blender MTL File: 'None'\n", "# exported for Blender 5\n"} {
+		m := load(t, h+mtl)[0]
+		if want := float32(math.Sqrt(2 / (422.499969 + 2))); m.MetallicFactor != 0 || math.Abs(float64(m.RoughnessFactor-want)) > 1e-6 {
+			t.Errorf("header %q: metallic and roughness = %v and %v, want 0 and %v", h, m.MetallicFactor, m.RoughnessFactor, want)
+		}
+	}
+}
+
+func TestLoadModelFSMTLFromBlenderMaps(t *testing.T) {
+	grey := func(size int, v uint8) *fstest.MapFile {
+		img := image.NewGray(image.Rect(0, 0, size, size))
+		for i := range img.Pix {
+			img.Pix[i] = v
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return &fstest.MapFile{Data: buf.Bytes()}
+	}
+	files := func(mtl string) fstest.MapFS {
+		return fstest.MapFS{
+			"m.obj":   {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl a\nf 1/1 2/2 3/3\n")},
+			"m.mtl":   {Data: []byte("# Blender 5.2.0 LTS MTL File: 'None'\n\nnewmtl a\nKs 0.5 0.5 0.5\n" + mtl)},
+			"r.png":   grey(2, 64),
+			"m.png":   grey(2, 200),
+			"big.png": grey(4, 200),
+		}
+	}
+	for name, tc := range map[string]struct {
+		mtl                 string
+		metallic, roughness float32
+		green, blue         uint8 // Zero for no texture.
+	}{
+		"both maps":      {"Ka 1 1 1\nillum 2\nmap_Ns r.png\nmap_refl m.png\n", 1, 1, 64, 200},
+		"roughness map":  {"Ka 0.3 0.3 0.3\nillum 3\nmap_Ns r.png\n", 0.3, 1, 64, 255},
+		"metallic map":   {"Ns 250\nKa 1 1 1\nillum 2\nmap_refl m.png\n", 1, 0.5, 255, 200},
+		"PBR extensions": {"illum 2\nmap_Pr r.png\nmap_Pm m.png\n", 1, 1, 64, 200},
+		"no such file":   {"Ns 90\nKa 0.3 0.3 0.3\nillum 3\nmap_refl gone.png\n", 0.3, 0.7, 0, 0},
+		"other format":   {"Ka 1 1 1\nillum 2\nmap_Ns r.exr\n", 0, 0.5, 0, 0},
+		"two sizes":      {"Ka 1 1 1\nillum 2\nmap_Ns r.png\nmap_refl big.png\n", 0, 0.5, 0, 0},
+	} {
+		doc, err := LoadModelFS(files(tc.mtl), "m.obj")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		m := doc.Materials[0]
+		if m.MetallicFactor != tc.metallic || m.RoughnessFactor != tc.roughness {
+			t.Errorf("%s: metallic and roughness factors = %v and %v, want %v and %v", name, m.MetallicFactor, m.RoughnessFactor, tc.metallic, tc.roughness)
+		}
+		if (m.MetallicRoughnessTexture != nil) != (tc.green > 0) {
+			t.Errorf("%s: metallicRoughnessTexture = %v", name, m.MetallicRoughnessTexture)
+			continue
+		}
+		if tc.green == 0 {
+			continue
+		}
+		data, err := doc.ImageBytes(doc.Textures[m.MetallicRoughnessTexture.TextureIndex].Source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA); c.G != tc.green || c.B != tc.blue {
+			t.Errorf("%s: packed pixel = %v, want green %d and blue %d", name, c, tc.green, tc.blue)
+		}
+	}
+	// A map the PBR extensions name must still be readable.
+	if _, err := LoadModelFS(files("map_Pr gone.png\n"), "m.obj"); err == nil {
+		t.Error("a missing map_Pr loaded without an error")
 	}
 }
 
