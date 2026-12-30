@@ -61,8 +61,10 @@ type Material struct {
 	Emissive math3d.Vec3
 	// BaseColorTexture is an optional sRGB albedo image.
 	BaseColorTexture image.Image
-	// DoubleSided allows rays to intersect both sides of triangles with this material.
+	// DoubleSided allows rays to intersect both sides of triangles with this material. RenderCamera takes a double-sided transmissive mesh for thin walls with no inside, unless it is closed and so bounds a solid.
 	DoubleSided bool
+	// ThinWalled keeps a double-sided transmissive mesh thin walls even where it is closed. RenderCamera only.
+	ThinWalled bool
 
 	// MetallicRoughnessTexture is an optional linear image whose green channel multiplies Roughness and blue channel Metallic, as glTF's metallicRoughnessTexture. RenderCamera only.
 	MetallicRoughnessTexture image.Image

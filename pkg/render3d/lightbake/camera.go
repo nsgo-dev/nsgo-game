@@ -439,6 +439,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	if opts.Panorama.Kind != PanoramaNone {
 		pano = newPanoramaCamera(cam, opts)
 	}
+	scene = scene.solidGlass()
 	if opts.IgnoreCulling {
 		scene = scene.ignoringCulling(true)
 	}

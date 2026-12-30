@@ -365,6 +365,8 @@ func partMaterial(p *scenemodel.Part) Material {
 	if p.Material.Transmission > 0 {
 		// Only refracted light splits; an opaque material keeps the zero value, which leaves its bake eligible for the RayQuery path.
 		mat.Dispersion = p.Material.Dispersion
+		// A volume always has an attenuation distance, so one without a thickness says that the surface is thin.
+		mat.ThinWalled = p.Material.Volume.AttenuationDistance > 0 && p.Material.Volume.ThicknessFactor == 0
 	}
 	sampler := func(t *scenemodel.Texture) *render3d.SamplerOptions {
 		s := t.Sampler
