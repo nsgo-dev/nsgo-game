@@ -155,6 +155,8 @@ fn decal_luma(c: vec3<f32>) -> f32 {
 }
 
 fn decal_relief_ratio(in: VertexOut) -> f32 {
+	// Sampled before any branch: textureSample is only allowed in uniform control flow.
+	let s = textureSample(normal_tex, albedo_samp, in.uv).xyz * 2.0 - vec3<f32>(1.0);
 	let n = normalize(in.normal);
 	let t_raw = in.tangent - n * dot(n, in.tangent);
 	if (dot(t_raw, t_raw) < 1e-8) {
@@ -162,7 +164,6 @@ fn decal_relief_ratio(in: VertexOut) -> f32 {
 	}
 	let t = normalize(t_raw);
 	let b = cross(n, t);
-	let s = textureSample(normal_tex, albedo_samp, in.uv).xyz * 2.0 - vec3<f32>(1.0);
 	let bumped_raw = t * s.x + b * s.y + n * s.z;
 	if (dot(bumped_raw, bumped_raw) < 1e-8) {
 		return 1.0;
