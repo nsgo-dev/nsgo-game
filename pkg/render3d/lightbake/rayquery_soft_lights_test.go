@@ -125,6 +125,64 @@ func TestRayQuerySoftLightsMatchCPU(t *testing.T) {
 	}
 }
 
+// TestRayQuerySoftLightsGiveTheHardLightsIrradiance bakes spheres that stand wholly above an open floor on the ray-query device. Such a floor receives exactly what the same light gives without a radius, which is baked without noise.
+func TestRayQuerySoftLightsGiveTheHardLightsIrradiance(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	at := math3d.Vec3{X: 1, Y: 2.6, Z: 0.4}
+	for _, tc := range []struct {
+		name  string
+		light StaticLight
+	}{
+		{"point", StaticLight{Kind: LightPoint, Position: at, Intensity: 12, Radius: 0.4}},
+		{"point_with_range", StaticLight{Kind: LightPoint, Position: at, Intensity: 12, Radius: 0.4, Range: 4}},
+		{"point_far_away", StaticLight{Kind: LightPoint, Position: math3d.Vec3{X: 1, Y: 5e4, Z: 0.4}, Intensity: 12e8, Radius: 1e-3}},
+		{"point_of_vanishing_radius", StaticLight{Kind: LightPoint, Position: at, Intensity: 12, Radius: 1e-30}},
+		{"spot", StaticLight{Kind: LightSpot, Position: at, Direction: math3d.Vec3{X: -0.35, Y: -1, Z: 0.1}, Intensity: 14, Radius: 0.3, InnerConeAngle: math3d.DegToRad(20), OuterConeAngle: math3d.DegToRad(45)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bake := func(radius float32, o Options) ([]bool, []math3d.Vec3) {
+				l := tc.light
+				l.Color, l.Radius = math3d.Vec3One(), radius
+				scene := oneLightScene(l)
+				scene.Meshes = scene.Meshes[:1]
+				o.Resolution, o.TexelsPerUnit, o.Padding, o.Denoise, o.Seed, o.DirectOnly = 32, 3, 1, DenoiseNone, 42, true
+				res, err := Bake(scene, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(res.Atlases) != 1 {
+					t.Fatalf("%d atlases, want 1", len(res.Atlases))
+				}
+				if o.GPUDevice != nil && res.Stats.Device != "gpu-rayquery" {
+					t.Fatalf("baked on %q (%s), want the ray-query device", res.Stats.Device, res.Stats.FallbackReason)
+				}
+				return res.Atlases[0].Valid, res.Atlases[0].Irradiance
+			}
+			valid, hard := bake(0, Options{Samples: 1})
+			_, soft := bake(tc.light.Radius, Options{Samples: 64, GPUDevice: sr.Device(), GPUWaiter: sr})
+			var want, got, worst float64
+			n := 0
+			for i, ok := range valid {
+				if !ok {
+					continue
+				}
+				h, s := float64(luminance(hard[i])), float64(luminance(soft[i]))
+				want, got, worst = want+h, got+s, max(worst, math.Abs(s-h))
+				n++
+			}
+			want, got = want/float64(max(n, 1)), got/float64(max(n, 1))
+			t.Logf("mean %.5f, want %.5f; a texel is off by at most %.5f", got, want, worst)
+			if !(want > 0.01) || !(math.Abs(got-want) <= 2e-3*want) {
+				t.Errorf("mean %.5f, want %.5f", got, want)
+			}
+			if !(worst <= 0.15*want) {
+				t.Errorf("a texel is off by %.5f, want no more than the noise of 64 samples, %.5f", worst, 0.15*want)
+			}
+		})
+	}
+}
+
 // TestRayQuerySoftLightProbesMatchCPU covers the probes' direct term, which takes a soft light at its center, and their bounced one, which samples it.
 func TestRayQuerySoftLightProbesMatchCPU(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
