@@ -303,7 +303,7 @@ func resetRawSlice[T any](s []T) []T {
 	if cap(s) == 0 || cap(s) > maxPooledRawSliceCap {
 		return nil
 	}
-	clear(s[:len(s)])
+	clear(s)
 	return s[:0]
 }
 
