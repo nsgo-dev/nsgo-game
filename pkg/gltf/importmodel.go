@@ -23,9 +23,9 @@ import (
 
 // LoadModelFS loads a glTF, VRM, OBJ, STL, PLY, FBX, 3MF, Collada, PCD, or USD/USDZ model from fsys by the extension of path, in any case. A .gltf, .glb, or .vrm file loads with LoadFS. An OBJ, STL, PLY, FBX, 3MF, Collada, PCD, or USD/USDZ file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
 //
-//   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. In a file whose header names a version of Blender, which writes Pr and Pm only on request, Ns, Ka, illum, map_Ns and map_refl give the roughness and metallic of its Principled shader instead. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
+//   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces of more than three corners, convex or concave, are triangulated, as in PLY files. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. In a file whose header names a version of Blender, which writes Pr and Pm only on request, Ns, Ka, illum, map_Ns and map_refl give the roughness and metallic of its Principled shader instead. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
 //   - STL, ASCII or binary: one node and mesh named after the file, with flat normals derived from each facet's winding (the facet normals in the file are ignored).
-//   - PLY, ASCII or binary (little- or big-endian): one node and mesh named after the file, supporting triangle/polygon meshes (fan-triangulated) and point clouds (ModePoints when 0 faces), with POSITION, optional NORMAL, COLOR_0, TEXCOORD_0, and custom scalar attributes.
+//   - PLY, ASCII or binary (little- or big-endian): one node and mesh named after the file, supporting triangle/polygon meshes and point clouds (ModePoints when 0 faces), with POSITION, optional NORMAL, COLOR_0, TEXCOORD_0, and custom scalar attributes.
 //   - FBX, binary (v7100–v7700, including zlib-compressed arrays) or ASCII: normalized from GlobalSettings axes and UnitScaleFactor (default 1 cm = 0.01 m) to glTF right-handed Y-up meters, with triangulated polygons, normals (or smoothing-group/flat normals when omitted), multi-set UVs (V-flipped), vertex colors, multi-material primitives, Phong/Lambert/PBR materials with embedded Video Content or external PNG/JPEG/WebP textures, node hierarchies (including PreRotation/PostRotation/RotationOrder/pivots/geometric transforms), skeletal skins (top-4 normalized joints), BlendShape morph targets, and keyframe TRS and morph-weight animations.
 //   - 3MF (.3mf): Open Packaging Conventions ZIP container with model units scaled to meters (default millimeter = 0.001 m; preserves 3MF's right-handed Z-up axes without rotation), multi-level component hierarchies and 3x4 affine transforms, external part references (p:path), base materials (sRGB-to-linear baseColorFactor), color groups (COLOR_0), and flat face normals.
 //   - Collada (.dae): XML scene graph with <asset> unit scaling and up-axis (Y_UP, Z_UP, X_UP) conversion to right-handed Y-up meters, triangulated <triangles>/<polylist>/<polygons> and <lines>, multi-input attributes (POSITION, NORMAL, V-flipped TEXCOORD_0/1, COLOR_0), Lambert/Phong/Blinn/Constant materials with safe fs.FS texture resolution, and nested <node>/<instance_node> hierarchies.
@@ -111,7 +111,8 @@ type importedImage struct {
 }
 
 func importOBJ(fsys fs.FS, path string, data []byte) (*Document, error) {
-	if err := checkOBJFaceLayouts(data); err != nil {
+	polygons, err := scanOBJFaces(data)
+	if err != nil {
 		return nil, fmt.Errorf("gltf: parse OBJ %s: %w", path, err)
 	}
 	normalized := normalizeOBJSmoothOn(data)
@@ -152,6 +153,8 @@ func importOBJ(fsys fs.FS, path string, data []byte) (*Document, error) {
 			copy(m.normals[i][:], v[norm:norm+3])
 		}
 	}
+	// gwob fans every face from its first corner, which fits convex faces only.
+	retriangulateFaces(obj.Indices, polygons, 1, m.positions)
 
 	mtl := map[string]*mtlMaterial{}
 	mtlPath := ""
@@ -707,15 +710,22 @@ func objParseError(msg string) error {
 	return nil
 }
 
-// checkOBJFaceLayouts reports a face vertex whose v/vt/vn layout differs from the first face's. gwob packs each vertex's values into one array whose stride it takes from whether any vertex had a texture coordinate or normal, so a file that mixes layouts has no fixed stride.
-func checkOBJFaceLayouts(data []byte) error {
+// scanOBJFaces returns where gwob's index list holds the faces of more than three corners, and reports a face vertex whose v/vt/vn layout differs from the first face's. gwob packs each vertex's values into one array whose stride it takes from whether any vertex had a texture coordinate or normal, so a file that mixes layouts has no fixed stride.
+func scanOBJFaces(data []byte) ([]fanFace, error) {
 	first, firstLine := -1, 0
+	indices := 0
+	var polygons []fanFace
 	for n, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "f ") {
 			continue
 		}
-		for _, v := range strings.Fields(line[2:]) {
+		corners := strings.Fields(line[2:])
+		if len(corners) > 3 {
+			polygons = append(polygons, fanFace{first: indices, corners: len(corners)})
+		}
+		indices += 3 * max(0, len(corners)-2)
+		for _, v := range corners {
 			// The same reading of v, v/vt, v//vn and v/vt/vn as gwob's addVertex.
 			parts := strings.FieldsFunc(strings.Replace(v, "//", "/0/", 1), func(r rune) bool { return r == '/' })
 			layout := 0
@@ -728,11 +738,11 @@ func checkOBJFaceLayouts(data []byte) error {
 			if first < 0 {
 				first, firstLine = layout, n+1
 			} else if layout != first {
-				return fmt.Errorf("line %d: face vertex %q has a different v/vt/vn layout than the faces from line %d; export every face with the same layout (all with or all without texture coordinates and normals)", n+1, v, firstLine)
+				return nil, fmt.Errorf("line %d: face vertex %q has a different v/vt/vn layout than the faces from line %d; export every face with the same layout (all with or all without texture coordinates and normals)", n+1, v, firstLine)
 			}
 		}
 	}
-	return nil
+	return polygons, nil
 }
 
 // mtlMaterial is the part of an MTL material the importer converts.

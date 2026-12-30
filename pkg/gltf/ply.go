@@ -480,6 +480,7 @@ type plyData struct {
 	customNames []string
 	customData  [][]float32
 	indices     []uint32
+	polygons    []fanFace // the faces of more than three corners in indices
 	hasFaces    bool
 }
 
@@ -600,6 +601,7 @@ func importPLY(data []byte, path string) (*Document, error) {
 			return nil, err
 		}
 	}
+	retriangulateFaces(out.indices, out.polygons, 2, out.positions)
 
 	name := "ply"
 	if path != "" {
@@ -700,7 +702,7 @@ func decodePLYASCII(body []byte, hdr *plyHeader, layout *plyVertexLayout, faceIn
 								}
 								faceVerts = append(faceVerts, uint32(idx))
 							}
-							if err := appendPLYFanTriangles(&out.indices, faceVerts, decodedBytes); err != nil {
+							if err := out.appendFace(faceVerts, decodedBytes); err != nil {
 								return fmt.Errorf("%s: line %d: face %d: %w", prefix, lineNum, fi, err)
 							}
 						} else {
@@ -981,7 +983,7 @@ func decodePLYBinary(body []byte, order binary.ByteOrder, hdr *plyHeader, layout
 								}
 								faceVerts = append(faceVerts, uint32(idx))
 							}
-							if err := appendPLYFanTriangles(&out.indices, faceVerts, decodedBytes); err != nil {
+							if err := out.appendFace(faceVerts, decodedBytes); err != nil {
 								return fmt.Errorf("%s: face %d: %w", prefix, fi, err)
 							}
 						} else {
@@ -1097,9 +1099,10 @@ func assignPLYVertex(out *plyData, layout *plyVertexLayout, vi int, vals []float
 	return nil
 }
 
-func appendPLYFanTriangles(indices *[]uint32, verts []uint32, decodedBytes *uint64) error {
+// appendFace adds a face as a fan from its first corner. The vertex element may follow the face element, so importPLY replaces the fans that do not fit their faces once it has read both.
+func (d *plyData) appendFace(verts []uint32, decodedBytes *uint64) error {
 	addedTris := len(verts) - 2
-	if len(*indices)/3+addedTris > maxPLYTriangles {
+	if len(d.indices)/3+addedTris > maxPLYTriangles {
 		return fmt.Errorf("triangulated face count exceeds limit %d", maxPLYTriangles)
 	}
 	addedBytes := uint64(addedTris) * 12
@@ -1107,9 +1110,12 @@ func appendPLYFanTriangles(indices *[]uint32, verts []uint32, decodedBytes *uint
 		return fmt.Errorf("decoded geometry exceeds %d byte limit", maxPLYDecodedBytes)
 	}
 	*decodedBytes += addedBytes
+	if len(verts) > 3 {
+		d.polygons = append(d.polygons, fanFace{first: len(d.indices), corners: len(verts)})
+	}
 	v0 := verts[0]
 	for i := 1; i+1 < len(verts); i++ {
-		*indices = append(*indices, v0, verts[i], verts[i+1])
+		d.indices = append(d.indices, v0, verts[i], verts[i+1])
 	}
 	return nil
 }

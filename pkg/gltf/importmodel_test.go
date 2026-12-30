@@ -493,6 +493,7 @@ func FuzzLoadModelFSOBJ(f *testing.F) {
 	f.Add([]byte("mtllib m.mtl\no A\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nusemtl a\nf 1/1/1 2/1/1 3/1/1\n"), []byte("newmtl a\nKd 1 0 0\nd 0.5\nKe 0 0 1\n"))
 	f.Add([]byte("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nf -4 -3 -2 -1\ng b\nf 1 2 4\n"), []byte(""))
 	f.Add([]byte("v 0 0 0\nvt 0 0\nf 1/1 1 1\n"), []byte("Kd 1 1 1\n"))
+	f.Add([]byte("v 0 0 0\nv 2 0 0\nv 2 1 0\nv 1 1 0\nv 1 2 0\nv 0 2 0\nf 5 4 3 2 1 6\nf 1 3 2 4 1 5 6\n"), []byte(""))
 	f.Fuzz(func(t *testing.T, obj, mtl []byte) {
 		_, _ = LoadModelFS(fstest.MapFS{"m.obj": {Data: obj}, "m.mtl": {Data: mtl}}, "m.obj")
 	})

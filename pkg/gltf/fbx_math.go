@@ -523,7 +523,9 @@ func composeFBXGeometricMatrix(t, rotDeg, scale [3]float64) mat4f64 {
 // triangulatePolygon triangulates a polygon with n >= 3 vertices given their
 // 3D positions, returning index triples into [0, n). Triangles return [0,1,2]
 // directly; quads and n-gons use projected 2D ear-clipping with deterministic
-// fan fallback for degenerate polygons.
+// fan fallback for degenerate polygons. When its budget runs out, or corners of
+// a hole joined to the outline hide every ear, polygonClipper takes over the
+// polygon unless a fan covers what is left.
 func triangulatePolygon(pts [][3]float64) [][3]int {
 	n := len(pts)
 	if n < 3 {
@@ -534,7 +536,7 @@ func triangulatePolygon(pts [][3]float64) [][3]int {
 	}
 	const maxEarClipVerts = 512
 	if n > maxEarClipVerts {
-		return fanTriangulate(n)
+		return clipConcavePolygon(pts, nil, fanTriangulate(n))
 	}
 
 	// Compute Newell polygon normal to pick the best 2D projection plane.
@@ -651,11 +653,25 @@ func triangulatePolygon(pts [][3]float64) [][3]int {
 			for i := 1; i+1 < len(rem); i++ {
 				tris = append(tris, [3]int{v0, rem[i], rem[i+1]})
 			}
-			return tris
+			return clipConcavePolygon(pts, rem, tris)
 		}
 	}
 	if len(rem) == 3 {
 		tris = append(tris, [3]int{rem[0], rem[1], rem[2]})
+	}
+	return tris
+}
+
+// clipConcavePolygon returns tris, a triangulation of the polygon with the corners
+// pts that ends in a fan of the corners ring, all of them for nil, or a better one
+// where that fan does not cover the ring.
+func clipConcavePolygon(pts [][3]float64, ring []int, tris [][3]int) [][3]int {
+	var clip polygonClipper
+	if !clip.project(pts) || clip.fanCovers(ring) {
+		return tris
+	}
+	if out, ok := clip.clip(); ok || clip.area(out) < clip.area(tris) {
+		return out
 	}
 	return tris
 }
