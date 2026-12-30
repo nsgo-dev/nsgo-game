@@ -12,40 +12,58 @@ import (
 // unpackWorkers is how many packed pictures unpackAhead holds decoded (and pre-mipped) at once.
 const unpackWorkers = 3
 
-var (
-	unpackSRGBOnce        sync.Once
-	unpackSRGBToLinearLUT [256]float64
-	unpackLinearToSRGBThr [255]float64
-	unpackLinearToSRGBCrs [4096]uint8
-)
+const maxPooledUnpackBytes = 16 << 20 // covers up to 2048x2048 RGBA8 transient decode/downscale buffers
 
-func ensureUnpackSRGBLUTs() {
-	unpackSRGBOnce.Do(func() {
-		for i := range 256 {
-			s := float64(i) / 255.0
-			if s <= 0.04045 {
-				unpackSRGBToLinearLUT[i] = s / 12.92
-			} else {
-				unpackSRGBToLinearLUT[i] = math.Pow((s+0.055)/1.055, 2.4)
-			}
+var unpackScratchLimits = [...]int{
+	64 << 10,
+	256 << 10,
+	1 << 20,
+	4 << 20,
+	16 << 20,
+}
+
+var unpackScratchPools [len(unpackScratchLimits)]sync.Pool
+
+func unpackScratchBucket(n int) int {
+	for i, lim := range unpackScratchLimits {
+		if n <= lim {
+			return i
 		}
-		for k := 1; k <= 255; k++ {
-			s := (float64(k) - 0.5) / 255.0
-			if s <= 0.04045 {
-				unpackLinearToSRGBThr[k-1] = s / 12.92
-			} else {
-				unpackLinearToSRGBThr[k-1] = math.Pow((s+0.055)/1.055, 2.4)
-			}
+	}
+	return -1
+}
+
+func acquireUnpackScratch(need int) (*[]byte, []byte) {
+	b := unpackScratchBucket(need)
+	if b < 0 {
+		return nil, make([]byte, need)
+	}
+	if v := unpackScratchPools[b].Get(); v != nil {
+		bp := v.(*[]byte)
+		buf := *bp
+		if cap(buf) >= need {
+			buf = buf[:need]
+			*bp = buf
+			return bp, buf
 		}
-		k := 0
-		for b := range 4096 {
-			v := float64(b) / 4096.0
-			for k < 255 && v >= unpackLinearToSRGBThr[k] {
-				k++
-			}
-			unpackLinearToSRGBCrs[b] = uint8(k)
-		}
-	})
+	}
+	buf := make([]byte, need, unpackScratchLimits[b])
+	bp := new([]byte)
+	*bp = buf
+	return bp, buf
+}
+
+func releaseUnpackScratch(bp *[]byte) {
+	if bp == nil {
+		return
+	}
+	c := cap(*bp)
+	b := unpackScratchBucket(c)
+	if b < 0 || c > maxPooledUnpackBytes {
+		return
+	}
+	*bp = (*bp)[:0]
+	unpackScratchPools[b].Put(bp)
 }
 
 // unpackSpec describes a packed texture and the upload parameters (color space,
@@ -183,13 +201,10 @@ func newUnpackAhead(specs []unpackSpec) *unpackAhead {
 			}
 			go func(spec unpackSpec, j *unpackJob) {
 				defer close(j.done)
-				buf, err := render3d.PixelBufferFromImageRGBA8(spec.tex.Image)
+				buf, err := decodeRGBA8MaybeDownscale(spec.tex.Image, spec.maxDim, spec.srgb)
 				if err != nil {
 					j.err = err
 					return
-				}
-				if spec.maxDim > 0 {
-					buf = downscaleRGBA8(buf, spec.maxDim, spec.srgb)
 				}
 				var mips []render3d.PixelBuffer
 				if spec.tex.Mipmaps && spec.coverage == 0 {
@@ -258,10 +273,6 @@ func buildRGBA8MipChain(base render3d.PixelBuffer, srgb bool) []render3d.PixelBu
 		}
 	}
 
-	if srgb {
-		ensureUnpackSRGBLUTs()
-	}
-
 	// Allocate a single contiguous backing buffer for mip levels 1..mipLevels-1.
 	totalBytes := 0
 	cw, ch := w, h
@@ -289,7 +300,7 @@ func buildRGBA8MipChain(base render3d.PixelBuffer, srgb bool) []render3d.PixelBu
 		nBytes := nextW * nextH * bpp
 		dst := backing[off : off+nBytes]
 		off += nBytes
-		downsampleRGBA8BoxInto(dst, cur, curW, curH, nextW, nextH, srgb)
+		render3d.DownsampleRGBA8BoxInto(dst, cur, curW, curH, nextW, nextH, srgb)
 		levels[lvl] = render3d.PixelBuffer{
 			Width:  nextW,
 			Height: nextH,
@@ -301,157 +312,6 @@ func buildRGBA8MipChain(base render3d.PixelBuffer, srgb bool) []render3d.PixelBu
 		curW, curH = nextW, nextH
 	}
 	return levels
-}
-
-// downsampleRGBA8BoxInto mirrors render3d's downsamplePixelsBoxInto for tightly
-// packed RGBA8 (bpp=4) so precomputed mip levels match UploadTexturePixels byte-for-byte.
-func downsampleRGBA8BoxInto(dst, src []byte, srcW, srcH, dstW, dstH int, srgb bool) {
-	const bpp = 4
-	srcRow := srcW * bpp
-	dstRow := dstW * bpp
-
-	// Fast path for even dimensions: exact 2x2 box average.
-	if srcW == dstW*2 && srcH == dstH*2 {
-		if srgb {
-			lut := &unpackSRGBToLinearLUT
-			for dy := range dstH {
-				r0 := src[dy*2*srcRow : dy*2*srcRow+srcRow]
-				r1 := src[(dy*2+1)*srcRow : (dy*2+1)*srcRow+srcRow]
-				dr := dst[dy*dstRow : dy*dstRow+dstRow]
-				_ = r0[srcRow-1]
-				_ = r1[srcRow-1]
-				_ = dr[dstRow-1]
-				for dx := range dstW {
-					sx := dx * 8
-					p0 := r0[sx : sx+8]
-					p1 := r1[sx : sx+8]
-					_ = p0[7]
-					_ = p1[7]
-					out := dr[dx*4 : dx*4+4]
-					_ = out[3]
-					out[0] = unpackLinearToSRGBByteFast((lut[p0[0]] + lut[p0[4]] + lut[p1[0]] + lut[p1[4]]) * 0.25)
-					out[1] = unpackLinearToSRGBByteFast((lut[p0[1]] + lut[p0[5]] + lut[p1[1]] + lut[p1[5]]) * 0.25)
-					out[2] = unpackLinearToSRGBByteFast((lut[p0[2]] + lut[p0[6]] + lut[p1[2]] + lut[p1[6]]) * 0.25)
-					out[3] = byte((int(p0[3]) + int(p0[7]) + int(p1[3]) + int(p1[7]) + 2) >> 2)
-				}
-			}
-			return
-		}
-		for dy := range dstH {
-			r0 := src[dy*2*srcRow : dy*2*srcRow+srcRow]
-			r1 := src[(dy*2+1)*srcRow : (dy*2+1)*srcRow+srcRow]
-			dr := dst[dy*dstRow : dy*dstRow+dstRow]
-			_ = r0[srcRow-1]
-			_ = r1[srcRow-1]
-			_ = dr[dstRow-1]
-			for dx := range dstW {
-				sx := dx * 8
-				p0 := r0[sx : sx+8]
-				p1 := r1[sx : sx+8]
-				_ = p0[7]
-				_ = p1[7]
-				out := dr[dx*4 : dx*4+4]
-				_ = out[3]
-				out[0] = byte((int(p0[0]) + int(p0[4]) + int(p1[0]) + int(p1[4]) + 2) >> 2)
-				out[1] = byte((int(p0[1]) + int(p0[5]) + int(p1[1]) + int(p1[5]) + 2) >> 2)
-				out[2] = byte((int(p0[2]) + int(p0[6]) + int(p1[2]) + int(p1[6]) + 2) >> 2)
-				out[3] = byte((int(p0[3]) + int(p0[7]) + int(p1[3]) + int(p1[7]) + 2) >> 2)
-			}
-		}
-		return
-	}
-
-	// General area-weighted box filter for odd or 1-texel-tall/wide dimensions.
-	scaleX := float64(srcW) / float64(dstW)
-	scaleY := float64(srcH) / float64(dstH)
-	for dy := range dstH {
-		sy0 := float64(dy) * scaleY
-		sy1 := float64(dy+1) * scaleY
-		iy0 := int(math.Floor(sy0))
-		iy1 := min(srcH-1, int(math.Ceil(sy1))-1)
-		for dx := range dstW {
-			sx0 := float64(dx) * scaleX
-			sx1 := float64(dx+1) * scaleX
-			ix0 := int(math.Floor(sx0))
-			ix1 := min(srcW-1, int(math.Ceil(sx1))-1)
-
-			var sum [4]float64
-			var sumW float64
-			for sy := iy0; sy <= iy1; sy++ {
-				wy := min(float64(sy+1), sy1) - max(float64(sy), sy0)
-				if wy <= 0 {
-					continue
-				}
-				rOff := sy * srcRow
-				for sx := ix0; sx <= ix1; sx++ {
-					wx := min(float64(sx+1), sx1) - max(float64(sx), sx0)
-					if wx <= 0 {
-						continue
-					}
-					w := wx * wy
-					off := rOff + sx*bpp
-					if srgb {
-						sum[0] += unpackSRGBToLinearLUT[src[off+0]] * w
-						sum[1] += unpackSRGBToLinearLUT[src[off+1]] * w
-						sum[2] += unpackSRGBToLinearLUT[src[off+2]] * w
-						sum[3] += float64(src[off+3]) * w
-					} else {
-						sum[0] += float64(src[off+0]) * w
-						sum[1] += float64(src[off+1]) * w
-						sum[2] += float64(src[off+2]) * w
-						sum[3] += float64(src[off+3]) * w
-					}
-					sumW += w
-				}
-			}
-			if sumW <= 0 {
-				continue
-			}
-			invW := 1.0 / sumW
-			out := dy*dstRow + dx*bpp
-			if srgb {
-				dst[out+0] = unpackLinearToSRGBByteFast(sum[0] * invW)
-				dst[out+1] = unpackLinearToSRGBByteFast(sum[1] * invW)
-				dst[out+2] = unpackLinearToSRGBByteFast(sum[2] * invW)
-				dst[out+3] = unpackClampByte(int(math.Round(sum[3] * invW)))
-			} else {
-				dst[out+0] = unpackClampByte(int(math.Round(sum[0] * invW)))
-				dst[out+1] = unpackClampByte(int(math.Round(sum[1] * invW)))
-				dst[out+2] = unpackClampByte(int(math.Round(sum[2] * invW)))
-				dst[out+3] = unpackClampByte(int(math.Round(sum[3] * invW)))
-			}
-		}
-	}
-}
-
-func unpackLinearToSRGBByteFast(v float64) uint8 {
-	if v <= 0 {
-		return 0
-	}
-	if v >= 1 {
-		return 255
-	}
-	b := int(v * 4096.0)
-	if b > 4095 {
-		b = 4095
-	}
-	// Bucket width 1/4096 (0.000244) < minimum gap between consecutive sRGB thresholds (~0.000304),
-	// so every value resolves to either k or k+1 with at most one comparison.
-	k := unpackLinearToSRGBCrs[b]
-	if k < 255 && v >= unpackLinearToSRGBThr[k] {
-		return k + 1
-	}
-	return k
-}
-
-func unpackClampByte(v int) uint8 {
-	if v < 0 {
-		return 0
-	}
-	if v > 255 {
-		return 255
-	}
-	return uint8(v)
 }
 
 // downscaledDimensions returns the aspect-preserving target dimensions capped
@@ -470,6 +330,27 @@ func downscaledDimensions(w, h, maxDim int) (dstW, dstH int, scaled bool) {
 	return dstW, dstH, true
 }
 
+// decodeRGBA8MaybeDownscale converts img to tightly packed RGBA8 and, when
+// maxDim > 0 requires downscaling, decodes into a pooled transient staging
+// buffer before resampling so oversized source pixels are not left as heap garbage.
+func decodeRGBA8MaybeDownscale(img image.Image, maxDim int, srgb bool) (render3d.PixelBuffer, error) {
+	if img != nil && maxDim > 0 {
+		b := img.Bounds()
+		if w, h := b.Dx(), b.Dy(); w > 0 && h > 0 {
+			if _, _, scaled := downscaledDimensions(w, h, maxDim); scaled {
+				bp, scratch := acquireUnpackScratch(w * h * 4)
+				defer releaseUnpackScratch(bp)
+				pb, err := render3d.PixelBufferFromImageRGBA8Into(scratch, img)
+				if err != nil {
+					return render3d.PixelBuffer{}, err
+				}
+				return downscaleRGBA8(pb, maxDim, srgb), nil
+			}
+		}
+	}
+	return render3d.PixelBufferFromImageRGBA8(img)
+}
+
 // downscaleRGBA8 resamples a tightly packed or strided RGBA8 PixelBuffer down
 // so neither dimension exceeds maxDim, preserving aspect ratio. When srgb is
 // true, RGB channels are filtered in linear light and alpha linearly.
@@ -485,29 +366,56 @@ func downscaleRGBA8(buf render3d.PixelBuffer, maxDim int, srgb bool) render3d.Pi
 	if stride == 0 {
 		stride = rowBytes
 	}
-	var cur []byte
+	var (
+		cur      []byte
+		curPool  *[]byte
+		pingPool *[]byte
+		pingBuf  []byte
+		pongPool *[]byte
+		pongBuf  []byte
+	)
+	defer func() {
+		releaseUnpackScratch(curPool)
+		releaseUnpackScratch(pingPool)
+		releaseUnpackScratch(pongPool)
+	}()
 	if stride == rowBytes {
 		cur = buf.Pixels[:rowBytes*curH]
 	} else {
-		cur = make([]byte, rowBytes*curH)
+		curPool, cur = acquireUnpackScratch(rowBytes * curH)
 		for y := range curH {
 			copy(cur[y*rowBytes:(y+1)*rowBytes], buf.Pixels[y*stride:y*stride+rowBytes])
 		}
 	}
-	if srgb {
-		ensureUnpackSRGBLUTs()
-	}
+	step := 0
 	// Chain fast 2x2 halvings while both dimensions are at least 2x the target.
+	// Only the final output buffer is heap-allocated; intermediate halvings reuse pooled scratch.
 	for curW >= dstW*2 && curH >= dstH*2 {
 		nextW := max(dstW, curW>>1)
 		nextH := max(dstH, curH>>1)
-		next := make([]byte, nextW*nextH*bpp)
-		downsampleRGBA8BoxInto(next, cur, curW, curH, nextW, nextH, srgb)
+		need := nextW * nextH * bpp
+		isFinal := nextW == dstW && nextH == dstH
+		var next []byte
+		if isFinal {
+			next = make([]byte, need)
+		} else if step&1 == 0 {
+			if pingPool == nil {
+				pingPool, pingBuf = acquireUnpackScratch(need)
+			}
+			next = pingBuf[:need]
+		} else {
+			if pongPool == nil {
+				pongPool, pongBuf = acquireUnpackScratch(need)
+			}
+			next = pongBuf[:need]
+		}
+		render3d.DownsampleRGBA8BoxInto(next, cur, curW, curH, nextW, nextH, srgb)
 		cur, curW, curH = next, nextW, nextH
+		step++
 	}
 	if curW != dstW || curH != dstH {
 		next := make([]byte, dstW*dstH*bpp)
-		downsampleRGBA8BoxInto(next, cur, curW, curH, dstW, dstH, srgb)
+		render3d.DownsampleRGBA8BoxInto(next, cur, curW, curH, dstW, dstH, srgb)
 		cur, curW, curH = next, dstW, dstH
 	}
 	return render3d.PixelBuffer{
@@ -551,11 +459,10 @@ func downscaleImage(img image.Image, maxDim int, srgb bool) (image.Image, bool) 
 	if _, _, scaled := downscaledDimensions(b.Dx(), b.Dy(), maxDim); !scaled {
 		return img, false
 	}
-	pb, err := render3d.PixelBufferFromImageRGBA8(img)
+	out, err := decodeRGBA8MaybeDownscale(img, maxDim, srgb)
 	if err != nil {
 		return img, false
 	}
-	out := downscaleRGBA8(pb, maxDim, srgb)
 	return &image.NRGBA{
 		Pix:    out.Pixels,
 		Stride: out.Stride,

@@ -27,6 +27,7 @@ var (
 	srgbByteToLinearF32LUT [256]float32
 	linearToSRGBThresh     [255]float64
 	linearToSRGBThresh4K   [256]float64
+	linearToSRGBThresh4K32 [256]float32
 	linearToSRGB4K         [4097]uint8
 )
 
@@ -56,9 +57,11 @@ func ensureSRGBLUTs() {
 			}
 			linearToSRGBThresh[k-1] = th
 			linearToSRGBThresh4K[k-1] = th * 4096.0
+			linearToSRGBThresh4K32[k-1] = float32(th * 4096.0)
 		}
 		// Sentinel so v4096 >= linearToSRGBThresh4K[255] is always false.
 		linearToSRGBThresh4K[255] = math.Inf(1)
+		linearToSRGBThresh4K32[255] = float32(math.Inf(1))
 		// Minimum spacing between consecutive thresholds is 4096/(255*12.92) > 1.24 > 1.0,
 		// so each integer bucket [b, b+1) contains at most one threshold.
 		k := 0
@@ -277,6 +280,14 @@ func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
 
 // PixelBufferFromImageRGBA8 converts any [image.Image] (including sub-images with a non-zero Bounds().Min) into a tightly packed straight-alpha RGBA8 [PixelBuffer], rounding 16-bit and float images to 8 bits per channel. When img is already an [*image.NRGBA], its channel bytes are copied verbatim even for pixels with zero alpha, preserving packed data maps. Every error wraps [ErrInvalidTexture].
 func PixelBufferFromImageRGBA8(img image.Image) (PixelBuffer, error) {
+	return PixelBufferFromImageRGBA8Into(nil, img)
+}
+
+// PixelBufferFromImageRGBA8Into is [PixelBufferFromImageRGBA8] that writes into
+// dst when dst is at least w*h*4 bytes and img cannot be reused zero-copy,
+// allowing callers (such as downscaling pipelines) to reuse pooled staging
+// buffers without allocating transient full-resolution copies.
+func PixelBufferFromImageRGBA8Into(dst []byte, img image.Image) (PixelBuffer, error) {
 	img, owned, err := unpackedOwned(img)
 	if err != nil {
 		return PixelBuffer{}, err
@@ -285,7 +296,7 @@ func PixelBufferFromImageRGBA8(img image.Image) (PixelBuffer, error) {
 	if err != nil {
 		return PixelBuffer{}, err
 	}
-	return pixelBufferRGBA8Into(nil, img, bounds, owned), nil
+	return pixelBufferRGBA8Into(dst, img, bounds, owned), nil
 }
 
 // imageUploadBounds returns img's bounds, or an error wrapping [ErrInvalidTexture] when img is nil, empty, or wider or taller than uint32 range.
@@ -2348,19 +2359,33 @@ func downsamplePixelsBox(src []byte, srcW, srcH, dstW, dstH, bpp int, srgb bool)
 	return dst
 }
 
+// DownsampleRGBA8BoxInto downsamples tightly packed RGBA8 pixels from srcW x srcH
+// into dstW x dstH using an area-weighted box filter (in linear light for RGB
+// when srgb is true, and linearly for alpha and non-sRGB images), matching
+// [UploadTexturePixels] mip generation.
+func DownsampleRGBA8BoxInto(dst, src []byte, srcW, srcH, dstW, dstH int, srgb bool) {
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return
+	}
+	if len(src) < srcW*srcH*4 || len(dst) < dstW*dstH*4 {
+		return
+	}
+	downsamplePixelsBoxInto(dst, src, srcW, srcH, dstW, dstH, 4, srgb)
+}
+
 type boxSpan struct {
 	ix0, ix1      int
-	wLeft, wRight float64
-	invSumW       float64
+	wLeft, wRight float32
+	invSumW       float32
 }
 
 type boxDownscaleScratch struct {
 	spans []boxSpan
-	hRow  []float64
-	vRow  []float64
+	hRow  []float32
+	vRow  []float32
 }
 
-const maxPooledBoxScratchElems = 16384 // 128 KiB per float64 row
+const maxPooledBoxScratchElems = 16384 // 64 KiB per float32 row
 
 var boxDownscaleScratchPool = sync.Pool{
 	New: func() any {
@@ -2377,12 +2402,12 @@ func getBoxDownscaleScratch(dstW, bpp int) *boxDownscaleScratch {
 	}
 	elems := dstW * bpp
 	if cap(sc.hRow) < elems {
-		sc.hRow = make([]float64, elems)
+		sc.hRow = make([]float32, elems)
 	} else {
 		sc.hRow = sc.hRow[:elems]
 	}
 	if cap(sc.vRow) < elems {
-		sc.vRow = make([]float64, elems)
+		sc.vRow = make([]float32, elems)
 	} else {
 		sc.vRow = sc.vRow[:elems]
 	}
@@ -2548,20 +2573,23 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 			wRight = min(float64(ix1+1), sx1) - max(float64(ix1), sx0)
 			sumW = wLeft + float64(ix1-ix0-1) + wRight
 		}
-		inv := 0.0
+		inv := float32(0)
 		if sumW > 0 {
-			inv = 1.0 / sumW
+			inv = float32(1.0 / sumW)
 		}
 		spans[dx] = boxSpan{
 			ix0:     ix0,
 			ix1:     ix1,
-			wLeft:   wLeft,
-			wRight:  wRight,
+			wLeft:   float32(wLeft),
+			wRight:  float32(wRight),
 			invSumW: inv,
 		}
 	}
 
-	sLUT := &srgbToLinearLUT
+	sLUT := &srgbByteToLinearF32LUT
+	elems := dstW * bpp
+	_ = hRow[elems-1]
+	_ = vRow[elems-1]
 	resampleRow := func(sy int) {
 		sRow := src[sy*srcRow : (sy+1)*srcRow : (sy+1)*srcRow]
 		if srcW == dstW {
@@ -2574,11 +2602,11 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 					hRow[off+0] = sLUT[sRow[off+0]]
 					hRow[off+1] = sLUT[sRow[off+1]]
 					hRow[off+2] = sLUT[sRow[off+2]]
-					hRow[off+3] = float64(sRow[off+3])
+					hRow[off+3] = float32(sRow[off+3])
 				}
 			default:
 				for i, v := range sRow {
-					hRow[i] = float64(v)
+					hRow[i] = float32(v)
 				}
 			}
 			return
@@ -2588,10 +2616,11 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 			for dx, sp := range spans {
 				off := sp.ix0 * 4
 				_ = sRow[off+3]
-				s0 := sLUT[sRow[off+0]] * sp.wLeft
-				s1 := sLUT[sRow[off+1]] * sp.wLeft
-				s2 := sLUT[sRow[off+2]] * sp.wLeft
-				s3 := float64(sRow[off+3]) * sp.wLeft
+				wl := sp.wLeft
+				s0 := sLUT[sRow[off+0]] * wl
+				s1 := sLUT[sRow[off+1]] * wl
+				s2 := sLUT[sRow[off+2]] * wl
+				s3 := float32(sRow[off+3]) * wl
 				if sp.ix1 > sp.ix0 {
 					for sx := sp.ix0 + 1; sx < sp.ix1; sx++ {
 						o := sx * 4
@@ -2599,80 +2628,88 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 						s0 += sLUT[sRow[o+0]]
 						s1 += sLUT[sRow[o+1]]
 						s2 += sLUT[sRow[o+2]]
-						s3 += float64(sRow[o+3])
+						s3 += float32(sRow[o+3])
 					}
 					o := sp.ix1 * 4
 					_ = sRow[o+3]
-					s0 += sLUT[sRow[o+0]] * sp.wRight
-					s1 += sLUT[sRow[o+1]] * sp.wRight
-					s2 += sLUT[sRow[o+2]] * sp.wRight
-					s3 += float64(sRow[o+3]) * sp.wRight
+					wr := sp.wRight
+					s0 += sLUT[sRow[o+0]] * wr
+					s1 += sLUT[sRow[o+1]] * wr
+					s2 += sLUT[sRow[o+2]] * wr
+					s3 += float32(sRow[o+3]) * wr
 				}
 				d := dx * 4
 				_ = hRow[d+3]
-				hRow[d+0] = s0 * sp.invSumW
-				hRow[d+1] = s1 * sp.invSumW
-				hRow[d+2] = s2 * sp.invSumW
-				hRow[d+3] = s3 * sp.invSumW
+				inv := sp.invSumW
+				hRow[d+0] = s0 * inv
+				hRow[d+1] = s1 * inv
+				hRow[d+2] = s2 * inv
+				hRow[d+3] = s3 * inv
 			}
 		case bpp == 4:
 			for dx, sp := range spans {
 				off := sp.ix0 * 4
 				_ = sRow[off+3]
-				s0 := float64(sRow[off+0]) * sp.wLeft
-				s1 := float64(sRow[off+1]) * sp.wLeft
-				s2 := float64(sRow[off+2]) * sp.wLeft
-				s3 := float64(sRow[off+3]) * sp.wLeft
+				wl := sp.wLeft
+				s0 := float32(sRow[off+0]) * wl
+				s1 := float32(sRow[off+1]) * wl
+				s2 := float32(sRow[off+2]) * wl
+				s3 := float32(sRow[off+3]) * wl
 				if sp.ix1 > sp.ix0 {
 					for sx := sp.ix0 + 1; sx < sp.ix1; sx++ {
 						o := sx * 4
 						_ = sRow[o+3]
-						s0 += float64(sRow[o+0])
-						s1 += float64(sRow[o+1])
-						s2 += float64(sRow[o+2])
-						s3 += float64(sRow[o+3])
+						s0 += float32(sRow[o+0])
+						s1 += float32(sRow[o+1])
+						s2 += float32(sRow[o+2])
+						s3 += float32(sRow[o+3])
 					}
 					o := sp.ix1 * 4
 					_ = sRow[o+3]
-					s0 += float64(sRow[o+0]) * sp.wRight
-					s1 += float64(sRow[o+1]) * sp.wRight
-					s2 += float64(sRow[o+2]) * sp.wRight
-					s3 += float64(sRow[o+3]) * sp.wRight
+					wr := sp.wRight
+					s0 += float32(sRow[o+0]) * wr
+					s1 += float32(sRow[o+1]) * wr
+					s2 += float32(sRow[o+2]) * wr
+					s3 += float32(sRow[o+3]) * wr
 				}
 				d := dx * 4
 				_ = hRow[d+3]
-				hRow[d+0] = s0 * sp.invSumW
-				hRow[d+1] = s1 * sp.invSumW
-				hRow[d+2] = s2 * sp.invSumW
-				hRow[d+3] = s3 * sp.invSumW
+				inv := sp.invSumW
+				hRow[d+0] = s0 * inv
+				hRow[d+1] = s1 * inv
+				hRow[d+2] = s2 * inv
+				hRow[d+3] = s3 * inv
 			}
 		case bpp == 2:
 			for dx, sp := range spans {
 				off := sp.ix0 * 2
-				s0 := float64(sRow[off+0]) * sp.wLeft
-				s1 := float64(sRow[off+1]) * sp.wLeft
+				wl := sp.wLeft
+				s0 := float32(sRow[off+0]) * wl
+				s1 := float32(sRow[off+1]) * wl
 				if sp.ix1 > sp.ix0 {
 					for sx := sp.ix0 + 1; sx < sp.ix1; sx++ {
 						o := sx * 2
-						s0 += float64(sRow[o+0])
-						s1 += float64(sRow[o+1])
+						s0 += float32(sRow[o+0])
+						s1 += float32(sRow[o+1])
 					}
 					o := sp.ix1 * 2
-					s0 += float64(sRow[o+0]) * sp.wRight
-					s1 += float64(sRow[o+1]) * sp.wRight
+					wr := sp.wRight
+					s0 += float32(sRow[o+0]) * wr
+					s1 += float32(sRow[o+1]) * wr
 				}
 				d := dx * 2
-				hRow[d+0] = s0 * sp.invSumW
-				hRow[d+1] = s1 * sp.invSumW
+				inv := sp.invSumW
+				hRow[d+0] = s0 * inv
+				hRow[d+1] = s1 * inv
 			}
 		default: // bpp == 1
 			for dx, sp := range spans {
-				s0 := float64(sRow[sp.ix0]) * sp.wLeft
+				s0 := float32(sRow[sp.ix0]) * sp.wLeft
 				if sp.ix1 > sp.ix0 {
 					for sx := sp.ix0 + 1; sx < sp.ix1; sx++ {
-						s0 += float64(sRow[sx])
+						s0 += float32(sRow[sx])
 					}
-					s0 += float64(sRow[sp.ix1]) * sp.wRight
+					s0 += float32(sRow[sp.ix1]) * sp.wRight
 				}
 				hRow[dx] = s0 * sp.invSumW
 			}
@@ -2680,19 +2717,19 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 	}
 
 	cachedSY := -1
-	elems := dstW * bpp
 	for dy := range dstH {
 		sy0 := float64(dy) * scaleY
 		sy1 := float64(dy+1) * scaleY
 		iy0 := int(math.Floor(sy0))
 		iy1 := min(srcH-1, int(math.Ceil(sy1))-1)
 
-		sumWY := 0.0
+		sumWY := float32(0)
 		for sy := iy0; sy <= iy1; sy++ {
-			wy := min(float64(sy+1), sy1) - max(float64(sy), sy0)
-			if wy <= 0 {
+			wy64 := min(float64(sy+1), sy1) - max(float64(sy), sy0)
+			if wy64 <= 0 {
 				continue
 			}
+			wy := float32(wy64)
 			if sy != cachedSY {
 				resampleRow(sy)
 				cachedSY = sy
@@ -2700,6 +2737,10 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 			if sumWY == 0 {
 				for i := range elems {
 					vRow[i] = hRow[i] * wy
+				}
+			} else if wy == 1 {
+				for i := range elems {
+					vRow[i] += hRow[i]
 				}
 			} else {
 				for i := range elems {
@@ -2711,35 +2752,63 @@ func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, s
 		if sumWY <= 0 {
 			continue
 		}
-		invWY := 1.0 / sumWY
+		invWY := float32(1.0) / sumWY
 		dRow := dst[dy*dstRow : (dy+1)*dstRow : (dy+1)*dstRow]
+		_ = dRow[dstRow-1]
 		switch {
 		case srgb && bpp == 4:
+			cLUT := &linearToSRGB4K
+			tLUT := &linearToSRGBThresh4K32
+			invWY4K := invWY * 4096.0
 			for dx := range dstW {
 				o := dx * 4
 				_ = vRow[o+3]
-				r := uint32(linearToSRGBByteFast(vRow[o+0] * invWY))
-				g := uint32(linearToSRGBByteFast(vRow[o+1] * invWY))
-				b := uint32(linearToSRGBByteFast(vRow[o+2] * invWY))
-				a := uint32(clampByte(int(math.Round(vRow[o+3] * invWY))))
+				r := uint32(linearToSRGB4KFast32(vRow[o+0]*invWY4K, cLUT, tLUT))
+				g := uint32(linearToSRGB4KFast32(vRow[o+1]*invWY4K, cLUT, tLUT))
+				b := uint32(linearToSRGB4KFast32(vRow[o+2]*invWY4K, cLUT, tLUT))
+				a := uint32(clampByteF32(vRow[o+3] * invWY))
 				binary.LittleEndian.PutUint32(dRow[o:], r|g<<8|b<<16|a<<24)
 			}
 		case bpp == 4:
 			for dx := range dstW {
 				o := dx * 4
 				_ = vRow[o+3]
-				c0 := uint32(clampByte(int(math.Round(vRow[o+0] * invWY))))
-				c1 := uint32(clampByte(int(math.Round(vRow[o+1] * invWY))))
-				c2 := uint32(clampByte(int(math.Round(vRow[o+2] * invWY))))
-				c3 := uint32(clampByte(int(math.Round(vRow[o+3] * invWY))))
+				c0 := uint32(clampByteF32(vRow[o+0] * invWY))
+				c1 := uint32(clampByteF32(vRow[o+1] * invWY))
+				c2 := uint32(clampByteF32(vRow[o+2] * invWY))
+				c3 := uint32(clampByteF32(vRow[o+3] * invWY))
 				binary.LittleEndian.PutUint32(dRow[o:], c0|c1<<8|c2<<16|c3<<24)
 			}
 		default:
 			for i := range elems {
-				dRow[i] = clampByte(int(math.Round(vRow[i] * invWY)))
+				dRow[i] = clampByteF32(vRow[i] * invWY)
 			}
 		}
 	}
+}
+
+func linearToSRGB4KFast32(v4096 float32, cLUT *[4097]uint8, tLUT *[256]float32) uint8 {
+	if !(v4096 > 0) {
+		return 0
+	}
+	if v4096 >= 4096 {
+		return 255
+	}
+	k := cLUT[int(v4096)]
+	if v4096 >= tLUT[k] {
+		k++
+	}
+	return k
+}
+
+func clampByteF32(v float32) uint8 {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 255 {
+		return 255
+	}
+	return uint8(v + 0.5)
 }
 
 func linearToSRGBByte(v float64) uint8 {

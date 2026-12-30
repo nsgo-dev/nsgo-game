@@ -1605,64 +1605,73 @@ func (u *ProbeIBLUniform) Encode(dst []byte) []byte {
 		panic("render3d: ProbeIBLUniform.Encode: dst shorter than ProbeIBLUniformSize")
 	}
 	dst = dst[:ProbeIBLUniformSize]
-	off := 0
-	put := func(f float32) {
-		binary.LittleEndian.PutUint32(dst[off:], math.Float32bits(f))
-		off += 4
-	}
-	projMode := func(enabled bool, shape ReflectionProbeShape) float32 {
-		if !enabled {
-			return 0
-		}
-		if shape == ReflectionProbeSphere {
-			return 2
-		}
-		return 1
-	}
+	_ = dst[ProbeIBLUniformSize-1]
 	for k := range 9 {
-		put(u.SH.Coeff[k][0])
-		put(u.SH.Coeff[k][1])
-		put(u.SH.Coeff[k][2])
-		put(0)
+		o := k * 16
+		binary.LittleEndian.PutUint32(dst[o+0:], math.Float32bits(u.SH.Coeff[k][0]))
+		binary.LittleEndian.PutUint32(dst[o+4:], math.Float32bits(u.SH.Coeff[k][1]))
+		binary.LittleEndian.PutUint32(dst[o+8:], math.Float32bits(u.SH.Coeff[k][2]))
+		binary.LittleEndian.PutUint32(dst[o+12:], 0)
 	}
-	put(u.Probe0Pos.X)
-	put(u.Probe0Pos.Y)
-	put(u.Probe0Pos.Z)
-	put(u.Probe0Weight)
-	put(u.Probe0BoxMin.X)
-	put(u.Probe0BoxMin.Y)
-	put(u.Probe0BoxMin.Z)
-	put(projMode(u.Probe0BoxProjection, u.Probe0Shape))
-	put(u.Probe0BoxMax.X)
-	put(u.Probe0BoxMax.Y)
-	put(u.Probe0BoxMax.Z)
-	put(u.Probe0MaxLOD)
+	var pm0, pm1 float32
+	if u.Probe0BoxProjection {
+		if u.Probe0Shape == ReflectionProbeSphere {
+			pm0 = 2
+		} else {
+			pm0 = 1
+		}
+	}
+	if u.Probe1BoxProjection {
+		if u.Probe1Shape == ReflectionProbeSphere {
+			pm1 = 2
+		} else {
+			pm1 = 1
+		}
+	}
+	binary.LittleEndian.PutUint32(dst[144:], math.Float32bits(u.Probe0Pos.X))
+	binary.LittleEndian.PutUint32(dst[148:], math.Float32bits(u.Probe0Pos.Y))
+	binary.LittleEndian.PutUint32(dst[152:], math.Float32bits(u.Probe0Pos.Z))
+	binary.LittleEndian.PutUint32(dst[156:], math.Float32bits(u.Probe0Weight))
+	binary.LittleEndian.PutUint32(dst[160:], math.Float32bits(u.Probe0BoxMin.X))
+	binary.LittleEndian.PutUint32(dst[164:], math.Float32bits(u.Probe0BoxMin.Y))
+	binary.LittleEndian.PutUint32(dst[168:], math.Float32bits(u.Probe0BoxMin.Z))
+	binary.LittleEndian.PutUint32(dst[172:], math.Float32bits(pm0))
+	binary.LittleEndian.PutUint32(dst[176:], math.Float32bits(u.Probe0BoxMax.X))
+	binary.LittleEndian.PutUint32(dst[180:], math.Float32bits(u.Probe0BoxMax.Y))
+	binary.LittleEndian.PutUint32(dst[184:], math.Float32bits(u.Probe0BoxMax.Z))
+	binary.LittleEndian.PutUint32(dst[188:], math.Float32bits(u.Probe0MaxLOD))
 
-	put(u.Probe1Pos.X)
-	put(u.Probe1Pos.Y)
-	put(u.Probe1Pos.Z)
-	put(u.Probe1Weight)
-	put(u.Probe1BoxMin.X)
-	put(u.Probe1BoxMin.Y)
-	put(u.Probe1BoxMin.Z)
-	put(projMode(u.Probe1BoxProjection, u.Probe1Shape))
-	put(u.Probe1BoxMax.X)
-	put(u.Probe1BoxMax.Y)
-	put(u.Probe1BoxMax.Z)
-	put(u.Probe1MaxLOD)
+	binary.LittleEndian.PutUint32(dst[192:], math.Float32bits(u.Probe1Pos.X))
+	binary.LittleEndian.PutUint32(dst[196:], math.Float32bits(u.Probe1Pos.Y))
+	binary.LittleEndian.PutUint32(dst[200:], math.Float32bits(u.Probe1Pos.Z))
+	binary.LittleEndian.PutUint32(dst[204:], math.Float32bits(u.Probe1Weight))
+	binary.LittleEndian.PutUint32(dst[208:], math.Float32bits(u.Probe1BoxMin.X))
+	binary.LittleEndian.PutUint32(dst[212:], math.Float32bits(u.Probe1BoxMin.Y))
+	binary.LittleEndian.PutUint32(dst[216:], math.Float32bits(u.Probe1BoxMin.Z))
+	binary.LittleEndian.PutUint32(dst[220:], math.Float32bits(pm1))
+	binary.LittleEndian.PutUint32(dst[224:], math.Float32bits(u.Probe1BoxMax.X))
+	binary.LittleEndian.PutUint32(dst[228:], math.Float32bits(u.Probe1BoxMax.Y))
+	binary.LittleEndian.PutUint32(dst[232:], math.Float32bits(u.Probe1BoxMax.Z))
+	binary.LittleEndian.PutUint32(dst[236:], math.Float32bits(u.Probe1MaxLOD))
 
-	put(u.Intensity)
-	put(u.SkyWeight)
-	put(u.SkyMaxLOD)
-	put(0)
+	binary.LittleEndian.PutUint32(dst[240:], math.Float32bits(u.Intensity))
+	binary.LittleEndian.PutUint32(dst[244:], math.Float32bits(u.SkyWeight))
+	binary.LittleEndian.PutUint32(dst[248:], math.Float32bits(u.SkyMaxLOD))
+	binary.LittleEndian.PutUint32(dst[252:], 0)
 
 	invRot := envInvRotationRows(u.SkyRotation)
-	for row := range 3 {
-		put(invRot[row][0])
-		put(invRot[row][1])
-		put(invRot[row][2])
-		put(0)
-	}
+	binary.LittleEndian.PutUint32(dst[256:], math.Float32bits(invRot[0][0]))
+	binary.LittleEndian.PutUint32(dst[260:], math.Float32bits(invRot[0][1]))
+	binary.LittleEndian.PutUint32(dst[264:], math.Float32bits(invRot[0][2]))
+	binary.LittleEndian.PutUint32(dst[268:], 0)
+	binary.LittleEndian.PutUint32(dst[272:], math.Float32bits(invRot[1][0]))
+	binary.LittleEndian.PutUint32(dst[276:], math.Float32bits(invRot[1][1]))
+	binary.LittleEndian.PutUint32(dst[280:], math.Float32bits(invRot[1][2]))
+	binary.LittleEndian.PutUint32(dst[284:], 0)
+	binary.LittleEndian.PutUint32(dst[288:], math.Float32bits(invRot[2][0]))
+	binary.LittleEndian.PutUint32(dst[292:], math.Float32bits(invRot[2][1]))
+	binary.LittleEndian.PutUint32(dst[296:], math.Float32bits(invRot[2][2]))
+	binary.LittleEndian.PutUint32(dst[300:], 0)
 	return dst
 }
 

@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -1076,6 +1077,15 @@ type partDraw struct {
 	clip        *partClipDraw
 	// slotUVs is how the part draws maps with UVs of their own, which syncPartSlotUVs decides in each Prepare.
 	slotUVs slotUVDraw
+	// Cached draw & probe uniform upload state so steady-state PrepareScene skips redundant GPU WriteBuffer calls and NormalMatrix inversions.
+	drawUploaded   []byte
+	drawWritten    bool
+	lastWorld      math3d.Mat4
+	lastNormalMat  math3d.Mat4
+	lastWorldValid bool
+	probeSeq       uint64
+	probeUploaded  []byte
+	probeWritten   bool
 }
 
 type crossFadeDraw struct {
@@ -1430,6 +1440,9 @@ type Renderer struct {
 	transDrawScratch       [sceneTransDrawUniformSize]byte
 	tintDrawScratch        [tintDrawUniformSize]byte
 	probeScratch           [render3d.ProbeIBLUniformSize]byte
+	defaultProbeBytes      [render3d.ProbeIBLUniformSize]byte
+	defaultProbeSeq        uint64
+	defaultProbeValid      bool
 	featureScratch         [specularLayerFeatureUniformSize]byte
 	outlineScratch         [outlineUniformSize]byte
 	outlineViewportScratch [outlineViewportUniformSize]byte
@@ -3263,6 +3276,8 @@ func (r *Renderer) closeCrossFadeEntry(cf *crossFadeDraw) error {
 	if cf.pd.drawBuf != nil {
 		err = errors.Join(err, cf.pd.drawBuf.Close())
 		cf.pd.drawBuf = nil
+		cf.pd.drawWritten = false
+		cf.pd.drawUploaded = nil
 		if size := drawUniformSize(cf.trans, cf.tinted); r.residentBufferBytes >= size {
 			r.residentBufferBytes -= size
 		} else {
@@ -3273,6 +3288,9 @@ func (r *Renderer) closeCrossFadeEntry(cf *crossFadeDraw) error {
 		r.residentBufferBytes -= min(r.residentBufferBytes, probeUniformSize(&cf.pd))
 		err = errors.Join(err, cf.pd.probeBuf.Close())
 		cf.pd.probeBuf = nil
+		cf.pd.probeSeq = 0
+		cf.pd.probeWritten = false
+		cf.pd.probeUploaded = nil
 	}
 	return err
 }
@@ -4382,22 +4400,56 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 }
 
 func drawUniformWithWorld(d *Drawable, p *Part, world math3d.Mat4, layer uint32, fade float32) render3d.PBRDrawUniform {
+	objCol, hasObjCol := objectColor(d.Node)
+	return drawUniformWithWorldCached(d, p, world, layer, fade, nil, objectIDHash(d.Object), hasObjCol, objCol)
+}
+
+func clamp01f(v float32) float32 {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	return v
+}
+
+func drawUniformWithWorldCached(d *Drawable, p *Part, world math3d.Mat4, layer uint32, fade float32, pd *partDraw, objHash uint32, hasObjColor bool, objColor math3d.Vec3) render3d.PBRDrawUniform {
 	m := &p.Material
-	u := render3d.NewPBRDrawUniform(world, render3d.PBRMaterial{
-		BaseColor:          m.BaseColor.XYZ(),
-		Metallic:           m.Metallic,
-		Roughness:          m.Roughness,
-		Emissive:           m.Emissive,
-		Clearcoat:          m.Clearcoat,
-		ClearcoatRoughness: m.ClearcoatRoughness,
-		Transmission:       m.Transmission,
+	var nm4 math3d.Mat4
+	if pd != nil && pd.lastWorldValid && world == pd.lastWorld {
+		nm4 = pd.lastNormalMat
+	} else {
+		nm4 = math3d.Mat4Identity()
+		if nm, ok := math3d.NormalMatrix(world); ok {
+			nm4 = math3d.Mat4{
+				nm[0], nm[1], nm[2], 0,
+				nm[3], nm[4], nm[5], 0,
+				nm[6], nm[7], nm[8], 0,
+				0, 0, 0, 1,
+			}
+		}
+		if pd != nil {
+			pd.lastWorld = world
+			pd.lastNormalMat = nm4
+			pd.lastWorldValid = true
+		}
+	}
+	u := render3d.PBRDrawUniform{
+		Model:              world,
+		NormalMatrix:       nm4,
+		BaseColor:          math3d.Vec4{X: m.BaseColor.X, Y: m.BaseColor.Y, Z: m.BaseColor.Z, W: min(max(m.BaseColor.W, 0), 1)},
+		PBRParams:          math3d.Vec4{X: clamp01f(m.Metallic), Y: clamp01f(m.Roughness)},
+		Emissive:           math3d.Vec4{X: m.Emissive.X, Y: m.Emissive.Y, Z: m.Emissive.Z},
+		Clearcoat:          clamp01f(m.Clearcoat),
+		ClearcoatRoughness: clamp01f(m.ClearcoatRoughness),
+		Transmission:       clamp01f(m.Transmission),
 		IOR:                m.IOR,
-	})
-	u.BaseColor.W = min(max(m.BaseColor.W, 0), 1)
-	if c, ok := objectColor(d.Node); ok {
-		u.BaseColor.X *= c.X
-		u.BaseColor.Y *= c.Y
-		u.BaseColor.Z *= c.Z
+	}
+	if hasObjColor {
+		u.BaseColor.X *= objColor.X
+		u.BaseColor.Y *= objColor.Y
+		u.BaseColor.Z *= objColor.Z
 	}
 	if m.AlphaMode == render3d.AlphaMask {
 		// A cutoff of 0 keeps every fragment, as glTF's comparison alpha < cutoff does.
@@ -4413,7 +4465,7 @@ func drawUniformWithWorld(d *Drawable, p *Part, world math3d.Mat4, layer uint32,
 	u.Layer = layer
 	u.Fade = fade
 	u.UVTransform, u.UVRotation = materialUVTransform(m)
-	u.ObjectID = objectIDHash(d.Object)
+	u.ObjectID = objHash
 	u.Triplanar = m.Triplanar
 	u.NoReceiveShadow = d.NoReceiveShadow || p.NoReceiveShadow || m.NoReceiveShadow
 	u.NoFog = m.NoFog
@@ -5435,6 +5487,8 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 		var lastDrawable *Drawable
 		var lastVisible bool
 		var lastWorld math3d.Mat4
+		var lastRenderOrder int
+		var lastSkipFrustum bool
 		for pi := range he.parts {
 			pr := &he.parts[pi]
 			d := pr.drawable
@@ -5443,6 +5497,8 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				lastVisible = d.Node != nil && d.Node.EffectiveVisible() && d.Node.EffectiveEnabled()
 				if lastVisible {
 					lastWorld = r.partWorldMatrix(pr)
+					lastRenderOrder = nodeEffectiveRenderOrder(d.Node)
+					lastSkipFrustum = nodeEffectiveSkipFrustumCull(d.Node)
 				}
 			}
 			if !lastVisible {
@@ -5604,10 +5660,10 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				Layer:             d.Node.Layer,
 				LightMask:         d.LightMask,
 				ShadowMask:        d.ShadowMask,
-				RenderOrder:       nodeEffectiveRenderOrder(d.Node),
+				RenderOrder:       lastRenderOrder,
 				ExtraCullMargin:   d.ExtraCullMargin,
 				SkipOcclusion:     d.SkipOcclusion,
-				SkipFrustumCull:   nodeEffectiveSkipFrustumCull(d.Node),
+				SkipFrustumCull:   lastSkipFrustum,
 				Visibility:        d.VisibilityRange,
 				VisibilityOrigins: visibilityOrigins(d.visObject, d.visParent),
 				Transform:         world,
@@ -5895,6 +5951,52 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		}
 	}
 
+	hasSpatialProbes := !r.opts.DisableProbes && (len(probeSet.Probes) > 0 || r.built.HasBakedLightProbeGrid())
+	defaultEnvSH := r.rotatedEnvSH(envIBL)
+	defaultPU := render3d.NewProbeIBLUniform(defaultEnvSH, render3d.ProbeBlendResult{SkyWeight: 1}, skyCube, 1)
+	defaultPU.SkyWeight *= envIBL
+	defaultPU.SkyRotation = r.EnvironmentRotation()
+	if envIBL <= 0 && defaultPU.Probe0Weight <= 0 && defaultPU.Probe1Weight <= 0 {
+		defaultPU.Intensity = 0
+	}
+	if !hasSpatialProbes {
+		enc := defaultPU.Encode(r.probeScratch[:])
+		if !r.defaultProbeValid || !bytes.Equal(r.defaultProbeBytes[:], enc) {
+			copy(r.defaultProbeBytes[:], enc)
+			r.defaultProbeValid = true
+			r.defaultProbeSeq++
+		}
+	}
+	dummyTex := r.dummyCube.Texture()
+
+	var (
+		lastColDrawable *Drawable
+		lastHasObjCol   bool
+		lastObjCol      math3d.Vec3
+	)
+
+	ensureHandleDrawCache := func(he *handleEntry) {
+		if he.drawCache != nil || len(he.parts) == 0 {
+			return
+		}
+		total := 0
+		for i := range he.parts {
+			pr := &he.parts[i]
+			total += int(drawUniformSize(pr.trans, pr.tinted))
+		}
+		slab := make([]byte, total)
+		off := 0
+		for i := range he.parts {
+			pr := &he.parts[i]
+			sz := int(drawUniformSize(pr.trans, pr.tinted))
+			if pr.draw.drawUploaded == nil {
+				pr.draw.drawUploaded = slab[off : off+sz : off+sz]
+			}
+			off += sz
+		}
+		he.drawCache = slab
+	}
+
 	uploadDraw := func(rd render3d.ResolvedDraw) error {
 		if rd.PipelineID == fogVolumePipelineID {
 			return nil
@@ -5910,26 +6012,49 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 				return err
 			}
 		}
+		if d != lastColDrawable {
+			lastColDrawable = d
+			lastObjCol, lastHasObjCol = objectColor(d.Node)
+		}
+		if pr.objIDName != d.Object || pr.objIDHash == 0 {
+			pr.objIDName = d.Object
+			pr.objIDHash = objectIDHash(d.Object)
+		}
 		world := rd.Transform
-		u := drawUniformWithWorld(d, p, world, rd.EffectiveLightLayer(), rd.Fade)
+		u := drawUniformWithWorldCached(d, p, world, rd.EffectiveLightLayer(), rd.Fade, pd, pr.objIDHash, lastHasObjCol, lastObjCol)
 		u.InvertDither = rd.InvertDither
 		var drawEncoded []byte
 		if pr.trans {
 			drawEncoded = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
 		} else {
-			if name := p.Material.Toon.FaceShadow.Node; name != pr.faceName || pr.faceNode == nil {
-				pr.faceNode, pr.faceName = toonFaceNode(d.Node, name), name
+			var faceNode *scene3d.Node
+			if drawsToon(&p.Material) {
+				if name := p.Material.Toon.FaceShadow.Node; name != pr.faceName || pr.faceNode == nil {
+					pr.faceNode, pr.faceName = toonFaceNode(d.Node, name), name
+				}
+				faceNode = pr.faceNode
 			}
 			if pr.tinted {
-				drawEncoded = encodeTintDrawUniform(r.tintDrawScratch[:], &u, &p.Material, pr.faceNode)
+				drawEncoded = encodeTintDrawUniform(r.tintDrawScratch[:], &u, &p.Material, faceNode)
 			} else {
-				drawEncoded = encodePartDrawUniform(&u, &p.Material, pr.faceNode, r.drawScratch[:])
+				drawEncoded = encodePartDrawUniform(&u, &p.Material, faceNode, r.drawScratch[:])
 			}
 		}
 		hSlot, _ := splitDrawItemID(rd.ID)
-		r.tagDecalOwner(drawEncoded, d.Object, r.handles[hSlot].isBase)
+		he := &r.handles[hSlot]
+		r.tagDecalOwner(drawEncoded, d.Object, he.isBase)
 		if writeGPU {
-			r.dev.WriteBuffer(pd.drawBuf, 0, drawEncoded)
+			if !rd.LODSecondary && he.drawCache == nil {
+				ensureHandleDrawCache(he)
+			}
+			if !pd.drawWritten || len(pd.drawUploaded) != len(drawEncoded) || !bytes.Equal(pd.drawUploaded, drawEncoded) {
+				r.dev.WriteBuffer(pd.drawBuf, 0, drawEncoded)
+				if len(pd.drawUploaded) != len(drawEncoded) {
+					pd.drawUploaded = make([]byte, len(drawEncoded))
+				}
+				copy(pd.drawUploaded, drawEncoded)
+				pd.drawWritten = true
+			}
 			if int(rd.MaterialID) < len(r.materials) {
 				if sm := r.materials[rd.MaterialID]; sm != nil && sm.outlineBuf != nil {
 					enc := encodeOutlineUniform(r.outlineScratch[:], &p.Material)
@@ -5954,32 +6079,40 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			}
 		}
 
-		worldCenter := world.TransformPoint(r.partBounds(pr).Center())
-		blend := render3d.ProbeBlendResult{SkyWeight: 1}
-		var sh render3d.IrradianceSH
-		hasLPG := false
-		if !r.opts.DisableProbes {
+		tex0, tex1 := dummyTex, dummyTex
+		var (
+			puPtr        *render3d.ProbeIBLUniform
+			pu           render3d.ProbeIBLUniform
+			probeEncoded []byte
+		)
+		if !hasSpatialProbes {
+			puPtr = &defaultPU
+		} else {
+			worldCenter := world.TransformPoint(r.partBounds(pr).Center())
+			blend := render3d.ProbeBlendResult{SkyWeight: 1}
+			var sh render3d.IrradianceSH
+			hasLPG := false
 			if len(probeSet.Probes) > 0 {
 				blend = probeSet.SelectReflectionProbes(worldCenter)
 			}
 			sh, hasLPG = r.built.SampleLightProbes(worldCenter)
-		}
-		if !hasLPG {
-			sh = r.rotatedEnvSH(envIBL)
-		}
-		pu := render3d.NewProbeIBLUniform(sh, blend, skyCube, 1)
-		pu.SkyWeight *= envIBL
-		pu.SkyRotation = r.EnvironmentRotation()
-		if !hasLPG && envIBL <= 0 && pu.Probe0Weight <= 0 && pu.Probe1Weight <= 0 {
-			pu.Intensity = 0
-		}
-		tex0 := r.dummyCube.Texture()
-		if blend.Primary != nil && blend.Primary.GPUCubemap != nil && blend.Primary.GPUCubemap.Valid() && pu.Probe0Weight > 0 {
-			tex0 = blend.Primary.GPUCubemap.Texture()
-		}
-		tex1 := r.dummyCube.Texture()
-		if blend.Secondary != nil && blend.Secondary.GPUCubemap != nil && blend.Secondary.GPUCubemap.Valid() && pu.Probe1Weight > 0 {
-			tex1 = blend.Secondary.GPUCubemap.Texture()
+			if !hasLPG {
+				sh = defaultEnvSH
+			}
+			pu = render3d.NewProbeIBLUniform(sh, blend, skyCube, 1)
+			pu.SkyWeight *= envIBL
+			pu.SkyRotation = r.EnvironmentRotation()
+			if !hasLPG && envIBL <= 0 && pu.Probe0Weight <= 0 && pu.Probe1Weight <= 0 {
+				pu.Intensity = 0
+			}
+			if blend.Primary != nil && blend.Primary.GPUCubemap != nil && blend.Primary.GPUCubemap.Valid() && pu.Probe0Weight > 0 {
+				tex0 = blend.Primary.GPUCubemap.Texture()
+			}
+			if blend.Secondary != nil && blend.Secondary.GPUCubemap != nil && blend.Secondary.GPUCubemap.Valid() && pu.Probe1Weight > 0 {
+				tex1 = blend.Secondary.GPUCubemap.Texture()
+			}
+			probeEncoded = pu.Encode(r.probeScratch[:])
+			puPtr = &pu
 		}
 		if err := r.syncPartSlotUVs(pr, pd, rd.MeshID, writeGPU); err != nil {
 			return fmt.Errorf("scenemodel: slot UVs for %q: %w", d.Object, err)
@@ -6006,12 +6139,27 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 				return fmt.Errorf("scenemodel: bind clip planes for %q: %w", d.Object, err)
 			}
 		}
-		probeEncoded := pu.Encode(r.probeScratch[:])
 		if writeGPU {
-			r.dev.WriteBuffer(pd.probeBuf, 0, probeEncoded)
+			if !hasSpatialProbes {
+				if pd.probeSeq != r.defaultProbeSeq {
+					r.dev.WriteBuffer(pd.probeBuf, 0, r.defaultProbeBytes[:])
+					pd.probeSeq = r.defaultProbeSeq
+					pd.probeWritten = false
+				}
+			} else {
+				pd.probeSeq = 0
+				if !pd.probeWritten || len(pd.probeUploaded) != len(probeEncoded) || !bytes.Equal(pd.probeUploaded, probeEncoded) {
+					r.dev.WriteBuffer(pd.probeBuf, 0, probeEncoded)
+					if len(pd.probeUploaded) != len(probeEncoded) {
+						pd.probeUploaded = make([]byte, len(probeEncoded))
+					}
+					copy(pd.probeUploaded, probeEncoded)
+					pd.probeWritten = true
+				}
+			}
 		}
 		if r.shading == ShadingLit && !pr.trans && pr.draw.lm == nil && !drawsToon(&p.Material) && (pr.skin == nil || !pr.skin.gpuActive() || pr.isUnskinnedLOD(rd.LODIndex)) && drawsSurfaceMaps(&p.Material) {
-			if err := r.syncSurfaceMapPart(pr, rd, world, &u, &pu, skyCube, writeGPU); err != nil {
+			if err := r.syncSurfaceMapPart(pr, rd, world, &u, puPtr, skyCube, writeGPU); err != nil {
 				return fmt.Errorf("scenemodel: surface maps for %q: %w", d.Object, err)
 			}
 		}
@@ -6090,6 +6238,58 @@ func (r *Renderer) Plan() render3d.RenderPlan {
 	return r.plan
 }
 
+type shadowFrustumCuller struct {
+	planes     [6]math3d.Plane
+	absNormals [6]math3d.Vec3
+	thresh     [6]float32
+}
+
+func newShadowFrustumCuller(vp math3d.Mat4) shadowFrustumCuller {
+	f := math3d.FrustumFromMat4NO(vp)
+	var fc shadowFrustumCuller
+	fc.planes = f.Planes
+	for i := range 6 {
+		p := f.Planes[i]
+		fc.absNormals[i] = math3d.Vec3{
+			X: math.Float32frombits(math.Float32bits(p.Normal.X) & 0x7fffffff),
+			Y: math.Float32frombits(math.Float32bits(p.Normal.Y) & 0x7fffffff),
+			Z: math.Float32frombits(math.Float32bits(p.Normal.Z) & 0x7fffffff),
+		}
+		d := math.Float32frombits(math.Float32bits(p.D) & 0x7fffffff)
+		fc.thresh[i] = -1e-5*(1+d) - p.D
+	}
+	return fc
+}
+
+func (fc *shadowFrustumCuller) intersectsItem(it *render3d.DrawItem) bool {
+	if it.SkipFrustumCull {
+		return true
+	}
+	b := it.WorldBounds
+	if b.Min.X > b.Max.X || b.Min.Y > b.Max.Y || b.Min.Z > b.Max.Z {
+		return true
+	}
+	cx := (b.Min.X + b.Max.X) * 0.5
+	cy := (b.Min.Y + b.Max.Y) * 0.5
+	cz := (b.Min.Z + b.Max.Z) * 0.5
+	ex := (b.Max.X - b.Min.X) * 0.5
+	ey := (b.Max.Y - b.Min.Y) * 0.5
+	ez := (b.Max.Z - b.Min.Z) * 0.5
+	if m := it.ExtraCullMargin; m > 0 && isFinite32(m) {
+		ex += m
+		ey += m
+		ez += m
+	}
+	for i := range 6 {
+		p := fc.planes[i]
+		a := fc.absNormals[i]
+		if p.Normal.X*cx+p.Normal.Y*cy+p.Normal.Z*cz+a.X*ex+a.Y*ey+a.Z*ez < fc.thresh[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // RecordShadows records the depth shadow passes for any active shadow-casting lights prepared by PrepareScene into target (a *gpu.Frame or *gpu.Encoder). Call it before BeginRenderPass for the main scene pass. It does nothing when no shadows are active or in any shading but ShadingLit. When SetGPUTimer is set, shadow passes are timed under the "shadows" label.
 func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 	if r == nil || target == nil || r.cam == nil || r.shading != ShadingLit {
@@ -6162,19 +6362,20 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					LoadDepth:   "clear",
 				}, r.dirShadow.DepthTexture(), true)
 			}
+			dirFrustum := newShadowFrustumCuller(r.dirShadow.Uniforms().LightViewProj)
 			for i := range r.items {
+				it := &r.items[i]
+				if !render3d.ShouldCastShadow(*it, r.dirShadowMask) || !dirFrustum.intersectsItem(it) {
+					continue
+				}
 				if r.isItemColoredShadowCaster(i) {
 					continue
 				}
 				if skin := r.gpuSkinShadowCaster(i); skin != nil {
-					if !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
-						continue
-					}
 					cutMesh, cut := r.gpuSkinCutout(i, skin)
-					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional", cutMesh != nil)) {
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(*it, "shadow.directional", cutMesh != nil)) {
 						continue
 					}
-					it := &r.items[i]
 					if cutMesh != nil {
 						r.dirShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0, cut)
 						continue
@@ -6183,13 +6384,12 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					continue
 				}
 				gm, gcm, cutMesh, cut := caster(i)
-				if (gm == nil && gcm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+				if gm == nil && gcm == nil && cutMesh == nil {
 					continue
 				}
-				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional", cutMesh != nil)) {
+				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(*it, "shadow.directional", cutMesh != nil)) {
 					continue
 				}
-				it := &r.items[i]
 				mirrored := it.PipelineID&mirroredPipeline != 0
 				if gm != nil {
 					if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
@@ -6243,30 +6443,32 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					LoadDepth:   loadOpName(cascade == 0),
 				}, r.csm.DepthTexture(), true)
 			}
+			cascadeFrustum := newShadowFrustumCuller(r.csm.Frame().Cascades[cascade].LightViewProj)
 			for i := range r.items {
+				it := &r.items[i]
+				if !render3d.ShouldCastShadow(*it, r.dirShadowMask) || !cascadeFrustum.intersectsItem(it) {
+					continue
+				}
 				if r.isItemColoredShadowCaster(i) {
 					continue
 				}
 				if skin := r.gpuSkinShadowCaster(i); skin != nil {
-					if !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
-						continue
-					}
 					cutMesh, cut := r.gpuSkinCutout(i, skin)
-					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade), cutMesh != nil)) {
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(*it, fmt.Sprintf("shadow.cascade%d", cascade), cutMesh != nil)) {
 						continue
 					}
 					if cutMesh != nil {
-						r.csm.DrawCutoutCaster(pass, cutMesh, r.items[i].Transform, cut)
+						r.csm.DrawCutoutCaster(pass, cutMesh, it.Transform, cut)
 						continue
 					}
-					r.drawGPUSkinnedCSMShadow(pass, skin, r.items[i].Transform)
+					r.drawGPUSkinnedCSMShadow(pass, skin, it.Transform)
 					continue
 				}
 				gm, gcm, cutMesh, cut := caster(i)
-				if (gm == nil && gcm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+				if gm == nil && gcm == nil && cutMesh == nil {
 					continue
 				}
-				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade), cutMesh != nil)) {
+				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(*it, fmt.Sprintf("shadow.cascade%d", cascade), cutMesh != nil)) {
 					continue
 				}
 				if gm != nil {
@@ -6320,16 +6522,17 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 						LoadDepth:   loadOpName(tile == 0),
 					}, r.spotShadow.DepthTexture(), true)
 				}
+				spotFrustum := newShadowFrustumCuller(r.spotShadow.TileViewProj(tile))
 				for i := range r.items {
+					it := &r.items[i]
+					if !render3d.ShouldCastShadow(*it, r.spotShadowMasks[tile]) || !spotFrustum.intersectsItem(it) {
+						continue
+					}
 					if skin := r.gpuSkinShadowCaster(i); skin != nil {
-						if !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
-							continue
-						}
 						cutMesh, cut := r.gpuSkinCutout(i, skin)
-						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile), cutMesh != nil)) {
+						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(*it, fmt.Sprintf("shadow.spot.tile%d", tile), cutMesh != nil)) {
 							continue
 						}
-						it := &r.items[i]
 						if cutMesh != nil {
 							r.spotShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0, cut)
 							continue
@@ -6338,13 +6541,12 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 						continue
 					}
 					gm, gcm, cutMesh, cut := caster(i)
-					if (gm == nil && gcm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
+					if gm == nil && gcm == nil && cutMesh == nil {
 						continue
 					}
-					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile), cutMesh != nil)) {
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(*it, fmt.Sprintf("shadow.spot.tile%d", tile), cutMesh != nil)) {
 						continue
 					}
-					it := &r.items[i]
 					mirrored := it.PipelineID&mirroredPipeline != 0
 					if gm != nil {
 						if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
@@ -6394,16 +6596,17 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 							LoadDepth:   loadOpName(tile == 0 && face == 0),
 						}, r.pointShadow.DepthTexture(), true)
 					}
+					faceFrustum := newShadowFrustumCuller(r.pointShadow.TileFaceViewProj(tile, face))
 					for i := range r.items {
+						it := &r.items[i]
+						if !render3d.ShouldCastShadow(*it, mask) || !faceFrustum.intersectsItem(it) {
+							continue
+						}
 						if skin := r.gpuSkinShadowCaster(i); skin != nil {
-							if !render3d.ShouldCastShadow(r.items[i], mask) {
-								continue
-							}
 							cutMesh, cut := r.gpuSkinCutout(i, skin)
-							if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.t%d.face%d", tile, face), cutMesh != nil)) {
+							if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(*it, fmt.Sprintf("shadow.point.t%d.face%d", tile, face), cutMesh != nil)) {
 								continue
 							}
-							it := &r.items[i]
 							if cutMesh != nil {
 								r.pointShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, it.PipelineID&mirroredPipeline != 0, cut)
 								continue
@@ -6412,13 +6615,12 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 							continue
 						}
 						gm, gcm, cutMesh, cut := caster(i)
-						if (gm == nil && gcm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], mask) {
+						if gm == nil && gcm == nil && cutMesh == nil {
 							continue
 						}
-						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.t%d.face%d", tile, face), cutMesh != nil)) {
+						if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(*it, fmt.Sprintf("shadow.point.t%d.face%d", tile, face), cutMesh != nil)) {
 							continue
 						}
-						it := &r.items[i]
 						mirrored := it.PipelineID&mirroredPipeline != 0
 						if gm != nil {
 							if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {

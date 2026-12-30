@@ -848,6 +848,9 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	var deformedBuf [][]math3d.Vec3
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
+		if len(he.skinnedRuns) == 0 {
+			continue
+		}
 		var (
 			curDrawable *Drawable
 			curBounds   math3d.AABB
@@ -862,54 +865,56 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				deformedBuf = deformedBuf[:0]
 			}
 		}
-		for pi := range he.parts {
-			pr := &he.parts[pi]
-			if pr.lodSrc != nil {
-				continue
-			}
-			if pr.skin == nil || pr.skin.culled {
-				flushWorldSkin()
-				continue
-			}
-			d := pr.drawable
-			n := d.Node
-			if n == nil || !n.EffectiveVisible() || !n.EffectiveEnabled() {
-				flushWorldSkin()
-				continue
-			}
-			if !pr.skin.gpuActive() {
-				if pr.skin.encoded {
-					r.uploadSkinWrites(pr.skin)
-				} else {
-					r.writeSkinnedMesh(pr.skin, &pr.part.Mesh, pr.part.VertexColors, pr.meshSlot, writeGPU)
+		for _, sr := range he.skinnedRuns {
+			for pi := sr.start; pi < sr.end; pi++ {
+				pr := &he.parts[pi]
+				if pr.lodSrc != nil {
+					continue
+				}
+				if pr.skin == nil || pr.skin.culled {
+					flushWorldSkin()
+					continue
+				}
+				d := pr.drawable
+				n := d.Node
+				if n == nil || !n.EffectiveVisible() || !n.EffectiveEnabled() {
+					flushWorldSkin()
+					continue
+				}
+				if !pr.skin.gpuActive() {
+					if pr.skin.encoded {
+						r.uploadSkinWrites(pr.skin)
+					} else {
+						r.writeSkinnedMesh(pr.skin, &pr.part.Mesh, pr.part.VertexColors, pr.meshSlot, writeGPU)
+					}
+				}
+				bounds, changed := pr.skin.bounds, pr.skin.changed
+				if !d.Skin.WorldSpace {
+					flushWorldSkin()
+					continue
+				}
+				if d != curDrawable {
+					flushWorldSkin()
+					curDrawable = d
+					curBounds = math3d.AABBEmpty()
+					curSync = false
+				}
+				nw := n.WorldMatrix()
+				if !pr.skin.nodeWorldValid || pr.skin.lastNodeWorld != nw {
+					pr.skin.lastNodeWorld = nw
+					pr.skin.nodeWorldValid = true
+					changed = true
+				}
+				if changed {
+					curSync = true
+				}
+				curBounds = curBounds.Union(bounds)
+				if !pr.skin.gpuActive() {
+					deformedBuf = append(deformedBuf, pr.skin.pos)
 				}
 			}
-			bounds, changed := pr.skin.bounds, pr.skin.changed
-			if !d.Skin.WorldSpace {
-				flushWorldSkin()
-				continue
-			}
-			if d != curDrawable {
-				flushWorldSkin()
-				curDrawable = d
-				curBounds = math3d.AABBEmpty()
-				curSync = false
-			}
-			nw := n.WorldMatrix()
-			if !pr.skin.nodeWorldValid || pr.skin.lastNodeWorld != nw {
-				pr.skin.lastNodeWorld = nw
-				pr.skin.nodeWorldValid = true
-				changed = true
-			}
-			if changed {
-				curSync = true
-			}
-			curBounds = curBounds.Union(bounds)
-			if !pr.skin.gpuActive() {
-				deformedBuf = append(deformedBuf, pr.skin.pos)
-			}
+			flushWorldSkin()
 		}
-		flushWorldSkin()
 	}
 }
 

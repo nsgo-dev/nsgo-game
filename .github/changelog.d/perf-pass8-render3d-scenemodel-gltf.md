@@ -1,0 +1,3 @@
+### Changed
+
+- `pkg/scenemodel`, `pkg/render3d`: skip redundant per-frame `drawBuf`/`probeBuf` GPU writes and `NormalMatrix` inversions for unchanged drawables in `PrepareScene`, precompute renderer-wide default `ProbeIBLUniform` bytes when no spatial probes are active, scan only `skinnedRuns` during `poseSkinnedParts` writeback, add conservative shadow-frustum culling per directional/CSM cascade, spot tile, and point cubemap face in `RecordShadows`, pool transient RGBA8 decode/downscale scratch buffers and share `render3d.DownsampleRGBA8BoxInto` (with a float32 separable odd-dimension filter and direct fixed-offset `ProbeIBLUniform.Encode`).

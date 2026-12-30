@@ -329,6 +329,8 @@ func (r *Renderer) ensureSlotUVProbeBuffer(pd *partDraw) error {
 	}
 	r.residentBufferBytes += slotUVProbeSize - render3d.ProbeIBLUniformSize
 	pd.probeBuf = buf
+	pd.probeSeq = 0
+	pd.probeWritten = false
 	// An earlier view of the frame may have recorded draws with the old buffer.
 	r.retireClipBuf(old)
 	groups := []**gpu.BindGroup{&pd.group, &pd.transGroup}

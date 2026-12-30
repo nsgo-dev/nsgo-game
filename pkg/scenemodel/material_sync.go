@@ -259,6 +259,8 @@ func (r *Renderer) growTintDrawBuffer(pr *partRecord, isBase bool) error {
 	}
 	old, oldSize := pr.draw.drawBuf, drawUniformSize(pr.trans, pr.tinted)
 	pr.draw.drawBuf = buf
+	pr.draw.drawWritten = false
+	pr.draw.drawUploaded = nil
 	pr.tinted = true
 	if pr.draw.group != nil {
 		_ = pr.draw.group.Close()

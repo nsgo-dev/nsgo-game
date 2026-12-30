@@ -476,8 +476,10 @@ type partRecord struct {
 	// rest is the box of the part's static mesh (meshBounds).
 	rest restBounds
 	// worldSeq and worldMat cache drawableWorldMatrix(drawable) within one prepareFrame pass so worldBounds, measureLODGroups and item building avoid redundant ancestor-chain walks.
-	worldSeq uint64
-	worldMat math3d.Mat4
+	worldSeq  uint64
+	worldMat  math3d.Mat4
+	objIDName string
+	objIDHash uint32
 }
 
 type partRange struct {
@@ -516,6 +518,8 @@ type handleEntry struct {
 	preparedSeq   uint64
 	drawableCount int
 	parts         []partRecord
+	// drawCache backs parts[i].draw.drawUploaded in one contiguous slice so steady-state PrepareScene skips redundant WriteBuffer calls without per-part heap allocations.
+	drawCache []byte
 	// lodGroups reports that some of parts switch LOD level together with other drawables (Drawable.lodGroup), so Prepare measures their boxes (measureLODGroups).
 	lodGroups bool
 	// hasLightmaps reports whether any part in this handle carries a baked lightmap texture.
@@ -739,6 +743,7 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	he.pending = 0
 	he.preparedSeq = 0
 	he.err = nil
+	he.drawCache = nil
 	he.alive = false
 	if !he.isBase {
 		he.gen++
@@ -761,6 +766,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 	}
 
 	he := &r.handles[slot]
+	he.drawCache = nil
 	if cap(he.parts) < totalParts {
 		he.parts = make([]partRecord, 0, totalParts)
 	} else {
@@ -1108,6 +1114,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				part:       p,
 				uvSet:      uvSet,
 				objIdx:     objIdx,
+				objIDName:  d.Object,
+				objIDHash:  objectIDHash(d.Object),
 				meshSlot:   meshSlot,
 				matSlot:    matSlot,
 				hasOutline: hasOutline,
@@ -1253,6 +1261,8 @@ func (r *Renderer) releasePart(pr *partRecord) {
 	if pr.draw.drawBuf != nil {
 		_ = pr.draw.drawBuf.Close()
 		pr.draw.drawBuf = nil
+		pr.draw.drawWritten = false
+		pr.draw.drawUploaded = nil
 		if size := drawUniformSize(pr.trans, pr.tinted); r.residentBufferBytes >= size {
 			r.residentBufferBytes -= size
 		} else {
@@ -1263,6 +1273,9 @@ func (r *Renderer) releasePart(pr *partRecord) {
 		r.residentBufferBytes -= min(r.residentBufferBytes, probeUniformSize(&pr.draw))
 		_ = pr.draw.probeBuf.Close()
 		pr.draw.probeBuf = nil
+		pr.draw.probeSeq = 0
+		pr.draw.probeWritten = false
+		pr.draw.probeUploaded = nil
 	}
 	for _, ls := range pr.lodSlots {
 		r.releaseMesh(ls, pr.hasOutline)
@@ -2008,11 +2021,7 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, srgb bool, coverage fl
 			context.Background(),
 			render3d.PriorityNormal,
 			func(ctx context.Context) (render3d.PixelBuffer, error) {
-				buf, err := render3d.PixelBufferFromImageRGBA8(img)
-				if err != nil {
-					return render3d.PixelBuffer{}, err
-				}
-				return downscaleRGBA8(buf, maxDim, srgb), nil
+				return decodeRGBA8MaybeDownscale(img, maxDim, srgb)
 			},
 			func(gt *render3d.GPUTexture, uploadErr error) {
 				r.onTextureUploaded(st, gt, uploadErr)
@@ -2073,11 +2082,10 @@ func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool, covera
 		return render3d.UploadTexturePixels(nil, r.dev, res.buf, opts)
 	}
 	if textureNeedsUploadDownscale(t) {
-		buf, err := render3d.PixelBufferFromImageRGBA8(t.Image)
+		buf, err := decodeRGBA8MaybeDownscale(t.Image, t.MaxDimension, srgb)
 		if err != nil {
 			return nil, err
 		}
-		buf = downscaleRGBA8(buf, t.MaxDimension, srgb)
 		return render3d.UploadTexturePixels(nil, r.dev, buf, opts)
 	}
 	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
