@@ -58,3 +58,32 @@ func TestSavesDoNotLinkTheYAMLParser(t *testing.T) {
 		t.Errorf("a program that calls loaderr.Locate does not link %s; the check above no longer proves anything", parser)
 	}
 }
+
+// TestSavesDoNotImportJSONv2 guards the web download too: a release build of NSGo links the smaller encoding/json only when no package outside the standard library imports encoding/json/v2 or encoding/json/jsontext, so one import here makes every game that saves larger.
+func TestSavesDoNotImportJSONv2(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" || runtime.GOOS == "android" || runtime.GOOS == "ios" {
+		t.Skip("requires a desktop host Go toolchain")
+	}
+	list := exec.Command("go", "list", "-deps", "-f", `{{if not .Standard}}{{.ImportPath}} {{join .Imports " "}}{{end}}`, "github.com/nsgo-dev/nsgo-game/pkg/save")
+	list.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	seen := false
+	for line := range strings.Lines(string(out)) {
+		pkgs := strings.Fields(line)
+		if len(pkgs) == 0 {
+			continue
+		}
+		seen = seen || pkgs[0] == "github.com/nsgo-dev/nsgo-game/pkg/save"
+		for _, imp := range pkgs[1:] {
+			if imp == "encoding/json/v2" || imp == "encoding/json/jsontext" {
+				t.Errorf("%s imports %s", pkgs[0], imp)
+			}
+		}
+	}
+	if !seen {
+		t.Error("go list did not list pkg/save; the check above proves nothing")
+	}
+}
