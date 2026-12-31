@@ -884,6 +884,7 @@ func resetMeshForReuse(dst *Mesh) {
 	dst.UV2s = dst.UV2s[:0]
 	dst.ExtraColors = nil
 	dst.Custom = nil
+	dst.Faces = nil
 }
 
 func ensureUint32Slice(s []uint32, n int) []uint32 {

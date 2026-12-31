@@ -98,6 +98,8 @@ type importedMesh struct {
 
 type importedPrimitive struct {
 	indices []uint32
+	// faces is Primitive.Faces for indices, nil for a format without polygons.
+	faces []uint32
 	// triSmooth holds one smoothing group ID per triangle (len == len(indices)/3)
 	// when imported from OBJ; 0 means flat-shaded (s off / s 0 / unspecified).
 	triSmooth []int
@@ -283,6 +285,7 @@ func importOBJ(fsys fs.FS, path string, data []byte) (*Document, error) {
 			}
 			prim.indices = append(prim.indices, uint32(v))
 		}
+		prim.faces = faceCorners(prim.faces, polygons, group.IndexBegin, end)
 		for tri := 0; tri+2 < group.IndexCount; tri += 3 {
 			prim.triSmooth = append(prim.triSmooth, group.Smooth)
 		}
@@ -1260,6 +1263,9 @@ func (m *importedModel) encode(name string) (*Document, error) {
 			prim := map[string]any{"attributes": addVertices(verts), "indices": addAccessor(idata, len(p.indices), "SCALAR", uint32Component, elementArrayBuffer)}
 			if p.material >= 0 {
 				prim["material"] = p.material
+			}
+			if extras := facesExtras(p.faces); extras != nil {
+				prim["extras"] = extras
 			}
 			prims = append(prims, prim)
 		}

@@ -532,3 +532,19 @@ func TestMeshoptDoesNotModifyResolvedBuffers(t *testing.T) {
 		t.Fatal("decoded views are missing from the document's copy of the buffer")
 	}
 }
+
+// Draco stores the triangles in an order of its own, which the faces recorded for the uncompressed list do not describe.
+func TestDracoDropsFaces(t *testing.T) {
+	record := func(doc map[string]any) {
+		at(doc, "meshes", 0, "primitives", 0)["extras"] = map[string]any{gltf.ExtrasFaces: []any{4.0, 6.0}}
+	}
+	for dir, want := range map[string]int{"Box/glTF": 6, "Box/glTF-Draco": 0} {
+		doc, err := loadEdited(t, dir, "Box.gltf", record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(doc.Meshes[0].Primitives[0].Faces); got != want {
+			t.Errorf("%s: %d faces, want %d", dir, got, want)
+		}
+	}
+}

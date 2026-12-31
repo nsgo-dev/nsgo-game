@@ -2721,6 +2721,7 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (meshMaxJoin
 				prim.VariantMappings = mappings
 			}
 
+			prim.Faces = primitiveFaces(&prim, rp.Extensions)
 			mesh.Primitives[pi] = prim
 		}
 		// Every primitive of a mesh carries the same morph targets, and mesh.weights (when present) has one weight per target.

@@ -64,6 +64,8 @@ type Mesh struct {
 	Custom map[string]VertexAttribute
 	// Groups optionally partitions the mesh's draw range into per-material sub-ranges for multi-material rendering without splitting GPU vertex/index buffers.
 	Groups []MeshGroup
+	// Faces optionally keeps the polygons a modelling tool drew before they were split into triangles: the corner count of each face, face f being the next Faces[f]-2 triangles in index order (or, without Indices, in vertex order). Nil means every triangle is a face. The draw paths ignore it, and [Mesh.Validate] accepts any value; readers skip one for which [Mesh.FacesValid] is false. Operations that keep every triangle in its place carry it ([MergeMeshes], [Mesh.GenerateNormals], [Mesh.WeldVertices], [Mesh.ToNonIndexed], [Mesh.FlipWinding], [Mesh.Transform] and tangent generation), and those that split, drop, merge or reorder triangles, such as [Mesh.Subdivide] and render3d.SimplifyMesh, leave it nil. Code that replaces Indices must replace or clear it as well.
+	Faces []uint32
 }
 
 // Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents, UV2s and extra UV sets that are each empty or match the position count, finite attribute values, custom attributes that [VertexAttribute.Validate] accepts for the position count under names starting with an underscore, an index count (or, without indices, a vertex count) that is a multiple of three, every index in range, and every group in Groups having a non-negative MaterialIndex, triangle-aligned Start and Count (multiples of three), and Start+Count within the index or vertex count. Every error wraps [ErrInvalidMesh].

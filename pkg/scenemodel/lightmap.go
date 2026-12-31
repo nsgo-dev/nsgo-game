@@ -452,6 +452,7 @@ func expandMeshWithCornerUV2(m render3d.Mesh, cornerUV2 []math3d.Vec2) (render3d
 	out := render3d.Mesh{
 		Positions: make([]math3d.Vec3, n),
 		UV2s:      slices.Clone(cornerUV2),
+		Faces:     m.Faces,
 	}
 	if hasNormals {
 		out.Normals = make([]math3d.Vec3, n)

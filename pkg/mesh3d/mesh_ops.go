@@ -25,6 +25,8 @@ import (
 // inputs that define them are preserved with their Start offsets shifted into the merged
 // range, while inputs with empty Groups contribute no group entries (so mixed grouped and
 // ungrouped inputs keep only the explicit groups).
+//
+// The merged mesh has Faces when an input has valid ones ([Mesh.FacesValid]); the triangles of the others are faces of their own.
 func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 	if len(meshes) == 0 {
 		return Mesh{}, fmt.Errorf("%w: MergeMeshes requires at least one mesh", ErrInvalidMesh)
@@ -267,6 +269,7 @@ func MergeMeshes(meshes []Mesh, buildGroups bool) (Mesh, error) {
 		vertOffset += uint32(len(m.Positions))
 		elemOffset += elemCount
 	}
+	out.Faces = mergedFaces(meshes)
 
 	return out, nil
 }
@@ -1151,6 +1154,7 @@ func (m Mesh) ToNonIndexed() Mesh {
 	out := Mesh{
 		Positions: make([]math3d.Vec3, count),
 		Groups:    slices.Clone(m.Groups),
+		Faces:     slices.Clone(m.Faces),
 	}
 	hasNormals := len(m.Normals) == n
 	hasUVs := len(m.UVs) == n
@@ -1326,5 +1330,6 @@ func cloneMeshFull(m Mesh) Mesh {
 		ExtraColors:  extraColors,
 		Custom:       custom,
 		Groups:       slices.Clone(m.Groups),
+		Faces:        slices.Clone(m.Faces),
 	}
 }

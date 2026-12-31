@@ -119,8 +119,12 @@ func TestSoftBodyRendererUploadsDeformedAndTornMeshes(t *testing.T) {
 	if _, tore := sw.TearEdge(banner.Tearable, banner.Grid.Index(2, 2), banner.Grid.Index(2, 3)); !tore {
 		t.Fatal("TearEdge did not tear the banner")
 	}
-	br.Sync()
 	mesh := &bannerPR.part.Mesh
+	mesh.Faces = []uint32{uint32(len(mesh.Indices)/3 + 2)}
+	br.Sync()
+	if mesh.Faces != nil {
+		t.Fatalf("Faces after the tear = %v, want none", mesh.Faces)
+	}
 	if _, err := r.PrepareScene(cam); err != nil {
 		t.Fatalf("PrepareScene after tear: %v", err)
 	}

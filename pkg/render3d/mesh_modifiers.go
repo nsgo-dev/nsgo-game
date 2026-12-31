@@ -783,6 +783,9 @@ func sliceMeshPlaneInPlace(mesh Mesh, axis int, at float32) Mesh {
 		p01, p02 := split(v[0], v[1]), split(v[0], v[2])
 		out = append(out, v[0], p01, p02, p01, v[1], v[2], p01, v[2], p02)
 	}
+	if len(out) != len(idx) {
+		mesh.Faces = nil
+	}
 	mesh.Indices = out
 	return mesh
 }
@@ -909,6 +912,7 @@ func cloneMeshFull(m Mesh) Mesh {
 		ExtraUVs:     extraUVs,
 		ExtraColors:  extraColors,
 		Custom:       custom,
+		Faces:        append([]uint32(nil), m.Faces...),
 	}
 }
 

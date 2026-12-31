@@ -448,6 +448,7 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 			ExtraColors:  extraColors,
 			Indices:      indicesParts[pi],
 			Custom:       custom,
+			Faces:        src.Faces,
 		}
 		if len(bakedMesh.Positions) > 0 {
 			var err error

@@ -192,7 +192,7 @@ func TessellateMeshWithOptions(m Mesh, opts TessellateOptions) (Mesh, error) {
 				}
 			}
 		}
-		out.Indices = nextIdx
+		out.Indices, out.Faces = nextIdx, nil
 	}
 
 	return out, nil

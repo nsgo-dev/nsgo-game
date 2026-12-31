@@ -58,6 +58,8 @@ type Primitive struct {
 	Attributes      map[string]int
 	// Custom holds the primitive's application-specific attributes, those whose names start with an underscore (glTF 2.0 §3.7.2.1), by name. SCALAR, VEC2, VEC3, VEC4 and MAT4 accessors are decoded (MAT4 as 16 column-major float32 values per element); MAT2 and MAT3 stay in Attributes only. It is nil when the primitive has none.
 	Custom map[string]CustomAttribute
+	// Faces holds the polygons the triangles were split from, as render3d.Mesh.Faces does: the corner count of each face, face f being the next Faces[f]-2 triangles. It comes from the extras [ExtrasFaces], which scenemodel.ExportGLB and the OBJ and PLY importers write, or from the triangle order of a primitive marked with FB_ngon_encoding. It is nil when every triangle is a face, when the file keeps none, and when what it keeps does not take exactly the primitive's triangles, as after an edit by a tool that does not know it.
+	Faces  []uint32
 	Extras json.RawMessage
 }
 

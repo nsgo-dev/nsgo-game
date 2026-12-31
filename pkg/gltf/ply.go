@@ -1203,6 +1203,9 @@ func encodePLYDocument(d *plyData, meshName, path string) (*Document, error) {
 		}
 		prim["mode"] = int(ModeTriangles)
 		prim["indices"] = addAccessor(iBytes, len(d.indices), "SCALAR", uint32Component, elementArrayBuffer)
+		if extras := facesExtras(faceCorners(nil, d.polygons, 0, len(d.indices))); extras != nil {
+			prim["extras"] = extras
+		}
 	} else {
 		prim["mode"] = int(ModePoints)
 	}

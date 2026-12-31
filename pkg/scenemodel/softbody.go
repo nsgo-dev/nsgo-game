@@ -561,6 +561,7 @@ func (sb *SoftBody) syncMesh() {
 		}
 		mesh.Indices = indices
 		if topologyChanged {
+			mesh.Faces = nil
 			sb.topology++
 		}
 		recomputeSmoothNormals(mesh.Positions, mesh.Indices, mesh.Normals)

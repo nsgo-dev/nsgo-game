@@ -4373,7 +4373,7 @@ func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef,
 	if err != nil {
 		return render3d.Mesh{}, nil, err
 	}
-	m.Indices = indices
+	m.Indices, m.Faces = indices, prim.Faces
 	m.ExtraUVs = gltfExtraUVs(prim)
 	m.ExtraColors = gltfExtraColors(prim)
 	m.Custom = customFromGLTF(prim)
@@ -4437,7 +4437,7 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 	if err != nil {
 		return render3d.Mesh{}, nil, nil, err
 	}
-	base.Indices = indices
+	base.Indices, base.Faces = indices, prim.Faces
 	base.ExtraUVs = gltfExtraUVs(prim)
 	base.ExtraColors = gltfExtraColors(prim)
 	base.Custom = customFromGLTF(prim)
