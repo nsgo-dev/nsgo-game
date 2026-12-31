@@ -14,6 +14,8 @@ import (
 	"testing/fstest"
 
 	"github.com/hschendel/stl"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 func TestLoadModelFSOBJGroupsMaterialsAndNormals(t *testing.T) {
@@ -99,6 +101,46 @@ func TestLoadModelFSOBJObjectWithSeveralMaterials(t *testing.T) {
 	}
 	if len(doc.Materials) != 2 || body.Primitives[1].Material != doc.Meshes[1].Primitives[0].Material {
 		t.Fatalf("materials = %d, Body b = %d, Lid b = %d; want two shared materials", len(doc.Materials), body.Primitives[1].Material, doc.Meshes[1].Primitives[0].Material)
+	}
+}
+
+// TestLoadModelFSOBJPartsHaveTheirOwnVertices checks that each material's primitive holds only the vertices its faces use, with their bounds, texture coordinates and the normals smoothed across the materials.
+func TestLoadModelFSOBJPartsHaveTheirOwnVertices(t *testing.T) {
+	fsys := fstest.MapFS{
+		"m.obj": {Data: []byte("mtllib m.mtl\nv 5 5 5\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nv 6 5 5\nv 5 6 5\nvt 0 0\nvt 0.5 0\nvt 1 0\ns 1\nusemtl a\nf 3/1 4/2 2/3\nusemtl b\nf 1/1 6/2 7/3\nf 2/3 4/2 5/1\n")},
+		"m.mtl": {Data: []byte("newmtl a\nKd 1 0 0\nnewmtl b\nKd 0 0 1\n")},
+	}
+	doc, err := LoadModelFS(fsys, "m.obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := doc.Meshes[0].Primitives[0], doc.Meshes[0].Primitives[1]
+	if len(a.Positions) != 3 || len(a.Normals) != 3 || len(a.TexCoords0) != 3 || len(b.Positions) != 6 {
+		t.Fatalf("material a has %d positions, %d normals and %d texture coordinates, b %d positions; want 3, 3, 3 and 6", len(a.Positions), len(a.Normals), len(a.TexCoords0), len(b.Positions))
+	}
+	corner := func(p Primitive, i int) (math3d.Vec3, math3d.Vec2) {
+		v := p.Indices[i]
+		return p.Positions[v], p.TexCoords0[v]
+	}
+	for i, want := range []math3d.Vec3{{X: 1}, {Y: 1}, {}} {
+		if pos, uv := corner(a, i); pos != want || uv.X != float32(i)/2 {
+			t.Errorf("corner %d of a is at %v with u %g, want %v and %g", i, pos, uv.X, want, float32(i)/2)
+		}
+	}
+	if pos, _ := corner(b, 5); pos != (math3d.Vec3{Z: 1}) {
+		t.Errorf("the last corner of b is at %v, want 0 0 1", pos)
+	}
+	normal := func(p Primitive, at math3d.Vec3) math3d.Vec3 {
+		for i, pos := range p.Positions {
+			if pos == at {
+				return p.Normals[i]
+			}
+		}
+		t.Fatalf("no vertex at %v", at)
+		return math3d.Vec3{}
+	}
+	if na, nb := normal(a, math3d.Vec3{Y: 1}), normal(b, math3d.Vec3{Y: 1}); na != nb || na.X == 0 || na.Z == 0 {
+		t.Errorf("the edge between the materials has normals %v and %v, want one smoothed over both faces", na, nb)
 	}
 }
 

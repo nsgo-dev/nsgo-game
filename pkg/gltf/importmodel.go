@@ -23,7 +23,7 @@ import (
 
 // LoadModelFS loads a glTF, VRM, OBJ, STL, PLY, FBX, 3MF, Collada, PCD, or USD/USDZ model from fsys by the extension of path, in any case. A .gltf, .glb, or .vrm file loads with LoadFS. An OBJ, STL, PLY, FBX, 3MF, Collada, PCD, or USD/USDZ file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
 //
-//   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces of more than three corners, convex or concave, are triangulated, as in PLY files. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. In a file whose header names a version of Blender, which writes Pr and Pm only on request, Ns, Ka, illum, map_Ns and map_refl give the roughness and metallic of its Principled shader instead. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
+//   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh, with the vertices its faces use. Faces of more than three corners, convex or concave, are triangulated, as in PLY files. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. In a file whose header names a version of Blender, which writes Pr and Pm only on request, Ns, Ka, illum, map_Ns and map_refl give the roughness and metallic of its Principled shader instead. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
 //   - STL, ASCII or binary: one node and mesh named after the file, with flat normals derived from each facet's winding (the facet normals in the file are ignored).
 //   - PLY, ASCII or binary (little- or big-endian): one node and mesh named after the file, supporting triangle/polygon meshes and point clouds (ModePoints when 0 faces), with POSITION, optional NORMAL, COLOR_0, TEXCOORD_0, and custom scalar attributes.
 //   - FBX, binary (v7100–v7700, including zlib-compressed arrays) or ASCII: normalized from GlobalSettings axes and UnitScaleFactor (default 1 cm = 0.01 m) to glTF right-handed Y-up meters, with triangulated polygons, normals (or smoothing-group/flat normals when omitted), multi-set UVs (V-flipped), vertex colors, multi-material primitives, Phong/Lambert/PBR materials with embedded Video Content or external PNG/JPEG/WebP textures, node hierarchies (including PreRotation/PostRotation/RotationOrder/pivots/geometric transforms), skeletal skins (top-4 normalized joints), BlendShape morph targets, and keyframe TRS and morph-weight animations.
@@ -79,7 +79,7 @@ func LoadModelFSWithOptions(fsys fs.FS, path string, opts LoadOptions) (*Documen
 	return importOBJ(fsys, path, data)
 }
 
-// importedModel is an OBJ or STL file converted to the parts of a glTF document: one vertex set shared by every primitive, the meshes (one node each), and the materials and embedded images they use.
+// importedModel is an OBJ or STL file converted to the parts of a glTF document: the vertices of the file, which the primitives of every mesh index, the meshes (one node each), and the materials and embedded images they use.
 type importedModel struct {
 	positions        [][3]float32
 	normals          [][3]float32
@@ -1212,19 +1212,24 @@ func (m *importedModel) encode(name string) (*Document, error) {
 		return out
 	}
 	const arrayBuffer, elementArrayBuffer, float, uint32Component = 34962, 34963, 5126, 5125
-	posAcc := addAccessor(floats(len(m.positions), func(i int) []float32 { return m.positions[i][:] }), len(m.positions), "VEC3", float, arrayBuffer)
-	// glTF requires POSITION accessors to carry their bounds.
-	lo, hi := m.positions[0], m.positions[0]
-	for _, p := range m.positions {
-		for k := range 3 {
-			lo[k], hi[k] = min(lo[k], p[k]), max(hi[k], p[k])
+	// addVertices adds the vertices numbered verts and returns the attributes of a primitive that has them alone.
+	addVertices := func(verts []uint32) map[string]any {
+		n := len(verts)
+		posAcc := addAccessor(floats(n, func(i int) []float32 { return m.positions[verts[i]][:] }), n, "VEC3", float, arrayBuffer)
+		// glTF requires POSITION accessors to carry their bounds.
+		lo, hi := m.positions[verts[0]], m.positions[verts[0]]
+		for _, v := range verts {
+			for k, x := range m.positions[v] {
+				lo[k], hi[k] = min(lo[k], x), max(hi[k], x)
+			}
 		}
-	}
-	accessors[posAcc]["min"], accessors[posAcc]["max"] = lo[:], hi[:]
-	normAcc := addAccessor(floats(len(m.normals), func(i int) []float32 { return m.normals[i][:] }), len(m.normals), "VEC3", float, arrayBuffer)
-	uvAcc := -1
-	if m.uvs != nil {
-		uvAcc = addAccessor(floats(len(m.uvs), func(i int) []float32 { return m.uvs[i][:] }), len(m.uvs), "VEC2", float, arrayBuffer)
+		accessors[posAcc]["min"], accessors[posAcc]["max"] = lo[:], hi[:]
+		attrs := map[string]any{"POSITION": posAcc}
+		attrs["NORMAL"] = addAccessor(floats(n, func(i int) []float32 { return m.normals[verts[i]][:] }), n, "VEC3", float, arrayBuffer)
+		if m.uvs != nil {
+			attrs["TEXCOORD_0"] = addAccessor(floats(n, func(i int) []float32 { return m.uvs[verts[i]][:] }), n, "VEC2", float, arrayBuffer)
+		}
+		return attrs
 	}
 	images := []map[string]any{}
 	textures := []map[string]any{}
@@ -1246,15 +1251,13 @@ func (m *importedModel) encode(name string) (*Document, error) {
 	for _, mesh := range m.meshes {
 		prims := []map[string]any{}
 		for _, p := range mesh.primitives {
+			// A primitive gets only the vertices its faces use, in the file's order: with those of the whole file, a model of many materials would hold, upload and skin every vertex once for each of them.
+			verts, at := usedVertices(p.indices, len(m.positions))
 			idata := make([]byte, 0, len(p.indices)*4)
 			for _, v := range p.indices {
-				idata = binary.LittleEndian.AppendUint32(idata, v)
+				idata = binary.LittleEndian.AppendUint32(idata, at[v])
 			}
-			attrs := map[string]any{"POSITION": posAcc, "NORMAL": normAcc}
-			if uvAcc >= 0 {
-				attrs["TEXCOORD_0"] = uvAcc
-			}
-			prim := map[string]any{"attributes": attrs, "indices": addAccessor(idata, len(p.indices), "SCALAR", uint32Component, elementArrayBuffer)}
+			prim := map[string]any{"attributes": addVertices(verts), "indices": addAccessor(idata, len(p.indices), "SCALAR", uint32Component, elementArrayBuffer)}
 			if p.material >= 0 {
 				prim["material"] = p.material
 			}
@@ -1306,6 +1309,21 @@ func (m *importedModel) encode(name string) (*Document, error) {
 		return nil, fmt.Errorf("gltf: imported model %s: %w", name, err)
 	}
 	return doc, nil
+}
+
+// usedVertices returns the vertices below n that indices name, in ascending order, and the place of each among them.
+func usedVertices(indices []uint32, n int) (verts, at []uint32) {
+	at = make([]uint32, n)
+	for _, v := range indices {
+		at[v] = 1
+	}
+	for v, used := range at {
+		if used != 0 {
+			at[v] = uint32(len(verts))
+			verts = append(verts, uint32(v))
+		}
+	}
+	return verts, at
 }
 
 func faceNormal(a, b, c [3]float32) [3]float32 {
