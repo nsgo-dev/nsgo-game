@@ -589,7 +589,7 @@ func (g *pathGuide) sample(pos, n, fn, v math3d.Vec3, s *surface, ms *microsurfa
 // guidedLobe returns the light a surface scatters toward v from l, cosine included, the density its lobes draw l with, and whether l counts as sampled by a diffuse lobe, which it decides by chance as often as that lobe would have been the one to draw l. A microsurface's sample weighs only the lobe it picked, so the light is that lobe's, divided by its probability.
 func guidedLobe(n, fn, v, l math3d.Vec3, s *surface, ms *microsurface, rng *texelRNG) (f math3d.Vec3, pdf float32, diffuse bool) {
 	if ms != nil {
-		if l.Dot(fn) <= 0 {
+		if !ms.edge.over(ms.ng, fn, l) {
 			return f, 0, false
 		}
 		pdf = ms.pdf(l)
@@ -619,7 +619,7 @@ func guidedLobe(n, fn, v, l math3d.Vec3, s *surface, ms *microsurface, rng *texe
 	if s.pSub > 0 && !s.randomWalkSub {
 		f, pdf = s.evalCos(n, fn, v, l), s.pdf(n, v, l)
 		matte += s.pSub * subsurfaceTerm(c, s.ssWrap) * invPi
-	} else if c > 0 && l.Dot(fn) > 0 {
+	} else if c > 0 && s.edge.over(n, fn, l) {
 		f, pdf = s.evalReflect(n, v, l).Scale(c), s.pdfReflect(n, v, l)
 	}
 	return f, pdf, rng.float32()*pdf < matte

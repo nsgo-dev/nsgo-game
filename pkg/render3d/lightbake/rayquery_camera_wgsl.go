@@ -294,6 +294,7 @@ struct CamVertex {
 	n: vec3<f32>,
 	fn_v: vec3<f32>,
 	bias: f32, // see rq_ray_bias
+	edge: RQEdge,
 	v: vec3<f32>,
 	base: vec3<f32>,
 	metallic: f32,
@@ -933,11 +934,16 @@ fn cam_facet_pdf(s: ptr<function, CamVertex>, p: CamProbs, vi: vec3<f32>, l: vec
 	return pdf / g;
 }
 
+// cam_over is terminator.over.
+fn cam_over(s: ptr<function, CamVertex>, l: vec3<f32>) -> bool {
+	return rq_over((*s).edge, (*s).n, (*s).fn_v, l);
+}
+
 // cam_micro_eval is microsurface.evalCos and, for light no sampled direction can reach, one random walk of the paths that reflect downward off the perturbed facet first (walk and walkEvalCos).
 fn cam_micro_eval(s: ptr<function, CamVertex>, l: vec3<f32>, whole: bool, rng: ptr<function, u32>) -> vec3<f32> {
 	var sum = vec3<f32>(0.0);
 	let c = dot((*s).nd, l);
-	if (c > 0.0 && dot(l, (*s).fn_v) > 0.0) {
+	if (c > 0.0 && cam_over(s, l)) {
 		sum = cam_lobes(s, (*s).nd, (*s).v, l).diffuse * c;
 	}
 	let e = cam_exits(s, l);
@@ -987,7 +993,7 @@ fn cam_micro_pdf(s: ptr<function, CamVertex>, l: vec3<f32>) -> f32 {
 	}
 	var diffuse = 0.0;
 	let c = dot((*s).nd, l);
-	if (c > 0.0 && dot(l, (*s).fn_v) > 0.0) {
+	if (c > 0.0 && cam_over(s, l)) {
 		diffuse = c * RQ_INV_PI;
 	}
 	return (*s).p_diffuse * diffuse + (1.0 - (*s).p_diffuse) * glossy;
@@ -1045,7 +1051,7 @@ fn cam_eval_cos(s: ptr<function, CamVertex>, l: vec3<f32>, whole: bool, rng: ptr
 	}
 	let ndotl = dot((*s).n, l);
 	var f = vec3<f32>(0.0);
-	if (ndotl > 0.0 && dot(l, (*s).fn_v) > 0.0) {
+	if (ndotl > 0.0 && cam_over(s, l)) {
 		let b = cam_lobes(s, (*s).n, (*s).v, l);
 		f = (b.diffuse + b.glossy) * ndotl;
 	}
@@ -1079,7 +1085,7 @@ fn cam_catches(s: ptr<function, CamVertex>, l: vec3<f32>) -> bool {
 	if (CAM_NORMAL_MAPS && (*s).micro) {
 		c = max(c, dot((*s).nd, l));
 	}
-	if (c > 0.0 && side > 0.0) {
+	if (c > 0.0 && cam_over(s, l)) {
 		return true;
 	}
 	if (CAM_LAYERED && (*s).pr.sub > 0.0) {
@@ -1092,6 +1098,36 @@ fn cam_catches(s: ptr<function, CamVertex>, l: vec3<f32>) -> bool {
 // cam_leave returns pos moved off the surface to the side l leaves on.
 fn cam_leave(s: ptr<function, CamVertex>, pos: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
 	return pos + (*s).fn_v * select((*s).bias, -(*s).bias, dot(l, (*s).fn_v) < 0.0);
+}
+
+// cam_start is surface.shadowRay, and with no limit surface.settle.
+fn cam_start(s: ptr<function, CamVertex>, pos: vec3<f32>, l: vec3<f32>, limit: f32) -> RQStart {
+	let bias = (*s).bias;
+	if (rq_rises((*s).edge, (*s).n, (*s).fn_v, l, bias)) {
+		if ((*s).edge.way == 0) {
+			let h = length((*s).edge.lift);
+			(*s).edge.way = -1;
+			if (h > 0.0) {
+				if (!cam_occluded(pos + (*s).fn_v * bias, (*s).edge.lift / h, 0.0, h, CAM_MASK_SHADOW)) {
+					(*s).edge.way = 1;
+				}
+			}
+		}
+		if ((*s).edge.way > 0) {
+			return rq_lifted((*s).edge, pos, (*s).fn_v, l, bias, limit);
+		}
+		if (dot(l, (*s).fn_v) <= 0.0) {
+			var hidden: RQStart;
+			return hidden;
+		}
+	}
+	var r: RQStart;
+	r.orig = cam_leave(s, pos, l);
+	r.dir = l;
+	r.start = rq_close_bias(bias);
+	r.limit = limit;
+	r.ok = true;
+	return r;
 }
 
 struct CamScatter {
@@ -1162,7 +1198,7 @@ fn cam_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> CamScatt
 			r.dir = cam_sample_glossy(s, n, v, p.coat > 0.0 && u - p.diffuse >= p.spec, u1, u2);
 		}
 	}
-	if (!(CAM_LAYERED && p.sub > 0.0) && (dot(n, r.dir) <= 0.0 || dot(r.dir, (*s).fn_v) <= 0.0)) {
+	if (!(CAM_LAYERED && p.sub > 0.0) && (dot(n, r.dir) <= 0.0 || !cam_over(s, r.dir))) {
 		return r;
 	}
 	r.pdf = cam_pdf(s, r.dir);
@@ -1191,7 +1227,7 @@ fn cam_micro_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> Ca
 		let u2 = rng_f32(rng);
 		r.dir = sample_cosine_hemi((*s).nd, u1, u2);
 		r.diffuse = true;
-		r.ok = dot((*s).nd, r.dir) > 0.0 && dot(r.dir, fn_v) > 0.0;
+		r.ok = dot((*s).nd, r.dir) > 0.0 && cam_over(s, r.dir);
 		if (r.ok) {
 			r.pdf = cam_micro_pdf(s, r.dir);
 			r.weight = cam_lobes(s, (*s).nd, (*s).v, r.dir).diffuse * (RQ_PI / (*s).p_diffuse * (*s).occlusion);
@@ -1228,7 +1264,7 @@ fn cam_micro_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> Ca
 			}
 			r.dir = l;
 			r.weight = w * (*s).occlusion;
-			r.ok = dot(l, fn_v) > 0.0;
+			r.ok = cam_over(s, l);
 			if (i == 0u) {
 				r.pdf = cam_micro_pdf(s, l);
 				r.ok = r.ok && r.pdf > 0.0 && cam_finite(r.pdf);
@@ -1515,7 +1551,8 @@ fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng:
 		if (!(weight.x > 0.0 || weight.y > 0.0 || weight.z > 0.0) || !cam_catches(s, to_light)) {
 			continue;
 		}
-		if (cam_occluded(cam_leave(s, pos, to_light), to_light, rq_close_bias((*s).bias), limit, CAM_MASK_SHADOW)) {
+		let shadow = cam_start(s, pos, to_light, limit);
+		if (!shadow.ok || cam_occluded(shadow.orig, shadow.dir, shadow.start, shadow.limit, CAM_MASK_SHADOW)) {
 			continue;
 		}
 		var w = 1.0;
@@ -1561,7 +1598,8 @@ fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng:
 	}
 	let max_t = rq_emitter_reach(tri, dist, (*s).bias);
 	if (max_t > 0.0) {
-		if (cam_occluded(cam_leave(s, pos, ldir), ldir, rq_close_bias((*s).bias), max_t, CAM_MASK_SHADOW)) {
+		let shadow = cam_start(s, pos, ldir, max_t);
+		if (!shadow.ok || cam_occluded(shadow.orig, shadow.dir, shadow.start, shadow.limit, CAM_MASK_SHADOW)) {
 			return total;
 		}
 	}
@@ -1801,6 +1839,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		if (dot(vx.n, vx.v) <= 0.0) {
 			vx.n = vx.fn_v;
 		}
+		vx.edge = rq_edge(tri, pos, h.barycentrics, vx.n, vx.fn_v);
 		if (!emitters_found && (materials_aux[tri.meta.y * 6u + 3u].w & 8u) == 0u) {
 			var c = throughput * cam_hit_emission(tri, h.barycentrics, dir, h.t, bsdf_pdf);
 			if (diffused) {
@@ -1855,11 +1894,20 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			continue;
 		}
 		throughput = throughput * next.weight;
-		orig = cam_leave(&vx, pos, next.dir);
-		start = rq_close_bias(vx.bias);
+		let ray = cam_start(&vx, pos, next.dir, 1e20);
+		if (!ray.ok) {
+			continue;
+		}
+		orig = ray.orig;
+		start = ray.start;
+		// A reflection below the face of a rounded surface is still a reflection.
+		var facing = vx.fn_v;
+		if (vx.edge.curved && cam_over(&vx, next.dir)) {
+			facing = vx.edge.ng;
+		}
 		if (at_end) {
 			// DirectOnly still gathers the sky along one direction, if it escapes.
-			if (!cam_occluded(orig, next.dir, start, 1e20, select(CAM_MASK_SHADOW, cam_ray_mask(next.diffuse, next.dir, vx.fn_v), CAM_RAY_FLAGS))) {
+			if (!cam_occluded(orig, next.dir, start, 1e20, select(CAM_MASK_SHADOW, cam_ray_mask(next.diffuse, next.dir, facing), CAM_RAY_FLAGS))) {
 				var c = throughput * eval_sky(next.dir);
 				if (diffused || next.diffuse) {
 					c = clamp_rad(c, RQ_MAX_INDIRECT_CLAMP);
@@ -1874,7 +1922,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		}
 		dir = next.dir;
 		if (CAM_RAY_FLAGS) {
-			seen = cam_ray_mask(next.diffuse, dir, vx.fn_v);
+			seen = cam_ray_mask(next.diffuse, dir, facing);
 		}
 		bsdf_pdf = next.pdf;
 		depth = depth + 1u;

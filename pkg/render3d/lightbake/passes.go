@@ -592,7 +592,7 @@ func (p *passPixel) leaves(s *surface, ms *microsurface, n, fn, v, dir math3d.Ve
 	}
 }
 
-// willRefract tells whether rayTracer.scatter, called next with rng, refracts into a surface without a microsurface, whose reflections all stay above its face normal. scatter does not say so itself, because returning it would change how the compiler fuses its arithmetic.
+// willRefract tells whether rayTracer.scatter, called next with rng, refracts into a surface without a microsurface, whose reflections all stay outside it. scatter does not say so itself, because returning it would change how the compiler fuses its arithmetic.
 func (p *passPixel) willRefract(s *surface, ms *microsurface, rng *texelRNG) bool {
 	if p == nil || ms != nil {
 		return false
@@ -839,7 +839,7 @@ func (s *surface) diffuseShare(n, fn, v, l math3d.Vec3) math3d.Vec3 {
 		return math3d.Vec3One()
 	}
 	var total, glossy math3d.Vec3
-	if c := n.Dot(l); c > 0 && l.Dot(fn) > 0 {
+	if c := n.Dot(l); c > 0 && s.edge.over(n, fn, l) {
 		total = render3d.EvaluatePBR(n, v, l, s.pbr).Scale(c)
 		glossy = s.evalGlossy(n, v, l).Scale(c)
 	}

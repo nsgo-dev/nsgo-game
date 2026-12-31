@@ -225,21 +225,23 @@ func (rt *rayTracer) traceProbeRay(orig, dir math3d.Vec3, rng *texelRNG) math3d.
 	rad := rt.emission(hit.MatIdx, &tc)
 	albedo := rt.bounceAlbedo(&hit)
 	if albedo.X > 1e-4 || albedo.Y > 1e-4 || albedo.Z > 1e-4 {
-		dl, _, _ := rt.evalDirectLights(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias)
+		edge := rt.terminatorAt(&hit, rt.triangle(hit.TriIdx), hit.Normal)
+		dl, _, _ := rt.evalDirectLights(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias, &edge)
 		if len(rt.emissives) > 0 {
-			ec, _ := rt.sampleDirectEmissive(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias, rng)
+			ec, _ := rt.sampleDirectEmissive(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias, &edge, rng)
 			dl = dl.Add(ec)
 		}
-		ac, _, _ := rt.sampleAreaLights(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias, rng)
+		ac, _, _ := rt.sampleAreaLights(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias, &edge, rng)
 		dl = dl.Add(ac)
 		rad = rad.Add(mulVec3(albedo, dl))
 		if rt.opts.Bounces > 1 {
 			nextDir := sampleCosineHemisphere(hit.Normal, rng.float32(), rng.float32())
-			if nextDir.Dot(hit.FaceNormal) <= 0 {
+			if nextDir.Dot(hit.FaceNormal) <= 0 && !edge.curved {
 				nextDir = sampleCosineHemisphere(hit.FaceNormal, rng.float32(), rng.float32())
 			}
-			ind := rt.traceIndirectPath(hit.Pos.Add(hit.FaceNormal.Scale(hit.bias)), nextDir, hit.bias, rt.opts.Bounces-1, rng)
-			rad = rad.Add(mulVec3(albedo, ind))
+			if ray, ok := edge.leave(rt.bvh, hit.Pos, hit.Normal, hit.FaceNormal, nextDir, hit.bias); ok {
+				rad = rad.Add(mulVec3(albedo, rt.traceIndirectPath(ray, rt.opts.Bounces-1, rng)))
+			}
 		}
 	}
 	return rad

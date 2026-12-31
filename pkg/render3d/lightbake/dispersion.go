@@ -68,8 +68,8 @@ func (ms *microsurface) sampleDispersed(w *wavelength, mat *Material, pos, fn ma
 	drawn := *w
 	ior, tint := drawn.disperse(mat, rng)
 	next, weight, pdf, diffuse, ok := ms.sample(pos, fn, ior, occlusion, rng)
-	// Only a refraction leaves below the triangle, since newMicrosurface refuses subsurface materials.
-	if ok && next.Dir.Dot(fn) < 0 {
+	// Only a refraction leaves on the inner side, since newMicrosurface refuses subsurface materials.
+	if ok && next.Dir.Dot(ms.edge.facing(ms.ng, fn, next.Dir)) < 0 {
 		*w, weight = drawn, mulVec3(weight, tint)
 	}
 	return next, weight, pdf, diffuse, ok
@@ -91,7 +91,7 @@ func (rt *rayTracer) scatterDispersed(s *surface, ms *microsurface, hit *Hit, ma
 	refracts := peek.float32() < s.pTrans
 	next, weight, pdf, diffuse, ok := rt.scatter(s, ms, hit, &bent, n, fn, v, occlusion, rng)
 	if ms != nil {
-		refracts = ok && next.Dir.Dot(fn) < 0
+		refracts = ok && next.Dir.Dot(ms.edge.facing(ms.ng, fn, next.Dir)) < 0
 	}
 	if refracts {
 		weight = mulVec3(weight, tint)

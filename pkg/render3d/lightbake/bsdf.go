@@ -31,6 +31,8 @@ type surface struct {
 	layer uint32
 	// bias is how far off the surface rays leave it (see rayBias).
 	bias float32
+	// edge tells which side of the vertex reflects light and where rays that skim it start.
+	edge terminator
 	// Lobe sampling probabilities; they sum to 1, or are all 0 for a surface that reflects and transmits nothing.
 	pDiffuse, pSpec, pCoat, pTrans, pSub float32
 }
@@ -151,11 +153,11 @@ func (s *surface) sampleSub(n math3d.Vec3, u1, u2 float32) math3d.Vec3 {
 	return t.Scale(sinT * float32(math.Cos(phi))).Add(b.Scale(sinT * float32(math.Sin(phi)))).Add(n.Scale(mu)).Norm()
 }
 
-// evalCos returns all the light s sends toward v per unit radiance arriving from l, cosine included: the reflection lobes when l is above n and the face normal fn, and the subsurface lobe, through the back of a thin surface (l below n and fn) or around the terminator of a solid one.
+// evalCos returns all the light s sends toward v per unit radiance arriving from l, cosine included: the reflection lobes when l is above n and outside the surface (see terminator.over), and the subsurface lobe, through the back of a thin surface (l below n and fn) or around the terminator of a solid one.
 func (s *surface) evalCos(n, fn, v, l math3d.Vec3) math3d.Vec3 {
 	var f math3d.Vec3
 	ndotl, side := n.Dot(l), l.Dot(fn)
-	if ndotl > 0 && side > 0 {
+	if ndotl > 0 && s.edge.over(n, fn, l) {
 		f = s.evalReflect(n, v, l).Scale(ndotl)
 	}
 	if s.ssWrap >= 0 || (ndotl < 0 && side < 0) {

@@ -159,24 +159,22 @@ func (rt *rayTracer) environmentLight(pos, n, fn, v math3d.Vec3, s *surface, ms 
 	if !ok {
 		return math3d.Vec3{}
 	}
-	side := l.Dot(fn)
-	from := pos.Add(fn.Scale(s.bias))
+	outside := s.edge.over(n, fn, l)
 	var f math3d.Vec3
 	var bsdfPdf float32
 	sub := ms == nil && s.pSub > 0 && !s.randomWalkSub
 	switch {
 	case ms != nil:
-		if side <= 0 {
+		if !outside {
 			return math3d.Vec3{}
 		}
 		f, bsdfPdf = ms.evalCos(l), ms.pdf(l)
 	case sub:
 		// The wrapped or thin subsurface lobe also catches light from below the surface.
-		from = offsetToward(pos, fn, l, s.bias)
 		f, bsdfPdf = s.evalCos(n, fn, v, l), s.pdf(n, v, l)
 	default:
 		ndotl := n.Dot(l)
-		if ndotl <= 0 || side <= 0 {
+		if ndotl <= 0 || !outside {
 			return math3d.Vec3{}
 		}
 		f, bsdfPdf = s.evalReflect(n, v, l).Scale(ndotl), s.pdfReflect(n, v, l)
@@ -184,7 +182,11 @@ func (rt *rayTracer) environmentLight(pos, n, fn, v math3d.Vec3, s *surface, ms 
 	if f == (math3d.Vec3{}) {
 		return f
 	}
-	hidden := closed | rt.skyHidden(Ray{Origin: from, Dir: l, start: closeBias(s.bias)}, closed, last, query)
+	r, _, _, ok := s.shadowRay(rt.bvh, pos, n, fn, l, float32(math.Inf(1)))
+	if !ok {
+		return math3d.Vec3{}
+	}
+	hidden := closed | rt.skyHidden(r, closed, last, query)
 	f = seenLobes(f, hidden, n, v, l, s, ms, sub)
 	if f == (math3d.Vec3{}) {
 		return f
@@ -195,7 +197,7 @@ func (rt *rayTracer) environmentLight(pos, n, fn, v math3d.Vec3, s *surface, ms 
 	}
 	c := mulVec3(f, rt.sky.eval(l)).Scale(occlusion * powerHeuristic(lightPdf, bsdfPdf) / lightPdf)
 	rt.rec.sampledSky(f, c, hidden, n, fn, v, l, s, ms)
-	return rt.throughMedia(c, Ray{Origin: from, Dir: l, start: closeBias(s.bias)}, float32(math.Inf(1)), rng)
+	return rt.throughMedia(c, r, float32(math.Inf(1)), rng)
 }
 
 // environmentScatter is environmentLight for a point without a surface, a strand traced as a fiber or a particle in a volume, which scatters light from every side. eval and leave are those of scatterLight, and blocked reports whether a ray toward the sky does not get there.

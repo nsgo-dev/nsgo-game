@@ -62,13 +62,13 @@ func (rt *rayTracer) sampleExtentLight(i int, pos math3d.Vec3, rng *texelRNG) (a
 }
 
 // sampleShapedLight is sampleAreaLights' estimate for one light that is a sphere or has a narrowed Spread: the irradiance / pi it gives pos with normal n and the direction that came from, black when the sample is unlit.
-func (rt *rayTracer) sampleShapedLight(i int, pos, n, fn math3d.Vec3, bias float32, rng *texelRNG) (rad, toLight math3d.Vec3) {
+func (rt *rayTracer) sampleShapedLight(i int, pos, n, fn math3d.Vec3, bias float32, edge *terminator, rng *texelRNG) (rad, toLight math3d.Vec3) {
 	as, ok := rt.sampleExtentLight(i, pos, rng)
 	if !ok {
 		return rad, toLight
 	}
 	cosSurf := n.Dot(as.toLight)
-	if cosSurf <= 0 || rt.bvh.Occluded(Ray{Origin: pos.Add(fn.Scale(bias)), Dir: as.toLight}, closeBias(bias), shadowReach(as.dist, bias)) {
+	if cosSurf <= 0 || edge.blocked(rt.bvh, pos, n, fn, as.toLight, bias, shadowReach(as.dist, bias)) {
 		return rad, toLight
 	}
 	l := &rt.lights[i]

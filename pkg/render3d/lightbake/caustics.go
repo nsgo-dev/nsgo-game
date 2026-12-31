@@ -1249,7 +1249,7 @@ func (cm *causticMap) gather(pos, geomN, n, fn, v math3d.Vec3, s *surface, ms *m
 						continue
 					}
 					cosI := n.Dot(p.wi)
-					if cosI <= 1e-4 || fn.Dot(p.wi) <= 0 {
+					if cosI <= 1e-4 || !s.edge.over(n, fn, p.wi) {
 						continue
 					}
 					kWeight := cm.kernelNorm * (1 - d2*cm.invRadiusSq)

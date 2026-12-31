@@ -32,7 +32,7 @@ const (
 	rqTriStride            = 8 * 16  // 8 vec4s (128 bytes)
 	rqLightStride          = 9 * 16  // 9 vec4<f32>s (144 bytes)
 	rqEmissiveStride       = 1 * 16  // 1 vec4<f32> (16 bytes)
-	rqTexelWorkStride      = 3 * 16  // 3 vec4<f32>s (48 bytes)
+	rqTexelWorkStride      = 4 * 16  // 4 vec4<f32>s (64 bytes)
 	rqProbeWorkStride      = 1 * 16  // 1 vec4<f32> (16 bytes)
 	rqCamRayStride         = 3 * 16  // 3 vec4s (48 bytes)
 	rqCamHitStride         = 2 * 16  // 2 vec4<f32>s (32 bytes)
@@ -1275,6 +1275,9 @@ const RQ_PI: f32 = 3.141592653589793;
 const RQ_INV_PI: f32 = 0.3183098861837907;
 const RQ_MAX_RAY_BIAS: f32 = 0.001;
 const RQ_RAY_BIAS_SCALE: f32 = 1.0 / 131072.0;
+const RQ_TERMINATOR_SPAN: f32 = 0.1;
+const RQ_CURVED_COSINE: f32 = 0.99995;
+const RQ_FAR_REACH: f32 = 1e18;
 const RQ_MAX_SAMPLE_CLAMP: f32 = 32.0;
 const RQ_MAX_INDIRECT_CLAMP: f32 = 16.0;
 
@@ -1906,19 +1909,127 @@ fn sample_cosine_hemi(n: vec3<f32>, u1: f32, u2: f32) -> vec3<f32> {
 	return safe_norm(basis[0] * lx + basis[1] * ly + basis[2] * lz, n);
 }
 
+// RQEdge is terminator.
+struct RQEdge {
+	ng: vec3<f32>,
+	lift: vec3<f32>,
+	curved: bool,
+	way: i32,
+}
+
+// rq_edge is bvhTriangle.newTerminator.
+fn rq_edge(tri: RQTri, pos: vec3<f32>, bary: vec2<f32>, ng: vec3<f32>, fn_v: vec3<f32>) -> RQEdge {
+	var e: RQEdge;
+	e.ng = ng;
+	let n0 = safe_norm(tri.n0_u1.xyz, vec3<f32>(0.0));
+	let n1 = safe_norm(tri.n1_v1.xyz, vec3<f32>(0.0));
+	let n2 = safe_norm(tri.n2_u2.xyz, vec3<f32>(0.0));
+	let face = tri.fn_v2.xyz;
+	let least = min(dot(n0, face), min(dot(n1, face), dot(n2, face)));
+	if (least > RQ_CURVED_COSINE || all(ng == fn_v) || dot(n0, n0) == 0.0 || dot(n1, n1) == 0.0 || dot(n2, n2) == 0.0) {
+		return e;
+	}
+	e.curved = true;
+	let side = select(1.0, -1.0, dot(fn_v, face) < 0.0);
+	let d = pos - tri.v0_u0.xyz;
+	let below = max(vec3<f32>(dot(d, n0), dot(d - tri.e1_v0.xyz, n1), dot(d - tri.e2_area.xyz, n2)) * -side, vec3<f32>(0.0));
+	let w = below * max(vec3<f32>(1.0 - bary.x - bary.y, bary.x, bary.y), vec3<f32>(0.0));
+	e.lift = (n0 * w.x + n1 * w.y + n2 * w.z) * side;
+	return e;
+}
+
+// rq_over is terminator.over.
+fn rq_over(e: RQEdge, n: vec3<f32>, fn_v: vec3<f32>, l: vec3<f32>) -> bool {
+	if (e.curved) {
+		return dot(n, l) > 0.0 && dot(e.ng, l) > 0.0;
+	}
+	return dot(l, fn_v) > 0.0;
+}
+
+// rq_rises is terminator.rises.
+fn rq_rises(e: RQEdge, n: vec3<f32>, fn_v: vec3<f32>, l: vec3<f32>, bias: f32) -> bool {
+	if (!e.curved) {
+		return false;
+	}
+	let side = dot(l, fn_v);
+	return (side <= 0.0 || (side < RQ_TERMINATOR_SPAN && dot(e.lift, e.lift) > bias * bias)) && rq_over(e, n, fn_v, l);
+}
+
+// RQStart is a ray's start: orig, the direction it goes on in, where it starts to look and how far it looks. A face that hides what it would see leaves ok unset.
+struct RQStart {
+	orig: vec3<f32>,
+	dir: vec3<f32>,
+	start: f32,
+	limit: f32,
+	ok: bool,
+}
+
+// rq_lifted is terminator.lifted followed by aim, for an e whose way is clear.
+fn rq_lifted(e: RQEdge, pos: vec3<f32>, fn_v: vec3<f32>, l: vec3<f32>, bias: f32, limit: f32) -> RQStart {
+	var r: RQStart;
+	let at = pos + fn_v * bias;
+	r.orig = at + e.lift * clamp(1.0 - dot(l, fn_v) / RQ_TERMINATOR_SPAN, 0.0, 1.0);
+	r.dir = l;
+	r.start = 0.5 * rq_close_bias(bias);
+	r.limit = limit;
+	r.ok = true;
+	if (limit < RQ_FAR_REACH) {
+		let d = at + l * limit - r.orig;
+		let len = length(d);
+		r.limit = max(len, bias);
+		if (len > bias) {
+			r.dir = d / len;
+		}
+	}
+	return r;
+}
+
+// rq_start returns the ray toward l from a baked point: terminator.blocked before it traces, and terminator.leave.
+fn rq_start(e: ptr<function, RQEdge>, pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, l: vec3<f32>, bias: f32, limit: f32) -> RQStart {
+	if (rq_rises(*e, n, fn_v, l, bias)) {
+		if ((*e).way == 0) {
+			let h = length((*e).lift);
+			(*e).way = -1;
+			if (h > 0.0) {
+				if (!trace_occluded(pos + fn_v * bias, (*e).lift / h, 0.0, h)) {
+					(*e).way = 1;
+				}
+			}
+		}
+		if ((*e).way > 0) {
+			return rq_lifted(*e, pos, fn_v, l, bias, limit);
+		}
+		if (dot(l, fn_v) <= 0.0) {
+			var hidden: RQStart;
+			return hidden;
+		}
+	}
+	var r: RQStart;
+	r.orig = pos + fn_v * bias;
+	r.dir = l;
+	r.start = rq_close_bias(bias);
+	r.limit = limit;
+	r.ok = true;
+	return r;
+}
+
+fn rq_blocked(e: ptr<function, RQEdge>, pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, l: vec3<f32>, bias: f32, limit: f32) -> bool {
+	let r = rq_start(e, pos, n, fn_v, l, bias, limit);
+	return !r.ok || trace_occluded(r.orig, r.dir, r.start, r.limit);
+}
+
 struct DirectResult {
 	rad: vec3<f32>,
 	dir_sum: vec3<f32>,
 	lum_sum: f32,
 }
 
-fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, track_dir: bool) -> DirectResult {
+fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, e: ptr<function, RQEdge>, track_dir: bool) -> DirectResult {
 	var res: DirectResult;
 	let n_lights = params.counts.w;
 	if (n_lights == 0u) {
 		return res;
 	}
-	let orig = pos + fn_v * bias;
 	for (var i = 0u; i < n_lights; i = i + 1u) {
 		let l = lights[i];
 		let intensity = l.dir_intensity.w;
@@ -1967,7 +2078,7 @@ fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, 
 				continue;
 			}
 		}
-		if (trace_occluded(orig, to_light, rq_close_bias(bias), max_t)) {
+		if (rq_blocked(e, pos, n, fn_v, to_light, bias, max_t)) {
 			continue;
 		}
 		let c = l.color_range.xyz * cookie * (intensity * atten * ndotl * RQ_INV_PI);
@@ -2151,10 +2262,9 @@ fn area_point(u: f32, v: f32, half_size: vec2<f32>, is_disk: bool) -> vec2<f32> 
 	return vec2<f32>(cos(phi), sin(phi)) * v * half_size;
 }
 
-fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
+fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, e: ptr<function, RQEdge>, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
 	var res: DirectResult;
 	let n_lights = params.counts.w;
-	let orig = pos + fn_v * bias;
 	for (var i = 0u; i < n_lights; i = i + 1u) {
 		let l = lights[i];
 		let intensity = l.dir_intensity.w;
@@ -2176,7 +2286,7 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, 
 			if (ndotl <= 0.0) {
 				continue;
 			}
-			if (trace_occluded(orig, to_light, rq_close_bias(bias), 1e20)) {
+			if (rq_blocked(e, pos, n, fn_v, to_light, bias, 1e20)) {
 				continue;
 			}
 			let c = l.color_range.xyz * (intensity * ndotl * RQ_INV_PI);
@@ -2200,7 +2310,7 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, 
 			if (cos_surf <= 0.0 || !(s.weight.x > 0.0 || s.weight.y > 0.0 || s.weight.z > 0.0)) {
 				continue;
 			}
-			if (trace_occluded(orig, s.to_light, rq_close_bias(bias), rq_shadow_reach(s.dist, bias))) {
+			if (rq_blocked(e, pos, n, fn_v, s.to_light, bias, rq_shadow_reach(s.dist, bias))) {
 				continue;
 			}
 			let c = l.color_range.xyz * s.weight * (intensity * cos_surf * RQ_INV_PI);
@@ -2288,7 +2398,7 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, 
 		if (cos_emit <= 0.0 || cos_surf <= 0.0) {
 			continue;
 		}
-		if (trace_occluded(orig, to_light, rq_close_bias(bias), rq_shadow_reach(dist, bias))) {
+		if (rq_blocked(e, pos, n, fn_v, to_light, bias, rq_shadow_reach(dist, bias))) {
 			continue;
 		}
 		let c = l.color_range.xyz * (intensity * win * cos_surf * cos_emit / max(dist_sq, 1e-4) * RQ_INV_PI);
@@ -2302,7 +2412,7 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, 
 	return res;
 }
 
-fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
+fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, e: ptr<function, RQEdge>, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
 	var res: DirectResult;
 	let em_count = params.extra.x;
 	if (em_count == 0u) {
@@ -2344,9 +2454,8 @@ fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f
 	if (cos_emit <= 0.0) {
 		return res;
 	}
-	let orig = pos + fn_v * bias;
 	let max_t = rq_emitter_reach(tri, dist, bias);
-	if (max_t > rq_close_bias(bias) && trace_occluded(orig, ldir, rq_close_bias(bias), max_t)) {
+	if (max_t > rq_close_bias(bias) && rq_blocked(e, pos, n, fn_v, ldir, bias, max_t)) {
 		return res;
 	}
 	let geom = (cos_surf * cos_emit) / max(dist_sq, 1e-4);
@@ -2373,16 +2482,14 @@ fn hit_normals(tri: RQTri, bary: vec2<f32>, ray_dir: vec3<f32>) -> array<vec3<f3
 	return array<vec3<f32>, 2>(n, fn_v);
 }
 
-fn trace_indirect_path(start_orig: vec3<f32>, start_dir: vec3<f32>, start_bias: f32, max_bounces: u32, rng: ptr<function, u32>) -> vec3<f32> {
+fn trace_indirect_path(first: RQStart, max_bounces: u32, rng: ptr<function, u32>) -> vec3<f32> {
 	var total = vec3<f32>(0.0);
 	var throughput = vec3<f32>(1.0);
-	var orig = start_orig;
-	var dir = start_dir;
-	var bias = start_bias;
+	var ray = first;
 	for (var b = 1u; b <= max_bounces; b = b + 1u) {
-		let h = trace_closest(orig, dir, rq_close_bias(bias), 1e20, 0x01u);
+		let h = trace_closest(ray.orig, ray.dir, ray.start, 1e20, 0x01u);
 		if (h.kind == RAY_QUERY_INTERSECTION_NONE) {
-			total = total + throughput * eval_sky(dir);
+			total = total + throughput * eval_sky(ray.dir);
 			break;
 		}
 		let tri = tris[h.instance_custom_data + h.primitive_index];
@@ -2391,28 +2498,31 @@ fn trace_indirect_path(start_orig: vec3<f32>, start_dir: vec3<f32>, start_bias: 
 		if (throughput.x < 1e-4 && throughput.y < 1e-4 && throughput.z < 1e-4) {
 			break;
 		}
-		let hit_pos = orig + dir * h.t;
-		bias = rq_ray_bias(tri, h.t);
-		let norms = hit_normals(tri, h.barycentrics, dir);
+		let hit_pos = ray.orig + ray.dir * h.t;
+		let bias = rq_ray_bias(tri, h.t);
+		let norms = hit_normals(tri, h.barycentrics, ray.dir);
 		let hn = norms[0];
 		let hfn = norms[1];
+		var e = rq_edge(tri, hit_pos, h.barycentrics, hn, hfn);
 
-		var dl = eval_direct_lights(hit_pos, hn, hfn, bias, false).rad;
+		var dl = eval_direct_lights(hit_pos, hn, hfn, bias, &e, false).rad;
 		if (params.extra.x > 0u) {
-			dl = dl + sample_direct_emissive(hit_pos, hn, hfn, bias, rng, false).rad;
+			dl = dl + sample_direct_emissive(hit_pos, hn, hfn, bias, &e, rng, false).rad;
 		}
-		dl = dl + sample_area_lights(hit_pos, hn, hfn, bias, rng, false).rad;
+		dl = dl + sample_area_lights(hit_pos, hn, hfn, bias, &e, rng, false).rad;
 		total = total + throughput * dl;
 
 		if (b == max_bounces) {
 			break;
 		}
 		var next_dir = sample_cosine_hemi(hn, rng_f32(rng), rng_f32(rng));
-		if (dot(next_dir, hfn) <= 0.0) {
+		if (dot(next_dir, hfn) <= 0.0 && !e.curved) {
 			next_dir = sample_cosine_hemi(hfn, rng_f32(rng), rng_f32(rng));
 		}
-		orig = hit_pos + hfn * bias;
-		dir = next_dir;
+		ray = rq_start(&e, hit_pos, hn, hfn, next_dir, bias, 1e20);
+		if (!ray.ok) {
+			break;
+		}
 	}
 	return total;
 }
@@ -2425,17 +2535,21 @@ fn bake_lightmap(@builtin(global_invocation_id) gid: vec3<u32>) {
 	if (idx >= params.counts.x) {
 		return;
 	}
-	let p_seed = work[idx * 3u];
+	let p_seed = work[idx * 4u];
 	let p = p_seed.xyz;
-	let n = work[idx * 3u + 1u].xyz;
-	let fn_v = work[idx * 3u + 2u].xyz;
-	let bias = work[idx * 3u + 2u].w;
+	let n = work[idx * 4u + 1u].xyz;
+	let fn_v = work[idx * 4u + 2u].xyz;
+	let bias = work[idx * 4u + 2u].w;
+	var e: RQEdge;
+	e.ng = n;
+	e.lift = work[idx * 4u + 3u].xyz;
+	e.curved = work[idx * 4u + 1u].w > 0.5;
 	let samples = params.counts.y;
 	let bounces = params.counts.z;
 	let track_dir = (params.extra.y & 1u) != 0u;
 
 	var rng = rng_init(params.extra.z, idx, u32(p_seed.w));
-	let direct = eval_direct_lights(p, n, fn_v, bias, track_dir);
+	let direct = eval_direct_lights(p, n, fn_v, bias, &e, track_dir);
 
 	let cp_u1 = rng_f32(&rng);
 	let cp_u2 = rng_f32(&rng);
@@ -2447,12 +2561,12 @@ fn bake_lightmap(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	for (var s = 0u; s < samples; s = s + 1u) {
 		if (params.extra.x > 0u) {
-			let er = sample_direct_emissive(p, n, fn_v, bias, &rng, track_dir);
+			let er = sample_direct_emissive(p, n, fn_v, bias, &e, &rng, track_dir);
 			em_acc = em_acc + er.rad;
 			ind_dir = ind_dir + er.dir_sum;
 			ind_lum = ind_lum + er.lum_sum;
 		}
-		let ar = sample_area_lights(p, n, fn_v, bias, &rng, track_dir);
+		let ar = sample_area_lights(p, n, fn_v, bias, &e, &rng, track_dir);
 		em_acc = em_acc + ar.rad;
 		ind_dir = ind_dir + ar.dir_sum;
 		ind_lum = ind_lum + ar.lum_sum;
@@ -2466,10 +2580,14 @@ fn bake_lightmap(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let u1 = f1 - floor(f1);
 		let u2 = f2 - floor(f2);
 		var first_dir = sample_cosine_hemi(n, u1, u2);
-		if (dot(first_dir, fn_v) <= 0.0) {
+		if (dot(first_dir, fn_v) <= 0.0 && !e.curved) {
 			first_dir = sample_cosine_hemi(fn_v, u1, u2);
 		}
-		let path_rad = clamp_rad(trace_indirect_path(p + fn_v * bias, first_dir, bias, bounces, &rng), RQ_MAX_INDIRECT_CLAMP);
+		let first = rq_start(&e, p, n, fn_v, first_dir, bias, 1e20);
+		if (!first.ok) {
+			continue;
+		}
+		let path_rad = clamp_rad(trace_indirect_path(first, bounces, &rng), RQ_MAX_INDIRECT_CLAMP);
 		ind_acc = ind_acc + path_rad;
 		if (track_dir) {
 			let pl = luminance3(path_rad);
@@ -2635,19 +2753,22 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 				let norms = hit_normals(tri, h.barycentrics, dir);
 				let hn = norms[0];
 				let hfn = norms[1];
-				var dl = eval_direct_lights(hit_pos, hn, hfn, hit_bias, false).rad;
+				var e = rq_edge(tri, hit_pos, h.barycentrics, hn, hfn);
+				var dl = eval_direct_lights(hit_pos, hn, hfn, hit_bias, &e, false).rad;
 				if (params.extra.x > 0u) {
-					dl = dl + sample_direct_emissive(hit_pos, hn, hfn, hit_bias, &rng, false).rad;
+					dl = dl + sample_direct_emissive(hit_pos, hn, hfn, hit_bias, &e, &rng, false).rad;
 				}
-				dl = dl + sample_area_lights(hit_pos, hn, hfn, hit_bias, &rng, false).rad;
+				dl = dl + sample_area_lights(hit_pos, hn, hfn, hit_bias, &e, &rng, false).rad;
 				rad = rad + albedo * dl;
 				if (bounces > 1u) {
 					var next_dir = sample_cosine_hemi(hn, rng_f32(&rng), rng_f32(&rng));
-					if (dot(next_dir, hfn) <= 0.0) {
+					if (dot(next_dir, hfn) <= 0.0 && !e.curved) {
 						next_dir = sample_cosine_hemi(hfn, rng_f32(&rng), rng_f32(&rng));
 					}
-					let ind = trace_indirect_path(hit_pos + hfn * hit_bias, next_dir, hit_bias, bounces - 1u, &rng);
-					rad = rad + albedo * ind;
+					let next = rq_start(&e, hit_pos, hn, hfn, next_dir, hit_bias, 1e20);
+					if (next.ok) {
+						rad = rad + albedo * trace_indirect_path(next, bounces - 1u, &rng);
+					}
 				}
 			}
 		}
@@ -2961,10 +3082,15 @@ func (rt *rayTracer) bakeAtlasRayQuery(
 		}
 		for _, idx := range chunk {
 			ts := &gb[idx]
+			var curved float32
+			if ts.curved {
+				curved = 1
+			}
 			putF(
 				ts.worldPos.X, ts.worldPos.Y, ts.worldPos.Z, float32(idx),
-				ts.normal.X, ts.normal.Y, ts.normal.Z, 0,
+				ts.normal.X, ts.normal.Y, ts.normal.Z, curved,
 				ts.faceNormal.X, ts.faceNormal.Y, ts.faceNormal.Z, ts.bias,
+				ts.lift.X, ts.lift.Y, ts.lift.Z, 0,
 			)
 		}
 		workCount := uint32(len(chunk))

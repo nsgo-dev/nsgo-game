@@ -109,8 +109,10 @@ func makeLightTreeContext(pos, n, fn math3d.Vec3, s *surface, ms *microsurface) 
 	normal := n
 	if ms != nil {
 		// Microsurface shading can catch light below n via the perturbed diffuse normal,
-		// but directLight still requires l.Dot(fn) > 0.
-		normal = fn
+		// but directLight still requires it to come from outside the triangle.
+		if !ms.edge.curved {
+			normal = fn
+		}
 	}
 	return lightTreeContext{pos: pos, n: normal, hasNormal: true, layer: s.layer}
 }

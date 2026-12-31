@@ -190,7 +190,7 @@ func TestMicrosurfaceWalkCompletesLightSampling(t *testing.T) {
 	}
 }
 
-// TestMicrosurfaceDiffuseLitPastInterpolatedTerminator checks that the diffuse lobe is gated as a bent normal's always was, by nd and the face normal, not by the interpolated normal: on a smooth-shaded mesh near the terminator, where the interpolated normal ng already faces away from a light but the face normal does not, a mapped normal leaning toward the light still catches it diffusely, as the rasterizer shades it.
+// TestMicrosurfaceDiffuseLitPastInterpolatedTerminator checks that the diffuse lobe of a microsurface without a smooth terminator is gated as a bent normal's always was, by nd and the face normal, not by the interpolated normal: where the interpolated normal ng already faces away from a light but the face normal does not, a mapped normal leaning toward the light still catches it diffusely, as the rasterizer shades it.
 func TestMicrosurfaceDiffuseLitPastInterpolatedTerminator(t *testing.T) {
 	m := Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Roughness: 0.6}
 	fn := math3d.Vec3{Y: 1}
