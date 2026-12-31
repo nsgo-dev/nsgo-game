@@ -369,7 +369,7 @@ func TestPass4_HDRIBLAndSkyParity(t *testing.T) {
 		for ch := range 3 {
 			diff := math.Abs(float64(dec.RGB[i][ch] - hdrImg.RGB[i][ch]))
 			tol := math.Max(1e-2*float64(hdrImg.RGB[i][ch]), 2e-2)
-			if diff > tol {
+			if !(diff <= tol) {
 				t.Fatalf("DecodeHDR pixel %d ch %d: got %v, want %v", i, ch, dec.RGB[i][ch], hdrImg.RGB[i][ch])
 			}
 		}
@@ -390,7 +390,7 @@ func TestPass4_HDRIBLAndSkyParity(t *testing.T) {
 			// Channels B, G, R correspond to chIdx 0, 1, 2 in synthetic generator: R=chIdx 2, G=chIdx 1, B=chIdx 0.
 			chIdx := 2 - ch
 			want := float32(0.05) + float32(17)/64.0*1.5 + float32(13)/48.0*0.5 + float32(chIdx)*0.2
-			if math.Abs(float64(got[ch]-want)) > 1e-2 {
+			if !(math.Abs(float64(got[ch]-want)) <= 1e-2) {
 				t.Fatalf("DecodeEXR comp=%d ch=%d: got %v, want ~%v", comp, ch, got[ch], want)
 			}
 		}
@@ -435,7 +435,7 @@ func TestPass4_HDRIBLAndSkyParity(t *testing.T) {
 	for k := range 9 {
 		for ch := range 3 {
 			want := float32(refAccum[k][ch] * conv[k])
-			if math.Abs(float64(shGot.Coeff[k][ch]-want)) > 1e-5 {
+			if !(math.Abs(float64(shGot.Coeff[k][ch]-want)) <= 1e-5) {
 				t.Fatalf("ComputeIrradianceSHHDR coeff[%d][%d] = %v, want %v", k, ch, shGot.Coeff[k][ch], want)
 			}
 		}
@@ -476,7 +476,7 @@ func TestPass4_HDRIBLAndSkyParity(t *testing.T) {
 				got := pf1.Mips[1][face][py*mw+px]
 				for ch := range 3 {
 					diff := math.Abs(float64(got[ch]) - want[ch])
-					if diff > 1e-3*math.Max(want[ch], 1.0) {
+					if !(diff <= 1e-3*math.Max(want[ch], 1.0)) {
 						t.Fatalf("PrefilterEnvironmentHDR mip 2 face %d (%d,%d) ch %d: got %v, want %v", face, px, py, ch, got[ch], want[ch])
 					}
 				}

@@ -170,8 +170,10 @@ func TestSolidGlassOfSeveralMaterials(t *testing.T) {
 		"hole":             {[]StaticMesh{of(glass, clear, bottle, 0, here), of(func() render3d.Mesh { m := label; m.Indices = m.Indices[3:]; return m }(), Material{}, bottle, 1, here)}, false},
 	} {
 		for i, m := range (&Scene{Meshes: tc.meshes}).solidGlass().Meshes {
-			if m.Material.Transmission > 0 && m.Material.DoubleSided == tc.want {
-				t.Errorf("%s: mesh %d is solid: %v, want %v", name, i, !m.Material.DoubleSided, tc.want)
+			if m.Material.Transmission > 0 {
+				if m.Material.DoubleSided == tc.want {
+					t.Errorf("%s: mesh %d is solid: %v, want %v", name, i, !m.Material.DoubleSided, tc.want)
+				}
 			}
 		}
 	}

@@ -487,7 +487,7 @@ func TestSmoothOutlineNormalsParity5244(t *testing.T) {
 			Z: float32(math.Copysign(float64(invSqrt3), float64(p.Z))),
 		}
 		got := sm.Normals[i]
-		if math.Abs(float64(got.X-want.X)) > 1e-4 || math.Abs(float64(got.Y-want.Y)) > 1e-4 || math.Abs(float64(got.Z-want.Z)) > 1e-4 {
+		if !(math.Abs(float64(got.X-want.X)) <= 1e-4) || !(math.Abs(float64(got.Y-want.Y)) <= 1e-4) || !(math.Abs(float64(got.Z-want.Z)) <= 1e-4) {
 			t.Fatalf("vertex %d pos=%v: normal=%v, want %v", i, p, got, want)
 		}
 	}
@@ -499,7 +499,7 @@ func TestSmoothOutlineNormalsParity5244(t *testing.T) {
 		t.Fatalf("SmoothOutlineNormals(noNormals): %v", err)
 	}
 	for i := range sm.Normals {
-		if smNoNorm.Normals[i].Sub(sm.Normals[i]).Len() > 1e-4 {
+		if !(smNoNorm.Normals[i].Sub(sm.Normals[i]).Len() <= 1e-4) {
 			t.Fatalf("vertex %d: no-normal %v != with-normal %v", i, smNoNorm.Normals[i], sm.Normals[i])
 		}
 	}

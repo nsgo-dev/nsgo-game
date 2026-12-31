@@ -63,7 +63,7 @@ func TestSmoothOutlineNormalsIntoParityAndReuse(t *testing.T) {
 		t.Fatalf("SmoothOutlineNormalsInto(near): %v", err)
 	}
 	wantDir := math3d.Vec3{X: -1, Z: 1}.Norm()
-	if nearGot[0].Sub(wantDir).Len() > 1e-4 || nearGot[3].Sub(wantDir).Len() > 1e-4 {
+	if !(nearGot[0].Sub(wantDir).Len() <= 1e-4) || !(nearGot[3].Sub(wantDir).Len() <= 1e-4) {
 		t.Fatalf("near-duplicate vertices did not weld: [0]=%v [3]=%v want %v", nearGot[0], nearGot[3], wantDir)
 	}
 

@@ -2,7 +2,6 @@ package render3d
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"testing"
 
@@ -296,5 +295,4 @@ func BenchmarkClusteredLightSystemUpdateCameraMoving(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	_ = fmt.Sprintf("")
 }

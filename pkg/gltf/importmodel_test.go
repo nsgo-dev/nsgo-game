@@ -244,19 +244,19 @@ illum 3
 		if _, err := fmt.Sscanf(m.Name, "m%g:%g", &metallic, &roughness); err != nil {
 			t.Fatal(err)
 		}
-		if math.Abs(float64(m.MetallicFactor)-metallic) > 1e-4 || math.Abs(float64(m.RoughnessFactor)-roughness) > 1e-4 {
+		if !(math.Abs(float64(m.MetallicFactor)-metallic) <= 1e-4) || !(math.Abs(float64(m.RoughnessFactor)-roughness) <= 1e-4) {
 			t.Errorf("metallic and roughness = %v and %v, want %v and %v", m.MetallicFactor, m.RoughnessFactor, metallic, roughness)
 		}
 	}
 	// What Blender never writes there is skipped, as in the files of every other program.
 	odd := strings.Replace(mtl, "Ka 0.400000 0.400000 0.400000\n", "Ka 0.400000 0.400000 0.400000\nKa spectral a.rfl 1\nillum\nmap_refl -type sphere\n", 1)
-	if m := load(t, header+odd)[0]; math.Abs(float64(m.MetallicFactor-0.4)) > 1e-4 {
+	if m := load(t, header+odd)[0]; !(math.Abs(float64(m.MetallicFactor-0.4)) <= 1e-4) {
 		t.Errorf("odd statements: metallic = %v, want 0.4", m.MetallicFactor)
 	}
 	// Without the header, or with one that names no version of Blender, the same statements keep the meaning they have everywhere else.
 	for _, h := range []string{"", "# Blender MTL File: 'None'\n", "# exported for Blender 5\n"} {
 		m := load(t, h+mtl)[0]
-		if want := float32(math.Sqrt(2 / (422.499969 + 2))); m.MetallicFactor != 0 || math.Abs(float64(m.RoughnessFactor-want)) > 1e-6 {
+		if want := float32(math.Sqrt(2 / (422.499969 + 2))); m.MetallicFactor != 0 || !(math.Abs(float64(m.RoughnessFactor-want)) <= 1e-6) {
 			t.Errorf("header %q: metallic and roughness = %v and %v, want 0 and %v", h, m.MetallicFactor, m.RoughnessFactor, want)
 		}
 	}

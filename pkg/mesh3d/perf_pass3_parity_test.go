@@ -27,7 +27,7 @@ func TestPass3Mesh3DParity(t *testing.T) {
 		if tan.W != 1 && tan.W != -1 {
 			t.Fatalf("tangent[%d].W = %v, want ±1", i, tan.W)
 		}
-		if math.Abs(float64(v.Dot(m.Normals[i]))) > 1e-3 {
+		if !(math.Abs(float64(v.Dot(m.Normals[i]))) <= 1e-3) {
 			t.Fatalf("tangent[%d] not orthogonal to normal: dot=%v", i, v.Dot(m.Normals[i]))
 		}
 	}

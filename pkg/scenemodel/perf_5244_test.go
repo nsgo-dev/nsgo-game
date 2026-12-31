@@ -201,7 +201,7 @@ func TestVertexColorsNoDuplicateGPUBufferWithShadowsAndSSR5244(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				built := buildScene(t, tc.objs, tc.ssr)
-				sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+				sr := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 				defer sr.Close()
 				dev := sr.Device()
 				r, err := NewRenderer(nil, dev, built, tc.opts)

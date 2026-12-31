@@ -155,7 +155,7 @@ func BenchmarkVertexColorsShadowSSRUpload5244(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for range b.N {
-			sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+			sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 				ColorFormat: gpu.FormatRGBA8Unorm,
 				DepthFormat: gpu.FormatDepth24Plus,
@@ -177,7 +177,7 @@ func BenchmarkVertexColorsShadowSSRUpload5244(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for range b.N {
-			sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+			sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 			u := render3d.NewUploader(nil, sr.Device(), render3d.UploaderOptions{
 				BytesPerFrame: 256 * 1024,
 				ChunkBytes:    64 * 1024,
@@ -236,7 +236,7 @@ func BenchmarkCPUSkinnedColoredShadow5244(b *testing.B) {
 		b.Fatal(err)
 	}
 	cam, _ := built.ActiveCamera(1)
-	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
 	defer sr.Close()
 	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{
 		ColorFormat:        gpu.FormatRGBA8Unorm,

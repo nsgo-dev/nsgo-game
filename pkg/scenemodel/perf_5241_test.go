@@ -811,7 +811,7 @@ func TestAssetsMaxTextureDimension5241(t *testing.T) {
 		"stream":  cappedStream,
 	} {
 		ratio := float64(uncappedDec) / float64(got)
-		if ratio < 3.9 || ratio > 4.1 {
+		if !(ratio >= 3.9) || !(ratio <= 4.1) {
 			t.Errorf("%s VRAM reduction ratio = %.2fx (%d -> %d), want ~4.0x", name, ratio, uncappedDec, got)
 		}
 	}

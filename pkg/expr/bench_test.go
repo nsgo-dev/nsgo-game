@@ -31,7 +31,7 @@ func BenchmarkEvalBuiltins(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		v, err := e.Number(env)
-		if err != nil || v <= 0 {
+		if err != nil || !(v > 0) {
 			b.Fatalf("unexpected result: %v, %v", v, err)
 		}
 	}

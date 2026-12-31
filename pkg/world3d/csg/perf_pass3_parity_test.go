@@ -73,10 +73,10 @@ func TestPass3CSGBooleansAndTJunctionParity(t *testing.T) {
 	volU := union1.Volume()
 	volI := inter.Volume()
 	volS := sub.Volume()
-	if math.Abs((volU+volI)-(volA+volB)) > 1e-3 {
+	if !(math.Abs((volU+volI)-(volA+volB)) <= 1e-3) {
 		t.Fatalf("inclusion-exclusion failed: volU+volI=%v vs volA+volB=%v", volU+volI, volA+volB)
 	}
-	if math.Abs((volS+volI)-volA) > 1e-3 {
+	if !(math.Abs((volS+volI)-volA) <= 1e-3) {
 		t.Fatalf("subtract identity failed: volS+volI=%v vs volA=%v", volS+volI, volA)
 	}
 

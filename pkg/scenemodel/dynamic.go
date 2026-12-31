@@ -1318,7 +1318,7 @@ func (r *Renderer) canGPUSkinAtRegister(b *Built, d *Drawable, p *Part, matSlot 
 	if level != 0 || d == nil || d.LODLevel() > 0 || r.opts.DisableGPUSkinning || r.activeOverrideMaterial() != nil {
 		return false
 	}
-	if r.dev == nil || !r.dev.SupportsFormat(gpu.FormatRGBA32Float) || p == nil || p.Skin == nil || d == nil || d.Skin == nil {
+	if r.dev == nil || !r.dev.SupportsFormat(gpu.FormatRGBA32Float) || p == nil || p.Skin == nil || d.Skin == nil {
 		return false
 	}
 	if n := len(d.Skin.Joints); n == 0 || n > render3d.MaxBoneTextureJoints {
