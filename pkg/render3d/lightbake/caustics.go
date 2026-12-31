@@ -23,8 +23,6 @@ const (
 	minCausticGatherCosine         = float32(0.05)
 	maxShadowTransmissiveCrossings = 32
 	causticChunkSize               = 1024
-	causticPhotonBias              = float32(1e-4)
-	causticPhotonTMin              = float32(5e-5)
 	causticMaxRefractiveRoughness  = float32(0.5)
 	causticMaxReflectiveRoughness  = float32(0.2)
 	causticSmoothRoughness         = float32(1e-4)
@@ -192,7 +190,7 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 			return math3d.Vec3{}
 		}
 
-		eps := max(shadowTMin, hit.T*1e-5)
+		eps := max(closeBias(hit.bias), hit.T*1e-5)
 		nextT := hit.T + eps
 		if nextT <= hit.T {
 			nextT = math.Nextafter32(hit.T, float32(math.Inf(1)))
@@ -803,7 +801,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	}
 
 	// First hit must land on this job's target mesh so overlapping targets partition first hits disjointly without double-counting.
-	hit, ok := rt.causticFirstHit(job.lightIdx, tgt.matIdx, r, shadowTMin, maxFirstT)
+	hit, ok := rt.causticFirstHit(job.lightIdx, tgt.matIdx, r, 0, maxFirstT)
 	if !ok || hit.MatIdx != tgt.matIdx {
 		return
 	}
@@ -835,6 +833,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 		if mat.Unlit {
 			return
 		}
+		bias := closeBias(hit.bias)
 
 		wi := r.Dir.Scale(-1)
 		n, fn := hit.Normal, hit.FaceNormal
@@ -878,14 +877,14 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 					return
 				}
 				flux = mulVec3(flux, tint)
-				r = Ray{Origin: hit.Pos.Add(fn.Scale(causticPhotonBias)), Dir: nextDir}
+				r = Ray{Origin: hit.Pos.Add(fn.Scale(bias)), Dir: nextDir, start: bias}
 			} else {
 				tDir, ok := refractDir(wi, h, ior)
 				if !ok || tDir.Dot(fn) >= 0 {
 					return
 				}
 				nextDir = tDir
-				r = Ray{Origin: hit.Pos.Sub(fn.Scale(causticPhotonBias)), Dir: nextDir}
+				r = Ray{Origin: hit.Pos.Sub(fn.Scale(bias)), Dir: nextDir, start: bias}
 			}
 			if alpha > 0 {
 				flux = flux.Scale(smithG1(float32(math.Abs(float64(n.Dot(nextDir)))), alpha))
@@ -1042,7 +1041,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 					w = w.Scale(smithG1(float32(math.Abs(float64(photonCos(n, tDir)))), alphaBase))
 				}
 				flux = mulVec3(flux, w)
-				r = Ray{Origin: hit.Pos.Sub(fn.Scale(causticPhotonBias)), Dir: tDir}
+				r = Ray{Origin: hit.Pos.Sub(fn.Scale(bias)), Dir: tDir, start: bias}
 				specularBounces++
 			case u < pTrans+pSpec:
 				nextDir := reflectDir(wi, hBase)
@@ -1054,7 +1053,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 					w = w.Scale(smithG1(photonCos(n, nextDir), alphaBase))
 				}
 				flux = mulVec3(flux, w)
-				r = Ray{Origin: hit.Pos.Add(fn.Scale(causticPhotonBias)), Dir: nextDir}
+				r = Ray{Origin: hit.Pos.Add(fn.Scale(bias)), Dir: nextDir, start: bias}
 				specularBounces++
 			case u < pTrans+pSpec+pCoat:
 				nextDir := reflectDir(wi, hCoat)
@@ -1066,7 +1065,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 					w *= smithG1(photonCos(n, nextDir), alphaCoat)
 				}
 				flux = flux.Scale(w)
-				r = Ray{Origin: hit.Pos.Add(fn.Scale(causticPhotonBias)), Dir: nextDir}
+				r = Ray{Origin: hit.Pos.Add(fn.Scale(bias)), Dir: nextDir, start: bias}
 				specularBounces++
 			default:
 				return
@@ -1078,7 +1077,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 		}
 		straight = straight && r.Dir.Dot(fn) < 0
 		glass |= rt.links.shadowLayer(hit.MatIdx)
-		nextHit, ok := rt.bvh.intersectShadow(r, causticPhotonTMin, float32(math.Inf(1)))
+		nextHit, ok := rt.bvh.intersectShadow(r, r.start, float32(math.Inf(1)))
 		if rt.vis != nil {
 			end := float32(math.Inf(1))
 			if ok {

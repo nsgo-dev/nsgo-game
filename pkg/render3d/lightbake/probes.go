@@ -118,6 +118,7 @@ func (rt *rayTracer) bakeSingleProbe(pos math3d.Vec3, rng *texelRNG) render3d.Ir
 	goldenAngle := math.Pi * (3 - math.Sqrt(5))
 
 	var sh render3d.IrradianceSH
+	bias := closeBias(rayBias(maxAbs(pos)))
 
 	// 1. Add direct static lights visible from the probe position into SH.
 	for i := range rt.lights {
@@ -150,7 +151,7 @@ func (rt *rayTracer) bakeSingleProbe(pos math3d.Vec3, rng *texelRNG) render3d.Ir
 			if atten <= 0 {
 				continue
 			}
-			maxT = max(dist-rayNormalBias, shadowTMin)
+			maxT = shadowReach(dist, bias)
 		case LightSpot:
 			if !isFiniteVec3(l.Position) || !isFiniteVec3(l.Direction) {
 				continue
@@ -176,13 +177,13 @@ func (rt *rayTracer) bakeSingleProbe(pos math3d.Vec3, rng *texelRNG) render3d.Ir
 			if !(atten > 0) {
 				continue
 			}
-			maxT = max(dist-rayNormalBias, shadowTMin)
+			maxT = shadowReach(dist, bias)
 		}
 		cookie, hasCookie := rt.evalSpotCookie(i, pos)
 		if hasCookie && !(cookie.X > 0 || cookie.Y > 0 || cookie.Z > 0) {
 			continue
 		}
-		if rt.bvh != nil && rt.bvh.Occluded(Ray{Origin: pos, Dir: toLight}, shadowTMin, maxT) {
+		if rt.bvh != nil && rt.bvh.Occluded(Ray{Origin: pos, Dir: toLight}, bias, maxT) {
 			continue
 		}
 		// Directional delta light radiance integrated against cosine lobe: ProjectDirectionIrradianceSH(toLight, E).
@@ -216,7 +217,7 @@ func (rt *rayTracer) traceProbeRay(orig, dir math3d.Vec3, rng *texelRNG) math3d.
 	if rt.bvh == nil {
 		return rt.sky.eval(dir)
 	}
-	hit, ok := rt.bvh.Intersect(Ray{Origin: orig, Dir: dir}, shadowTMin, float32(math.Inf(1)))
+	hit, ok := rt.bvh.Intersect(Ray{Origin: orig, Dir: dir}, closeBias(rayBias(maxAbs(orig))), float32(math.Inf(1)))
 	if !ok {
 		return rt.sky.eval(dir)
 	}
@@ -224,12 +225,12 @@ func (rt *rayTracer) traceProbeRay(orig, dir math3d.Vec3, rng *texelRNG) math3d.
 	rad := rt.emission(hit.MatIdx, &tc)
 	albedo := rt.bounceAlbedo(&hit)
 	if albedo.X > 1e-4 || albedo.Y > 1e-4 || albedo.Z > 1e-4 {
-		dl, _, _ := rt.evalDirectLights(hit.Pos, hit.Normal, hit.FaceNormal)
+		dl, _, _ := rt.evalDirectLights(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias)
 		if len(rt.emissives) > 0 {
-			ec, _ := rt.sampleDirectEmissive(hit.Pos, hit.Normal, hit.FaceNormal, rng)
+			ec, _ := rt.sampleDirectEmissive(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias, rng)
 			dl = dl.Add(ec)
 		}
-		ac, _, _ := rt.sampleAreaLights(hit.Pos, hit.Normal, hit.FaceNormal, rng)
+		ac, _, _ := rt.sampleAreaLights(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias, rng)
 		dl = dl.Add(ac)
 		rad = rad.Add(mulVec3(albedo, dl))
 		if rt.opts.Bounces > 1 {
@@ -237,7 +238,7 @@ func (rt *rayTracer) traceProbeRay(orig, dir math3d.Vec3, rng *texelRNG) math3d.
 			if nextDir.Dot(hit.FaceNormal) <= 0 {
 				nextDir = sampleCosineHemisphere(hit.FaceNormal, rng.float32(), rng.float32())
 			}
-			ind := rt.traceIndirectPath(hit.Pos.Add(hit.FaceNormal.Scale(rayNormalBias)), nextDir, rt.opts.Bounces-1, rng)
+			ind := rt.traceIndirectPath(hit.Pos.Add(hit.FaceNormal.Scale(hit.bias)), nextDir, hit.bias, rt.opts.Bounces-1, rng)
 			rad = rad.Add(mulVec3(albedo, ind))
 		}
 	}

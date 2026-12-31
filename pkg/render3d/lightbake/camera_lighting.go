@@ -33,6 +33,7 @@ type directBatch struct {
 	mapped        bool
 	micro         *microLighting
 	origin, n, v  math3d.Vec3
+	start         float32 // of its shadow rays, as Ray.start
 	extended, sub bool
 	fn, back, ss  math3d.Vec3
 	wrap          float32
@@ -114,7 +115,7 @@ func (b *directBatch) resolve(data []byte, bvh *BVH) bool {
 		if b.sub && s.dir.Dot(b.fn) < 0 {
 			origin = b.back
 		}
-		if bvh.Occluded(Ray{Origin: origin, Dir: s.dir}, shadowTMin, s.limit) {
+		if bvh.Occluded(Ray{Origin: origin, Dir: s.dir}, b.start, s.limit) {
 			continue
 		}
 		var f math3d.Vec3

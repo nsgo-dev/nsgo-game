@@ -1273,8 +1273,8 @@ const rqCommonWGSL = `enable wgpu_ray_query;
 
 const RQ_PI: f32 = 3.141592653589793;
 const RQ_INV_PI: f32 = 0.3183098861837907;
-const RQ_NORMAL_BIAS: f32 = 0.001;
-const RQ_SHADOW_TMIN: f32 = 0.0001;
+const RQ_MAX_RAY_BIAS: f32 = 0.001;
+const RQ_RAY_BIAS_SCALE: f32 = 1.0 / 131072.0;
 const RQ_MAX_SAMPLE_CLAMP: f32 = 32.0;
 const RQ_MAX_INDIRECT_CLAMP: f32 = 16.0;
 
@@ -1333,6 +1333,33 @@ fn safe_norm(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 		return v / sqrt(l2);
 	}
 	return fallback;
+}
+
+// rq_ray_bias is bvhTriangle.rayBias, and those below are the functions of the same names in Go.
+fn rq_ray_bias(tri: RQTri, dist: f32) -> f32 {
+	let c = max(max(abs(tri.v0_u0.xyz), abs(tri.e1_v0.xyz)), abs(tri.e2_area.xyz));
+	return min(max(dist, max(c.x, max(c.y, c.z))) * RQ_RAY_BIAS_SCALE, RQ_MAX_RAY_BIAS);
+}
+
+fn rq_close_bias(bias: f32) -> f32 {
+	return min(bias, 0.1 * RQ_MAX_RAY_BIAS);
+}
+
+fn rq_end_bias(dist: f32, bias: f32) -> f32 {
+	return max(bias, min(dist, 1.0) * RQ_MAX_RAY_BIAS);
+}
+
+fn rq_shadow_reach(dist: f32, bias: f32) -> f32 {
+	return max(dist - rq_end_bias(dist, bias), bias);
+}
+
+fn rq_emitter_reach(tri: RQTri, dist: f32, bias: f32) -> f32 {
+	return dist - 2.0 * rq_end_bias(dist, max(bias, rq_ray_bias(tri, dist)));
+}
+
+// rq_probe_bias is how far from a probe at pos its rays start to see.
+fn rq_probe_bias(pos: vec3<f32>) -> f32 {
+	return rq_close_bias(max(abs(pos.x), max(abs(pos.y), abs(pos.z))) * RQ_RAY_BIAS_SCALE);
 }
 
 fn luminance3(c: vec3<f32>) -> f32 {
@@ -1885,13 +1912,13 @@ struct DirectResult {
 	lum_sum: f32,
 }
 
-fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, track_dir: bool) -> DirectResult {
+fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, track_dir: bool) -> DirectResult {
 	var res: DirectResult;
 	let n_lights = params.counts.w;
 	if (n_lights == 0u) {
 		return res;
 	}
-	let orig = pos + fn_v * RQ_NORMAL_BIAS;
+	let orig = pos + fn_v * bias;
 	for (var i = 0u; i < n_lights; i = i + 1u) {
 		let l = lights[i];
 		let intensity = l.dir_intensity.w;
@@ -1927,7 +1954,7 @@ fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, track_dir: 
 			if (atten <= 0.0) {
 				continue;
 			}
-			max_t = max(dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN);
+			max_t = rq_shadow_reach(dist, bias);
 		}
 		let ndotl = dot(n, to_light);
 		if (ndotl <= 0.0) {
@@ -1940,7 +1967,7 @@ fn eval_direct_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, track_dir: 
 				continue;
 			}
 		}
-		if (trace_occluded(orig, to_light, RQ_SHADOW_TMIN, max_t)) {
+		if (trace_occluded(orig, to_light, rq_close_bias(bias), max_t)) {
 			continue;
 		}
 		let c = l.color_range.xyz * cookie * (intensity * atten * ndotl * RQ_INV_PI);
@@ -2124,10 +2151,10 @@ fn area_point(u: f32, v: f32, half_size: vec2<f32>, is_disk: bool) -> vec2<f32> 
 	return vec2<f32>(cos(phi), sin(phi)) * v * half_size;
 }
 
-fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
+fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
 	var res: DirectResult;
 	let n_lights = params.counts.w;
-	let orig = pos + fn_v * RQ_NORMAL_BIAS;
+	let orig = pos + fn_v * bias;
 	for (var i = 0u; i < n_lights; i = i + 1u) {
 		let l = lights[i];
 		let intensity = l.dir_intensity.w;
@@ -2149,7 +2176,7 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: ptr<fu
 			if (ndotl <= 0.0) {
 				continue;
 			}
-			if (trace_occluded(orig, to_light, RQ_SHADOW_TMIN, 1e20)) {
+			if (trace_occluded(orig, to_light, rq_close_bias(bias), 1e20)) {
 				continue;
 			}
 			let c = l.color_range.xyz * (intensity * ndotl * RQ_INV_PI);
@@ -2173,7 +2200,7 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: ptr<fu
 			if (cos_surf <= 0.0 || !(s.weight.x > 0.0 || s.weight.y > 0.0 || s.weight.z > 0.0)) {
 				continue;
 			}
-			if (trace_occluded(orig, s.to_light, RQ_SHADOW_TMIN, max(s.dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN))) {
+			if (trace_occluded(orig, s.to_light, rq_close_bias(bias), rq_shadow_reach(s.dist, bias))) {
 				continue;
 			}
 			let c = l.color_range.xyz * s.weight * (intensity * cos_surf * RQ_INV_PI);
@@ -2261,7 +2288,7 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: ptr<fu
 		if (cos_emit <= 0.0 || cos_surf <= 0.0) {
 			continue;
 		}
-		if (trace_occluded(orig, to_light, RQ_SHADOW_TMIN, max(dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN))) {
+		if (trace_occluded(orig, to_light, rq_close_bias(bias), rq_shadow_reach(dist, bias))) {
 			continue;
 		}
 		let c = l.color_range.xyz * (intensity * win * cos_surf * cos_emit / max(dist_sq, 1e-4) * RQ_INV_PI);
@@ -2275,7 +2302,7 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: ptr<fu
 	return res;
 }
 
-fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
+fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, rng: ptr<function, u32>, track_dir: bool) -> DirectResult {
 	var res: DirectResult;
 	let em_count = params.extra.x;
 	if (em_count == 0u) {
@@ -2317,9 +2344,9 @@ fn sample_direct_emissive(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, rng: pt
 	if (cos_emit <= 0.0) {
 		return res;
 	}
-	let orig = pos + fn_v * RQ_NORMAL_BIAS;
-	let max_t = dist - RQ_NORMAL_BIAS * 2.0;
-	if (max_t > RQ_SHADOW_TMIN && trace_occluded(orig, ldir, RQ_SHADOW_TMIN, max_t)) {
+	let orig = pos + fn_v * bias;
+	let max_t = rq_emitter_reach(tri, dist, bias);
+	if (max_t > rq_close_bias(bias) && trace_occluded(orig, ldir, rq_close_bias(bias), max_t)) {
 		return res;
 	}
 	let geom = (cos_surf * cos_emit) / max(dist_sq, 1e-4);
@@ -2346,13 +2373,14 @@ fn hit_normals(tri: RQTri, bary: vec2<f32>, ray_dir: vec3<f32>) -> array<vec3<f3
 	return array<vec3<f32>, 2>(n, fn_v);
 }
 
-fn trace_indirect_path(start_orig: vec3<f32>, start_dir: vec3<f32>, max_bounces: u32, rng: ptr<function, u32>) -> vec3<f32> {
+fn trace_indirect_path(start_orig: vec3<f32>, start_dir: vec3<f32>, start_bias: f32, max_bounces: u32, rng: ptr<function, u32>) -> vec3<f32> {
 	var total = vec3<f32>(0.0);
 	var throughput = vec3<f32>(1.0);
 	var orig = start_orig;
 	var dir = start_dir;
+	var bias = start_bias;
 	for (var b = 1u; b <= max_bounces; b = b + 1u) {
-		let h = trace_closest(orig, dir, RQ_SHADOW_TMIN, 1e20, 0x01u);
+		let h = trace_closest(orig, dir, rq_close_bias(bias), 1e20, 0x01u);
 		if (h.kind == RAY_QUERY_INTERSECTION_NONE) {
 			total = total + throughput * eval_sky(dir);
 			break;
@@ -2364,15 +2392,16 @@ fn trace_indirect_path(start_orig: vec3<f32>, start_dir: vec3<f32>, max_bounces:
 			break;
 		}
 		let hit_pos = orig + dir * h.t;
+		bias = rq_ray_bias(tri, h.t);
 		let norms = hit_normals(tri, h.barycentrics, dir);
 		let hn = norms[0];
 		let hfn = norms[1];
 
-		var dl = eval_direct_lights(hit_pos, hn, hfn, false).rad;
+		var dl = eval_direct_lights(hit_pos, hn, hfn, bias, false).rad;
 		if (params.extra.x > 0u) {
-			dl = dl + sample_direct_emissive(hit_pos, hn, hfn, rng, false).rad;
+			dl = dl + sample_direct_emissive(hit_pos, hn, hfn, bias, rng, false).rad;
 		}
-		dl = dl + sample_area_lights(hit_pos, hn, hfn, rng, false).rad;
+		dl = dl + sample_area_lights(hit_pos, hn, hfn, bias, rng, false).rad;
 		total = total + throughput * dl;
 
 		if (b == max_bounces) {
@@ -2382,7 +2411,7 @@ fn trace_indirect_path(start_orig: vec3<f32>, start_dir: vec3<f32>, max_bounces:
 		if (dot(next_dir, hfn) <= 0.0) {
 			next_dir = sample_cosine_hemi(hfn, rng_f32(rng), rng_f32(rng));
 		}
-		orig = hit_pos + hfn * RQ_NORMAL_BIAS;
+		orig = hit_pos + hfn * bias;
 		dir = next_dir;
 	}
 	return total;
@@ -2400,12 +2429,13 @@ fn bake_lightmap(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let p = p_seed.xyz;
 	let n = work[idx * 3u + 1u].xyz;
 	let fn_v = work[idx * 3u + 2u].xyz;
+	let bias = work[idx * 3u + 2u].w;
 	let samples = params.counts.y;
 	let bounces = params.counts.z;
 	let track_dir = (params.extra.y & 1u) != 0u;
 
 	var rng = rng_init(params.extra.z, idx, u32(p_seed.w));
-	let direct = eval_direct_lights(p, n, fn_v, track_dir);
+	let direct = eval_direct_lights(p, n, fn_v, bias, track_dir);
 
 	let cp_u1 = rng_f32(&rng);
 	let cp_u2 = rng_f32(&rng);
@@ -2417,12 +2447,12 @@ fn bake_lightmap(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	for (var s = 0u; s < samples; s = s + 1u) {
 		if (params.extra.x > 0u) {
-			let er = sample_direct_emissive(p, n, fn_v, &rng, track_dir);
+			let er = sample_direct_emissive(p, n, fn_v, bias, &rng, track_dir);
 			em_acc = em_acc + er.rad;
 			ind_dir = ind_dir + er.dir_sum;
 			ind_lum = ind_lum + er.lum_sum;
 		}
-		let ar = sample_area_lights(p, n, fn_v, &rng, track_dir);
+		let ar = sample_area_lights(p, n, fn_v, bias, &rng, track_dir);
 		em_acc = em_acc + ar.rad;
 		ind_dir = ind_dir + ar.dir_sum;
 		ind_lum = ind_lum + ar.lum_sum;
@@ -2439,7 +2469,7 @@ fn bake_lightmap(@builtin(global_invocation_id) gid: vec3<u32>) {
 		if (dot(first_dir, fn_v) <= 0.0) {
 			first_dir = sample_cosine_hemi(fn_v, u1, u2);
 		}
-		let path_rad = clamp_rad(trace_indirect_path(p + fn_v * RQ_NORMAL_BIAS, first_dir, bounces, &rng), RQ_MAX_INDIRECT_CLAMP);
+		let path_rad = clamp_rad(trace_indirect_path(p + fn_v * bias, first_dir, bias, bounces, &rng), RQ_MAX_INDIRECT_CLAMP);
 		ind_acc = ind_acc + path_rad;
 		if (track_dir) {
 			let pl = luminance3(path_rad);
@@ -2454,14 +2484,14 @@ fn bake_lightmap(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	if (params.ao_sky.x > 0.0 && params.ao_sky.y > 0.0) {
 		let ao_count = u32(max(params.ao_sky.w, 1.0));
-		let orig = p + fn_v * RQ_NORMAL_BIAS;
+		let orig = p + fn_v * bias;
 		var unocc = 0u;
 		for (var k = 0u; k < ao_count; k = k + 1u) {
 			var ad = sample_cosine_hemi(n, rng_f32(&rng), rng_f32(&rng));
 			if (dot(ad, fn_v) <= 0.0) {
 				ad = sample_cosine_hemi(fn_v, rng_f32(&rng), rng_f32(&rng));
 			}
-			if (!trace_occluded(orig, ad, RQ_SHADOW_TMIN, params.ao_sky.x)) {
+			if (!trace_occluded(orig, ad, rq_close_bias(bias), params.ao_sky.x)) {
 				unocc = unocc + 1u;
 			}
 		}
@@ -2524,6 +2554,7 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let n_rays = params.counts.y;
 	let bounces = params.counts.z;
 	let n_lights = params.counts.w;
+	let bias = rq_probe_bias(pos);
 	var rng = rng_init(params.extra.z ^ 0x517cc1b7u, probe_id, 0u);
 
 	var sh = array<vec3<f32>, 9>(
@@ -2565,7 +2596,7 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 			if (atten <= 0.0) {
 				continue;
 			}
-			max_t = max(dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN);
+			max_t = rq_shadow_reach(dist, bias);
 		}
 		var cookie = vec3<f32>(1.0);
 		if (kind == 2u) {
@@ -2574,7 +2605,7 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 				continue;
 			}
 		}
-		if (trace_occluded(pos, to_light, RQ_SHADOW_TMIN, max_t)) {
+		if (trace_occluded(pos, to_light, bias, max_t)) {
 			continue;
 		}
 		let e = l.color_range.xyz * cookie * (intensity * atten);
@@ -2590,7 +2621,7 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let theta = golden * f32(i);
 		let dir = vec3<f32>(cos(theta) * r, y, sin(theta) * r);
 
-		let h = trace_closest(pos, dir, RQ_SHADOW_TMIN, 1e20, 0x01u);
+		let h = trace_closest(pos, dir, bias, 1e20, 0x01u);
 		var rad = vec3<f32>(0.0);
 		if (h.kind == RAY_QUERY_INTERSECTION_NONE) {
 			rad = eval_sky(dir);
@@ -2600,21 +2631,22 @@ fn bake_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
 			let albedo = eval_tri_albedo(tri, h.barycentrics);
 			if (albedo.x > 1e-4 || albedo.y > 1e-4 || albedo.z > 1e-4) {
 				let hit_pos = pos + dir * h.t;
+				let hit_bias = rq_ray_bias(tri, h.t);
 				let norms = hit_normals(tri, h.barycentrics, dir);
 				let hn = norms[0];
 				let hfn = norms[1];
-				var dl = eval_direct_lights(hit_pos, hn, hfn, false).rad;
+				var dl = eval_direct_lights(hit_pos, hn, hfn, hit_bias, false).rad;
 				if (params.extra.x > 0u) {
-					dl = dl + sample_direct_emissive(hit_pos, hn, hfn, &rng, false).rad;
+					dl = dl + sample_direct_emissive(hit_pos, hn, hfn, hit_bias, &rng, false).rad;
 				}
-				dl = dl + sample_area_lights(hit_pos, hn, hfn, &rng, false).rad;
+				dl = dl + sample_area_lights(hit_pos, hn, hfn, hit_bias, &rng, false).rad;
 				rad = rad + albedo * dl;
 				if (bounces > 1u) {
 					var next_dir = sample_cosine_hemi(hn, rng_f32(&rng), rng_f32(&rng));
 					if (dot(next_dir, hfn) <= 0.0) {
 						next_dir = sample_cosine_hemi(hfn, rng_f32(&rng), rng_f32(&rng));
 					}
-					let ind = trace_indirect_path(hit_pos + hfn * RQ_NORMAL_BIAS, next_dir, bounces - 1u, &rng);
+					let ind = trace_indirect_path(hit_pos + hfn * hit_bias, next_dir, hit_bias, bounces - 1u, &rng);
 					rad = rad + albedo * ind;
 				}
 			}
@@ -2659,7 +2691,7 @@ fn probe_validity(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let dir = vec3<f32>(cos(theta) * r, y, sin(theta) * r);
 
 		var q: ray_query;
-		rayQueryInitialize(&q, rq_scene, RayDesc(RAY_FLAG_NONE, 0x01u, RQ_SHADOW_TMIN, 1e20, pos, dir));
+		rayQueryInitialize(&q, rq_scene, RayDesc(RAY_FLAG_NONE, 0x01u, rq_probe_bias(pos), 1e20, pos, dir));
 		while (rayQueryProceed(&q)) {
 			let c = rayQueryGetCandidateIntersection(&q);
 			if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
@@ -2932,7 +2964,7 @@ func (rt *rayTracer) bakeAtlasRayQuery(
 			putF(
 				ts.worldPos.X, ts.worldPos.Y, ts.worldPos.Z, float32(idx),
 				ts.normal.X, ts.normal.Y, ts.normal.Z, 0,
-				ts.faceNormal.X, ts.faceNormal.Y, ts.faceNormal.Z, 0,
+				ts.faceNormal.X, ts.faceNormal.Y, ts.faceNormal.Z, ts.bias,
 			)
 		}
 		workCount := uint32(len(chunk))

@@ -23,7 +23,7 @@ const (
 	// MaxDisplacedTriangles is the largest triangle budget [DisplacementOptions] accepts.
 	MaxDisplacedTriangles = 1 << 26
 
-	// minDicedEdge is the world length below which an edge is never split: the tracer drops triangles whose doubled area is under 1e-10, and offsets rays by more than this, so finer dicing would open holes without adding detail.
+	// minDicedEdge is the world length below which an edge is never split: in a scene metres across, finer relief is lost in the rounding of its positions and normals.
 	minDicedEdge = 1e-4
 )
 

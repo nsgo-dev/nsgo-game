@@ -42,7 +42,7 @@ func entersGlass(s *surface, hit *Hit, n, fn, v math3d.Vec3, ior float32, rng *t
 	if !ok || t.Dot(fn) >= 0 {
 		return Ray{}, math3d.Vec3{}
 	}
-	return Ray{Origin: hit.Pos.Sub(fn.Scale(rayNormalBias)), Dir: t}, s.transmissionWeight(v, h).Scale(smithG1Rounded(-n.Dot(t), s.alpha))
+	return Ray{Origin: hit.Pos.Sub(fn.Scale(hit.bias)), Dir: t, start: closeBias(hit.bias)}, s.transmissionWeight(v, h).Scale(smithG1Rounded(-n.Dot(t), s.alpha))
 }
 
 // leavesGlass is entersGlass for a ray inside a solid that meets its boundary, whose reflection back inside is not seen through.

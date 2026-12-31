@@ -81,7 +81,7 @@ func TestFurnaceEnergyConservation(t *testing.T) {
 		Resolution:    64,
 		TexelsPerUnit: 8,
 		Padding:       2,
-		Samples:       256,
+		Samples:       1024,
 		Bounces:       4,
 		Denoise:       lightbake.DenoiseNone,
 		Dilation:      2,

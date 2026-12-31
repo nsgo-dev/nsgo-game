@@ -293,6 +293,7 @@ struct CamProbs {
 struct CamVertex {
 	n: vec3<f32>,
 	fn_v: vec3<f32>,
+	bias: f32, // see rq_ray_bias
 	v: vec3<f32>,
 	base: vec3<f32>,
 	metallic: f32,
@@ -1090,7 +1091,7 @@ fn cam_catches(s: ptr<function, CamVertex>, l: vec3<f32>) -> bool {
 
 // cam_leave returns pos moved off the surface to the side l leaves on.
 fn cam_leave(s: ptr<function, CamVertex>, pos: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
-	return pos + (*s).fn_v * select(RQ_NORMAL_BIAS, -RQ_NORMAL_BIAS, dot(l, (*s).fn_v) < 0.0);
+	return pos + (*s).fn_v * select((*s).bias, -(*s).bias, dot(l, (*s).fn_v) < 0.0);
 }
 
 struct CamScatter {
@@ -1386,7 +1387,7 @@ fn cam_lights_along(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, bsdf_pdf: f32) 
 				continue;
 			}
 			let t = along + select(-sqrt(half_sq), sqrt(half_sq), inside);
-			if (!(t > RQ_SHADOW_TMIN) || t >= t_max) {
+			if (!(t > 0.0) || t >= t_max) {
 				continue;
 			}
 			let view = view_sphere_light(l, orig);
@@ -1413,7 +1414,7 @@ fn cam_lights_along(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, bsdf_pdf: f32) 
 		let rel = orig - l.pos_kind.xyz;
 		let height = dot(rel, ldir);
 		let t = height / cos_emit;
-		if (!(t > RQ_SHADOW_TMIN) || t >= t_max) {
+		if (!(t > 0.0) || t >= t_max) {
 			continue;
 		}
 		let right = l.right_shape.xyz;
@@ -1495,7 +1496,7 @@ fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng:
 			to_light = g.to_light;
 			weight = g.weight;
 			pdf = g.pdf;
-			limit = max(g.dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN);
+			limit = rq_shadow_reach(g.dist, (*s).bias);
 		} else {
 			let delta = l.pos_kind.xyz - pos;
 			let dist_sq = dot(delta, delta);
@@ -1509,12 +1510,12 @@ fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng:
 				let cone = clamp(dot(-l.dir_intensity.xyz, to_light) * l.spot_area.x + l.spot_area.y, 0.0, 1.0);
 				weight = weight * eval_spot_cookie(l, pos) * (cone * cone);
 			}
-			limit = max(dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN);
+			limit = rq_shadow_reach(dist, (*s).bias);
 		}
 		if (!(weight.x > 0.0 || weight.y > 0.0 || weight.z > 0.0) || !cam_catches(s, to_light)) {
 			continue;
 		}
-		if (cam_occluded(cam_leave(s, pos, to_light), to_light, RQ_SHADOW_TMIN, limit, CAM_MASK_SHADOW)) {
+		if (cam_occluded(cam_leave(s, pos, to_light), to_light, rq_close_bias((*s).bias), limit, CAM_MASK_SHADOW)) {
 			continue;
 		}
 		var w = 1.0;
@@ -1558,9 +1559,9 @@ fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng:
 	if (cos_emit <= 0.0 || !cam_catches(s, ldir)) {
 		return total;
 	}
-	let max_t = dist - RQ_NORMAL_BIAS * 2.0;
-	if (max_t > RQ_SHADOW_TMIN) {
-		if (cam_occluded(cam_leave(s, pos, ldir), ldir, RQ_SHADOW_TMIN, max_t, CAM_MASK_SHADOW)) {
+	let max_t = rq_emitter_reach(tri, dist, (*s).bias);
+	if (max_t > 0.0) {
+		if (cam_occluded(cam_leave(s, pos, ldir), ldir, rq_close_bias((*s).bias), max_t, CAM_MASK_SHADOW)) {
 			return total;
 		}
 	}
@@ -1591,16 +1592,17 @@ fn cam_hit_emission(tri: RQTri, bary: vec2<f32>, dir: vec3<f32>, t: f32, bsdf_pd
 }
 
 // cam_strays is strayEmitters: the emissive surfaces a sampled direction meets before t_max that cast no shadow, at most 16 of them.
-fn cam_strays(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, bsdf_pdf: f32) -> vec3<f32> {
+fn cam_strays(orig: vec3<f32>, dir: vec3<f32>, start: f32, t_max: f32, bsdf_pdf: f32) -> vec3<f32> {
 	var sum = vec3<f32>(0.0);
-	var from_t = RQ_SHADOW_TMIN;
+	var from_t = start;
 	for (var i = 0u; i < 16u && from_t < t_max; i = i + 1u) {
 		let h = cam_trace(orig, dir, from_t, t_max, CAM_MASK_STRAY);
 		if (h.kind == RAY_QUERY_INTERSECTION_NONE) {
 			break;
 		}
-		sum = sum + cam_hit_emission(tris[h.instance_custom_data + h.primitive_index], h.barycentrics, dir, h.t, bsdf_pdf);
-		from_t = h.t + max(1e-4, h.t * 1e-5);
+		let tri = tris[h.instance_custom_data + h.primitive_index];
+		sum = sum + cam_hit_emission(tri, h.barycentrics, dir, h.t, bsdf_pdf);
+		from_t = h.t + max(rq_close_bias(rq_ray_bias(tri, h.t)), h.t * 1e-5);
 	}
 	return sum;
 }
@@ -1686,6 +1688,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var dir = vec3<f32>(0.0);
 	var radiance = vec3<f32>(0.0);
 	var throughput = vec3<f32>(1.0);
+	var start = 0.0; // Ray.start
 	var bsdf_pdf = 0.0;
 	var diffused = false;
 	var seen = CAM_MASK_CAMERA; // what the path's current ray sees
@@ -1735,19 +1738,20 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			diffused = false;
 			seen = CAM_MASK_CAMERA;
 			depth = 0u;
+			start = 0.0;
 			alive = true;
 		}
 
 		// The path ends here unless it scatters below.
 		alive = false;
-		let h = cam_trace(orig, dir, select(RQ_SHADOW_TMIN, 0.0, depth == 0u), 1e20, seen);
+		let h = cam_trace(orig, dir, start, 1e20, seen);
 		let hit = h.kind != RAY_QUERY_INTERSECTION_NONE;
 		var emitters_found = false;
 		if (depth > 0u) {
 			var c = vec3<f32>(0.0);
 			if (CAM_SHADOW_VIEW && bsdf_pdf > 0.0) {
 				// emittersAlong: a sampled direction takes the emitters shadow rays would find unoccluded, since those are what light sampling is weighed against.
-				let e = cam_trace(orig, dir, RQ_SHADOW_TMIN, 1e20, CAM_MASK_SHADOW);
+				let e = cam_trace(orig, dir, start, 1e20, CAM_MASK_SHADOW);
 				let found = e.kind != RAY_QUERY_INTERSECTION_NONE;
 				c = cam_lights_along(orig, dir, select(1e20, e.t, found), bsdf_pdf);
 				if (found) {
@@ -1757,7 +1761,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 					}
 				}
 				if (CAM_STRAYS) {
-					c = c + cam_strays(orig, dir, select(1e20, e.t, found), bsdf_pdf);
+					c = c + cam_strays(orig, dir, start, select(1e20, e.t, found), bsdf_pdf);
 				}
 				emitters_found = true;
 			} else {
@@ -1793,6 +1797,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		vx.v = -dir;
 		vx.n = norms[0];
 		vx.fn_v = norms[1];
+		vx.bias = rq_ray_bias(tri, h.t);
 		if (dot(vx.n, vx.v) <= 0.0) {
 			vx.n = vx.fn_v;
 		}
@@ -1819,6 +1824,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			}
 			throughput = throughput * r.weight;
 			orig = cam_leave(&vx, pos, r.dir);
+			start = rq_close_bias(vx.bias);
 			dir = r.dir;
 			if (CAM_RAY_FLAGS) {
 				seen = cam_ray_mask(false, dir, vx.fn_v);
@@ -1850,9 +1856,10 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		}
 		throughput = throughput * next.weight;
 		orig = cam_leave(&vx, pos, next.dir);
+		start = rq_close_bias(vx.bias);
 		if (at_end) {
 			// DirectOnly still gathers the sky along one direction, if it escapes.
-			if (!cam_occluded(orig, next.dir, RQ_SHADOW_TMIN, 1e20, select(CAM_MASK_SHADOW, cam_ray_mask(next.diffuse, next.dir, vx.fn_v), CAM_RAY_FLAGS))) {
+			if (!cam_occluded(orig, next.dir, start, 1e20, select(CAM_MASK_SHADOW, cam_ray_mask(next.diffuse, next.dir, vx.fn_v), CAM_RAY_FLAGS))) {
 				var c = throughput * eval_sky(next.dir);
 				if (diffused || next.diffuse) {
 					c = clamp_rad(c, RQ_MAX_INDIRECT_CLAMP);

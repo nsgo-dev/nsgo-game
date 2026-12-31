@@ -221,6 +221,7 @@ func sampleHenyeyGreenstein(dir math3d.Vec3, g, u1, u2 float32) math3d.Vec3 {
 type subsurfaceExit struct {
 	pos, n, fn, geomN math3d.Vec3
 	weight            math3d.Vec3
+	bias              float32 // see rayBias
 	ok                bool
 }
 
@@ -254,6 +255,7 @@ func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, g
 		}
 		return subsurfaceExit{
 			pos:    hit.Pos,
+			bias:   hit.bias,
 			n:      n,
 			fn:     fn,
 			geomN:  geomN,
@@ -381,6 +383,7 @@ func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, g
 			}
 			return subsurfaceExit{
 				pos:    exitHit.Pos,
+				bias:   exitHit.bias,
 				n:      outN,
 				fn:     exitFN,
 				geomN:  exitN,

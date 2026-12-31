@@ -232,14 +232,14 @@ func rotateBetween(v, a, b math3d.Vec3) math3d.Vec3 {
 func (rt *rayTracer) occludedBase(hit *Hit, r Ray, n, fn, base math3d.Vec3, query *rayQuery) math3d.Vec3 {
 	mat := &rt.materials[hit.MatIdx]
 	rng := probeRNG(r, hit.TriIdx, aoProbeSalt)
-	origin := hit.Pos.Add(fn.Scale(rayNormalBias))
+	origin := hit.Pos.Add(fn.Scale(hit.bias))
 	blocked := 0
 	for range mat.AOSamples {
 		d := sampleCosineHemisphere(n, rng.float32(), rng.float32())
 		if d.Dot(fn) <= 0 {
 			d = sampleCosineHemisphere(fn, rng.float32(), rng.float32())
 		}
-		if query.occluded(rt.bvh, Ray{Origin: origin, Dir: d}, shadowTMin, mat.AORadius) {
+		if query.occluded(rt.bvh, Ray{Origin: origin, Dir: d}, closeBias(hit.bias), mat.AORadius) {
 			blocked++
 		}
 	}

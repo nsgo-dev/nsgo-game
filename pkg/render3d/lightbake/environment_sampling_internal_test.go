@@ -499,7 +499,7 @@ func TestEnvironmentSamplingWithShutter(t *testing.T) {
 func TestPortalFlushWithSurface(t *testing.T) {
 	scene := quadScene(grey, softSunSky())
 	want := 0.7 * skyIrradiance(&scene.Sky, math3d.Vec3{Z: 1}) / math.Pi
-	for _, z := range []float32{0, -0.5 * rayNormalBias} {
+	for _, z := range []float32{0, -0.5 * maxRayBias} {
 		portal := portalLight(1, 1)
 		portal.Position.Z, portal.Direction = z, math3d.Vec3{Z: 1}
 		scene.Lights = []StaticLight{portal}

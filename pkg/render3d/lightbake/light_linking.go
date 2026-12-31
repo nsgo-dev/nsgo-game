@@ -280,7 +280,7 @@ func (rt *rayTracer) lightsPast(r Ray, far, bsdfPdf float32, p *linkPath, lightC
 		var c math3d.Vec3
 		var t float32
 		if l.isSphere() {
-			c = rt.sphereLightAlong(i, r, shadowTMin, far, bsdfPdf, lightCtx)
+			c = rt.sphereLightAlong(i, r, 0, far, bsdfPdf, lightCtx)
 			t, _ = l.sphereDistance(r.Origin, r.Dir, false)
 		} else {
 			area := *l
@@ -292,11 +292,11 @@ func (rt *rayTracer) lightsPast(r Ray, far, bsdfPdf float32, p *linkPath, lightC
 			if bsdfPdf > 0 {
 				pmf = rt.lightTreePMF(i, lightCtx)
 			}
-			c = area.spreadLightAlong(r, shadowTMin, far, bsdfPdf, pmf)
+			c = area.spreadLightAlong(r, 0, far, bsdfPdf, pmf)
 			dir, _ := areaLightAxes(l.Direction, l.Right)
 			t = l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir)
 		}
-		if c != (math3d.Vec3{}) && !rt.lightOccluded(i, r, shadowTMin, max(t-rayNormalBias, shadowTMin)) {
+		if c != (math3d.Vec3{}) && !rt.lightOccluded(i, r, r.start, shadowReach(t, rayBias(maxAbs(r.Origin)))) {
 			out = out.Add(c)
 			rt.rec.reaches(i, c, 1)
 		}

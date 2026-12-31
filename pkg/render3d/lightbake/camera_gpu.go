@@ -133,7 +133,10 @@ fn traverseRange(origin:vec3<f32>,tMin:f32,dir:vec3<f32>,tMax:f32,shadow:bool,an
     i=i+3u;
     let pv=cross(dir,e2);
     let det=dot(e1.xyz,pv);
-    if(flag>0.0 && (det>=1e-8 || (flag==2.0 && det<= -1e-8))){
+    let edges=abs(e1.xyz);
+    let sides=abs(e2);
+    let least=min(1e-8,1e-6*max(edges.x,max(edges.y,edges.z))*max(sides.x,max(sides.y,sides.z)));
+    if(flag>0.0 && (det>=least || (flag==2.0 && det<= -least))){
      let tv=origin-v0.xyz;
      let u=dot(tv,pv)/det;
      let q=cross(tv,e1.xyz);
@@ -336,7 +339,7 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 					ray.Dir.X = dielectricF0(lane.lighting.mat.IOR)
 					ray.Dir.Y = lane.lighting.mat.Transmission
 				}
-				ray.Dir.Z = shadowTMin
+				ray.Dir.Z = lane.lighting.start
 				input = lane.lighting.pack(input)
 			case visibilityRay:
 				limit = lane.maxT

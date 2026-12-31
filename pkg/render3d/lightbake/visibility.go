@@ -141,7 +141,7 @@ func (rt *rayTracer) ownBody(r Ray, tMax float32, matIdx int) bool {
 	}
 	b, meshes := rt.vis.whole, rt.vis.scene.Meshes
 	blocked := false
-	b.each(r, shadowTMin, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
+	b.each(r, r.start, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
 		same := t.matIdx == matIdx || (meshes[matIdx].Object != "" && meshes[t.matIdx].Object == meshes[matIdx].Object)
 		if !same || t.noShadow || t.effect || b.passes(t, r, u, v) {
 			return tMax
@@ -320,24 +320,24 @@ func (q *rayQuery) lightsOnly() bool { return q != nil && q.view != nil && q.vie
 func (q *rayQuery) hidesSky(b *BVH, r Ray, diffuse bool, fn math3d.Vec3) bool {
 	inf := float32(math.Inf(1))
 	if q == nil || q.view == nil {
-		return q.occluded(b, r, shadowTMin, inf)
+		return q.occluded(b, r, r.start, inf)
 	}
 	q.leaves(diffuse, r.Dir, fn)
-	if _, hit := b.nearestSeen(r, shadowTMin, inf, q.view.kind, true); hit {
+	if _, hit := b.nearestSeen(r, r.start, inf, q.view.kind, true); hit {
 		return true
 	}
 	if q.alpha == nil {
 		return false
 	}
 	left := q.alpha.left(r, pathRay)
-	n, _ := q.alpha.cross(r, shadowTMin, inf, left, false)
+	n, _ := q.alpha.cross(r, r.start, inf, left, false)
 	return n > left
 }
 
 // seenEmitters is emittersAlong with ray flags: the emissive surfaces that r's kind of ray sees before far, up to the first one that blocks shadow rays, whether they cast shadows themselves or not. directLight samples the same ones for the lobes that send such rays.
 func (rt *rayTracer) seenEmitters(r Ray, far, bsdfPdf float32, query *rayQuery, link *linkPath, lightCtx *lightTreeContext) (area, emitted math3d.Vec3) {
 	tMax := far
-	hit, ok := query.trace(r, shadowTMin, min(far, math.MaxFloat32), emitterRay)
+	hit, ok := query.trace(r, r.start, min(far, math.MaxFloat32), emitterRay)
 	if ok {
 		tMax = hit.T
 		// A strand traced as a fiber blocks the ray and emits nothing.
@@ -367,12 +367,12 @@ func (rt *rayTracer) strayEmitters(r Ray, tMax, bsdfPdf float32, kind scenemodel
 	if rt.vis == nil || !rt.vis.strays {
 		return out
 	}
-	rt.bvh.each(r, shadowTMin, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
+	rt.bvh.each(r, r.start, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
 		if !t.noShadow || t.effect || rt.bvh.passes(t, r, u, v) {
 			return tMax
 		}
 		hit := t.surfaceHit(r, d, u, v)
-		if e := rt.emitterAt(&hit, r, bsdfPdf, kind); e != (math3d.Vec3{}) && !rt.ownBody(r, d-rayNormalBias*2, t.matIdx) {
+		if e := rt.emitterAt(&hit, r, bsdfPdf, kind); e != (math3d.Vec3{}) && !rt.ownBody(r, t.emitterReach(d, 0), t.matIdx) {
 			if through != nil {
 				e = mulVec3(e, through(d))
 			}
@@ -426,7 +426,7 @@ func seenLobes(f math3d.Vec3, hidden scenemodel.RayKinds, n, v, l math3d.Vec3, s
 
 // depositUnshadowed stores the photon that travels along r with the given flux on the diffuse surfaces it goes through before tMax because they cast no shadow; dist is what it travelled before r, and lightRange the range of its light, 0 for none.
 func (rt *rayTracer) depositUnshadowed(out *[]causticPhoton, r Ray, tMax float32, flux math3d.Vec3, dist, lightRange float32) {
-	rt.bvh.each(r, causticPhotonTMin, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
+	rt.bvh.each(r, r.start, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
 		m := &rt.materials[t.matIdx]
 		if !t.noShadow || t.shadowOnly || t.effect || m.Unlit || rt.bvh.passes(t, r, u, v) {
 			return tMax

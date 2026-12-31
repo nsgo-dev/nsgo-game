@@ -430,7 +430,7 @@ func (rt *rayTracer) probeValidityCPU(positions []math3d.Vec3, nRays int, wallNo
 				minFrontT := float32(1e20)
 				var minBackDir, backDirSum, wallNSum, minFrontN math3d.Vec3
 				for _, dir := range dirs {
-					t, faceN, dbl, backFace, ok := rt.bvh.intersectDoubleSidedClosest(Ray{Origin: pos, Dir: dir}, shadowTMin, 1e20)
+					t, faceN, dbl, backFace, ok := rt.bvh.intersectDoubleSidedClosest(Ray{Origin: pos, Dir: dir}, closeBias(rayBias(maxAbs(pos))), 1e20)
 					if !ok {
 						continue
 					}
@@ -561,10 +561,11 @@ func (b *BVH) crossedFrontFace(from, to math3d.Vec3) bool {
 	}
 	delta := to.Sub(from)
 	dist := delta.Len()
-	if !(dist > shadowTMin+1e-4) || !isFinite32(dist) {
+	bias := closeBias(rayBias(max(maxAbs(from), maxAbs(to))))
+	if !(dist > 2*bias) || !isFinite32(dist) {
 		return false
 	}
 	dir := delta.Scale(1 / dist)
-	_, hit := b.Intersect(Ray{Origin: from, Dir: dir}, shadowTMin, dist-1e-4)
+	_, hit := b.Intersect(Ray{Origin: from, Dir: dir}, bias, dist-bias)
 	return hit
 }

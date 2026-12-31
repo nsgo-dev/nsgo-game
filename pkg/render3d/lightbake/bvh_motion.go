@@ -779,7 +779,7 @@ func (tm *tracerMotion) traceMesh(i int, ray Ray, tMin, tMax float32, view rayVi
 				hit.t, hit.u, hit.v, ok = intersectTriangle(&tri, ray, tMin, tMax)
 			}
 			// A still mesh leaves out triangles this small.
-			if !ok || !(tri.e1.Cross(tri.e2).Len() > 1e-10) {
+			if !ok || degenerate(tri.e1, tri.e2, tri.e1.Cross(tri.e2).Len()) {
 				continue
 			}
 			if visit != nil {
@@ -819,6 +819,7 @@ func (p *momentPose) vertex(i uint32) math3d.Vec3 {
 func (p *momentPose) corners(idx [3]uint32, t *bvhTriangle) {
 	t.v0 = p.vertex(idx[0])
 	t.e1, t.e2 = p.vertex(idx[1]).Sub(t.v0), p.vertex(idx[2]).Sub(t.v0)
+	t.minDet = leastDet(t.e1, t.e2)
 }
 
 // triangle returns tris[i] as it is now. It is never written again, so it outlives the moment.
@@ -838,7 +839,7 @@ func (tm *tracerMotion) triangle(i int) *bvhTriangle {
 		idx := mm.corners[i-mm.first]
 		p.corners(idx, &out)
 		cross := out.e1.Cross(out.e2)
-		if l := cross.Len(); l > 1e-10 && isFinite32(l) {
+		if l := cross.Len(); !degenerate(out.e1, out.e2, l) && isFinite32(l) {
 			out.area, out.faceNormal = 0.5*l, cross.Scale(1/l)
 		}
 		out.n0, out.n1, out.n2 = out.faceNormal, out.faceNormal, out.faceNormal

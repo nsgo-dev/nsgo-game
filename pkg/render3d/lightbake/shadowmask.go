@@ -402,12 +402,12 @@ func BakeShadowmask(scene *Scene, mixedLights []ShadowmaskLight, opts Options) (
 func integrateMixedTexel(rtDirect, rtIndirect *rayTracer, ts *texelSample, rng *texelRNG) (irr, domDir math3d.Vec3, coherence float32) {
 	p := ts.worldPos
 	n := ts.normal
-	fn := ts.faceNormal
+	fn, bias := ts.faceNormal, ts.bias
 	samples := rtDirect.opts.Samples
 	bounces := rtDirect.opts.Bounces
 
 	// Bounce 0: static direct analytical lights only (mixed lights are evaluated in real time).
-	directLight, dirSum, lumSum := rtDirect.evalDirectLights(p, n, fn)
+	directLight, dirSum, lumSum := rtDirect.evalDirectLights(p, n, fn, bias)
 
 	gridN := int(math.Round(math.Sqrt(float64(samples))))
 	useSquareGrid := gridN > 0 && gridN*gridN == samples
@@ -431,7 +431,7 @@ func integrateMixedTexel(rtDirect, rtIndirect *rayTracer, ts *texelSample, rng *
 
 	for s := range samples {
 		if len(rtDirect.emissives) > 0 {
-			ec, eDir := rtDirect.sampleDirectEmissive(p, n, fn, rng)
+			ec, eDir := rtDirect.sampleDirectEmissive(p, n, fn, bias, rng)
 			emissiveAccum = emissiveAccum.Add(ec)
 			if rtDirect.opts.Directional {
 				el := luminance(ec)
@@ -441,7 +441,7 @@ func integrateMixedTexel(rtDirect, rtIndirect *rayTracer, ts *texelSample, rng *
 		}
 
 		// Area and soft sun direct NEE for static lights only.
-		ac, aDir, aLum := rtDirect.sampleAreaLights(p, n, fn, rng)
+		ac, aDir, aLum := rtDirect.sampleAreaLights(p, n, fn, bias, rng)
 		emissiveAccum = emissiveAccum.Add(ac)
 		indDirSum = indDirSum.Add(aDir)
 		indLumSum += aLum
@@ -468,7 +468,7 @@ func integrateMixedTexel(rtDirect, rtIndirect *rayTracer, ts *texelSample, rng *
 		}
 
 		// Indirect bounces >= 1 include both static and mixed lights for GI bounce.
-		pathRad := rtIndirect.traceIndirectPath(p.Add(fn.Scale(rayNormalBias)), firstDir, bounces, rng)
+		pathRad := rtIndirect.traceIndirectPath(p.Add(fn.Scale(bias)), firstDir, bias, bounces, rng)
 		pathRad = clampRadianceMax(pathRad, maxIndirectClamp)
 		indirectAccum = indirectAccum.Add(pathRad)
 		if rtDirect.opts.Directional {
@@ -483,7 +483,7 @@ func integrateMixedTexel(rtDirect, rtIndirect *rayTracer, ts *texelSample, rng *
 	indirectTotal := indirectAccum.Scale(invS)
 
 	if rtDirect.opts.AORadius > 0 && rtDirect.opts.AOStrength > 0 {
-		ao := rtDirect.evalAO(p, n, fn, rng)
+		ao := rtDirect.evalAO(p, n, fn, bias, rng)
 		aoFactor := 1 - rtDirect.opts.AOStrength*(1-ao)
 		indirectTotal = indirectTotal.Scale(aoFactor)
 	}
@@ -511,18 +511,19 @@ func integrateMixedTexel(rtDirect, rtIndirect *rayTracer, ts *texelSample, rng *
 // Unused channels remain 1.0.
 func traceShadowmaskTexel(bvh *BVH, ts *texelSample, lights []StaticLight, softSamples int, rng *texelRNG) [4]float32 {
 	out := [4]float32{1, 1, 1, 1}
-	origin := ts.worldPos.Add(ts.faceNormal.Scale(rayNormalBias))
 	for c := range lights {
 		if c >= MaxShadowmaskChannels {
 			break
 		}
 		l := &lights[c]
-		out[c] = traceMixedLightVisibility(bvh, origin, ts.worldPos, ts.faceNormal, l, softSamples, rng)
+		out[c] = traceMixedLightVisibility(bvh, ts, l, softSamples, rng)
 	}
 	return out
 }
 
-func traceMixedLightVisibility(bvh *BVH, origin, pos, fn math3d.Vec3, l *StaticLight, softSamples int, rng *texelRNG) float32 {
+func traceMixedLightVisibility(bvh *BVH, ts *texelSample, l *StaticLight, softSamples int, rng *texelRNG) float32 {
+	pos, fn, bias := ts.worldPos, ts.faceNormal, ts.bias
+	origin := pos.Add(fn.Scale(bias))
 	if !(l.Intensity > 0) || !isFinite32(l.Intensity) {
 		return 1
 	}
@@ -539,26 +540,26 @@ func traceMixedLightVisibility(bvh *BVH, origin, pos, fn math3d.Vec3, l *StaticL
 				if fn.Dot(toLight) <= 0 {
 					continue
 				}
-				if !bvh.Occluded(Ray{Origin: origin, Dir: toLight}, shadowTMin, float32(math.Inf(1))) {
+				if !bvh.Occluded(Ray{Origin: origin, Dir: toLight}, closeBias(bias), float32(math.Inf(1))) {
 					vis++
 				}
 			}
 			return float32(vis) / float32(n)
 		}
-		toLight, _, maxT, ok := punctualLight(l, pos)
+		toLight, _, maxT, ok := punctualLight(l, pos, bias)
 		if !ok {
 			return 1
 		}
 		if fn.Dot(toLight) <= 0 {
 			return 0
 		}
-		if bvh.Occluded(Ray{Origin: origin, Dir: toLight}, shadowTMin, maxT) {
+		if bvh.Occluded(Ray{Origin: origin, Dir: toLight}, closeBias(bias), maxT) {
 			return 0
 		}
 		return 1
 
 	case LightPoint, LightSpot:
-		toLight, _, maxT, ok := punctualLight(l, pos)
+		toLight, _, maxT, ok := punctualLight(l, pos, bias)
 		if !ok {
 			// Out of light range/cone: leave unoccluded so bilinear filtering at range boundaries never bleeds dark edges.
 			return 1
@@ -566,7 +567,7 @@ func traceMixedLightVisibility(bvh *BVH, origin, pos, fn math3d.Vec3, l *StaticL
 		if fn.Dot(toLight) <= 0 {
 			return 0
 		}
-		if bvh.Occluded(Ray{Origin: origin, Dir: toLight}, shadowTMin, maxT) {
+		if bvh.Occluded(Ray{Origin: origin, Dir: toLight}, closeBias(bias), maxT) {
 			return 0
 		}
 		return 1
@@ -584,7 +585,7 @@ func traceMixedLightVisibility(bvh *BVH, origin, pos, fn math3d.Vec3, l *StaticL
 			if fn.Dot(as.toLight) <= 0 {
 				continue
 			}
-			if !bvh.Occluded(Ray{Origin: origin, Dir: as.toLight}, shadowTMin, max(as.dist-rayNormalBias, shadowTMin)) {
+			if !bvh.Occluded(Ray{Origin: origin, Dir: as.toLight}, closeBias(bias), shadowReach(as.dist, bias)) {
 				vis++
 			}
 		}

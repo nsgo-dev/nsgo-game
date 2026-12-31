@@ -160,7 +160,7 @@ func (rt *rayTracer) environmentLight(pos, n, fn, v math3d.Vec3, s *surface, ms 
 		return math3d.Vec3{}
 	}
 	side := l.Dot(fn)
-	from := pos.Add(fn.Scale(rayNormalBias))
+	from := pos.Add(fn.Scale(s.bias))
 	var f math3d.Vec3
 	var bsdfPdf float32
 	sub := ms == nil && s.pSub > 0 && !s.randomWalkSub
@@ -172,7 +172,7 @@ func (rt *rayTracer) environmentLight(pos, n, fn, v math3d.Vec3, s *surface, ms 
 		f, bsdfPdf = ms.evalCos(l), ms.pdf(l)
 	case sub:
 		// The wrapped or thin subsurface lobe also catches light from below the surface.
-		from = offsetToward(pos, fn, l)
+		from = offsetToward(pos, fn, l, s.bias)
 		f, bsdfPdf = s.evalCos(n, fn, v, l), s.pdf(n, v, l)
 	default:
 		ndotl := n.Dot(l)
@@ -184,7 +184,7 @@ func (rt *rayTracer) environmentLight(pos, n, fn, v math3d.Vec3, s *surface, ms 
 	if f == (math3d.Vec3{}) {
 		return f
 	}
-	hidden := closed | rt.skyHidden(Ray{Origin: from, Dir: l}, closed, last, query)
+	hidden := closed | rt.skyHidden(Ray{Origin: from, Dir: l, start: closeBias(s.bias)}, closed, last, query)
 	f = seenLobes(f, hidden, n, v, l, s, ms, sub)
 	if f == (math3d.Vec3{}) {
 		return f
@@ -195,7 +195,7 @@ func (rt *rayTracer) environmentLight(pos, n, fn, v math3d.Vec3, s *surface, ms 
 	}
 	c := mulVec3(f, rt.sky.eval(l)).Scale(occlusion * powerHeuristic(lightPdf, bsdfPdf) / lightPdf)
 	rt.rec.sampledSky(f, c, hidden, n, fn, v, l, s, ms)
-	return rt.throughMedia(c, Ray{Origin: from, Dir: l}, float32(math.Inf(1)), rng)
+	return rt.throughMedia(c, Ray{Origin: from, Dir: l, start: closeBias(s.bias)}, float32(math.Inf(1)), rng)
 }
 
 // environmentScatter is environmentLight for a point without a surface, a strand traced as a fiber or a particle in a volume, which scatters light from every side. eval and leave are those of scatterLight, and blocked reports whether a ray toward the sky does not get there.
@@ -221,7 +221,7 @@ func (rt *rayTracer) environmentScatter(pos math3d.Vec3, eval func(math3d.Vec3) 
 func (rt *rayTracer) environmentHair(hv *hairVertex, last, diffused bool, ps *pathState, rng *texelRNG, query *rayQuery) math3d.Vec3 {
 	blocked := func(r Ray) bool {
 		if last {
-			return query.occluded(rt.bvh, r, shadowTMin, float32(math.Inf(1)))
+			return query.occluded(rt.bvh, r, r.start, float32(math.Inf(1)))
 		}
 		kind := scatterKind(false, r.Dir, hv.front.vec3())
 		return (ps != nil && !ps.available(kind, diffused)) || rt.skyBlocked(r, rayKindOf(kind), false, query)
@@ -278,14 +278,14 @@ func (rt *rayTracer) skyBlocked(r Ray, kind scenemodel.RayKinds, last bool, quer
 	inf := float32(math.Inf(1))
 	viewed := query != nil && query.view != nil
 	if !viewed && (last || !rt.environment.pathView) {
-		return query.occluded(rt.bvh, r, shadowTMin, inf)
+		return query.occluded(rt.bvh, r, r.start, inf)
 	}
 	budget := query != nil && query.alpha != nil
 	if query != nil && !viewed && !budget {
-		_, hit := query.trace(r, shadowTMin, math.MaxFloat32, pathRay)
+		_, hit := query.trace(r, r.start, math.MaxFloat32, pathRay)
 		return hit
 	}
-	if _, hit := rt.bvh.nearestSeen(r, shadowTMin, inf, kind, last); hit || !budget {
+	if _, hit := rt.bvh.nearestSeen(r, r.start, inf, kind, last); hit || !budget {
 		return hit
 	}
 	if viewed {
@@ -295,7 +295,7 @@ func (rt *rayTracer) skyBlocked(r Ray, kind scenemodel.RayKinds, last bool, quer
 		defer func() { query.view.kind = current }()
 	}
 	left := query.alpha.left(r, pathRay)
-	n, _ := query.alpha.cross(r, shadowTMin, inf, left, false)
+	n, _ := query.alpha.cross(r, r.start, inf, left, false)
 	return n > left
 }
 
@@ -469,9 +469,9 @@ func newEnvironmentPortal(lights []StaticLight, i int) (environmentPortal, bool)
 	return environmentPortal{index: i, light: l, dir: dir, right: right, up: right.Cross(dir), area: l.areaSize()}, true
 }
 
-// faces reports whether pos lies on the side of the portal its light would shine to, where the sky comes in through it.
+// faces reports whether pos lies on the side of the portal its light would shine to, where the sky comes in through it, and not flush with it.
 func (p *environmentPortal) faces(pos math3d.Vec3) bool {
-	return pos.Sub(p.light.Position).Dot(p.dir) > rayNormalBias
+	return pos.Sub(p.light.Position).Dot(p.dir) > min(max(p.light.Width, p.light.Height), 1)*maxRayBias
 }
 
 // toward returns the unit direction from pos to the point of the portal that (u1, u2), uniform in [0, 1)^2, picks.

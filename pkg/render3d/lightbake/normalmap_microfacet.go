@@ -22,6 +22,8 @@ type microsurface struct {
 	ng, fn, wp, wt math3d.Vec3
 	// tanP is tan of the angle between wp and ng; cosP its cosine.
 	cosP, tanP float32
+	// bias is how far off the surface rays leave it (see rayBias).
+	bias float32
 	// v is the view direction, and vt v mirrored in the tangent facet's plane: the direction wp is lit from by the path that reaches it by way of wt.
 	v, vt math3d.Vec3
 	// lambdaP is the share of the microsurface area visible from v that is the perturbed facet.
@@ -163,7 +165,7 @@ func (ms *microsurface) sample(pos, fn math3d.Vec3, ior, occlusion float32, rng 
 			return fail()
 		}
 		d, _ := ms.sp.lobes(ms.nd, ms.v, l)
-		return Ray{Origin: pos.Add(fn.Scale(rayNormalBias)), Dir: l}, d.Scale(math.Pi / ms.pDiffuse * occlusion), ms.pdf(l), true, true
+		return Ray{Origin: pos.Add(fn.Scale(ms.bias)), Dir: l, start: closeBias(ms.bias)}, d.Scale(math.Pi / ms.pDiffuse * occlusion), ms.pdf(l), true, true
 	}
 	s, vi := &ms.sp, ms.v
 	if rng.float32() >= ms.lambdaP {
@@ -186,7 +188,7 @@ func (ms *microsurface) sample(pos, fn math3d.Vec3, ior, occlusion float32, rng 
 				return fail()
 			}
 			w = mulVec3(w, s.transmissionWeight(vi, h).Scale(smithG1(-ms.wp.Dot(t), s.alpha)*g/s.pTrans))
-			return Ray{Origin: pos.Sub(fn.Scale(rayNormalBias)), Dir: t}, w, 0, false, true
+			return Ray{Origin: pos.Sub(fn.Scale(ms.bias)), Dir: t, start: closeBias(ms.bias)}, w, 0, false, true
 		}
 		l, _ := s.sampleReflect(ms.wp, vi, s.pDiffuse+(u-s.pTrans), u1, u2)
 		c := ms.wp.Dot(l)
@@ -217,7 +219,7 @@ func (ms *microsurface) sample(pos, fn math3d.Vec3, ior, occlusion float32, rng 
 					return fail()
 				}
 			}
-			return Ray{Origin: pos.Add(fn.Scale(rayNormalBias)), Dir: l}, w.Scale(occlusion), full, false, true
+			return Ray{Origin: pos.Add(fn.Scale(ms.bias)), Dir: l, start: closeBias(ms.bias)}, w.Scale(occlusion), full, false, true
 		}
 		if bounce+1 >= maxMicrosurfaceBounces || l.Dot(ms.wt) >= 0 || (w.X < 1e-4 && w.Y < 1e-4 && w.Z < 1e-4) {
 			return fail()

@@ -583,7 +583,7 @@ func (g *pathGuide) sample(pos, n, fn, v math3d.Vec3, s *surface, ms *microsurfa
 		return Ray{}, math3d.Vec3{}, 0, false, false
 	}
 	g.lobes = pdf
-	return Ray{Origin: offsetToward(pos, fn, l), Dir: l}, f.Scale(occlusion / mix), mix, diffuse, true
+	return Ray{Origin: offsetToward(pos, fn, l, s.bias), Dir: l, start: closeBias(s.bias)}, f.Scale(occlusion / mix), mix, diffuse, true
 }
 
 // guidedLobe returns the light a surface scatters toward v from l, cosine included, the density its lobes draw l with, and whether l counts as sampled by a diffuse lobe, which it decides by chance as often as that lobe would have been the one to draw l. A microsurface's sample weighs only the lobe it picked, so the light is that lobe's, divided by its probability.

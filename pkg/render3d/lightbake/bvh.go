@@ -12,6 +12,8 @@ import (
 type Ray struct {
 	Origin math3d.Vec3
 	Dir    math3d.Vec3
+	// start is the distance at which a ray that leaves a surface starts to look, 0 for one from the camera or a light (see closeBias).
+	start float32
 	// skipStrand is the strand, numbered from 1, that a ray leaving it passes through before distance skipDist (RenderCamera's hair mode only; see hairVertex.ray).
 	skipStrand int32
 	skipDist   float32
@@ -28,6 +30,8 @@ type Hit struct {
 	FaceNormal math3d.Vec3
 	UV0        math3d.Vec2
 	MatIdx     int
+	// bias is how far off the surface rays leave Pos (see rayBias).
+	bias float32
 	// curve is one more than the index in curveSet.pieces of the strand piece hit, 0 for a triangle. TriIdx and MatIdx are -1 on a curve and its normals are zero.
 	curve int32
 }
@@ -42,6 +46,7 @@ type bvhTriangle struct {
 	centroid    math3d.Vec3
 	bounds      math3d.AABB
 	area        float32
+	minDet      float32 // see leastDet
 	matIdx      int
 	doubleSided bool
 	// unculled marks a double-sided triangle whose material was authored single-sided (see Material.unculled).
@@ -150,7 +155,7 @@ func NewBVH(positions []math3d.Vec3, indices []uint32) (*BVH, error) {
 		e2 := p2.Sub(p0)
 		cross := e1.Cross(e2)
 		area2 := cross.Len()
-		if !(area2 > 1e-10) || math.IsInf(float64(area2), 0) {
+		if degenerate(e1, e2, area2) {
 			continue
 		}
 		fn := cross.Scale(1 / area2)
@@ -165,11 +170,20 @@ func NewBVH(positions []math3d.Vec3, indices []uint32) (*BVH, error) {
 			centroid:    p0.Scale(1.0 / 3.0).Add(p1.Scale(1.0 / 3.0)).Add(p2.Scale(1.0 / 3.0)),
 			bounds:      math3d.AABBEmpty().ExpandPoint(p0).ExpandPoint(p1).ExpandPoint(p2),
 			area:        0.5 * area2,
+			minDet:      leastDet(e1, e2),
 			doubleSided: true,
 			origIdx:     t,
 		})
 	}
 	return buildBVH(tris), nil
+}
+
+// leastDet returns the smallest determinant, twice the area of a triangle with edges e1 and e2 as a ray sees it, with which a ray meets the triangle: 1e-8 for edges over about 10 cm, and in proportion to them below, where 1e-8 can be more than the whole triangle.
+func leastDet(e1, e2 math3d.Vec3) float32 { return min(1e-8, 1e-6*maxAbs(e1)*maxAbs(e2)) }
+
+// degenerate reports whether a triangle with edges e1 and e2 and twice the area area2 is too thin or too large to trace.
+func degenerate(e1, e2 math3d.Vec3, area2 float32) bool {
+	return !(area2 > min(1e-10, 1e-6*maxAbs(e1)*maxAbs(e2))) || math.IsInf(float64(area2), 0)
 }
 
 func isFiniteVec3(v math3d.Vec3) bool {
@@ -406,10 +420,10 @@ func intersectTriangle(t *bvhTriangle, ray Ray, tMin, tMax float32) (dist, u, v 
 		return 0, 0, 0, false
 	}
 	if !t.doubleSided {
-		if !(det >= 1e-8) {
+		if !(det >= t.minDet) {
 			return 0, 0, 0, false
 		}
-	} else if !(det >= 1e-8 || det <= -1e-8) {
+	} else if !(det >= t.minDet || det <= -t.minDet) {
 		return 0, 0, 0, false
 	}
 	invDet := 1 / det
@@ -531,7 +545,7 @@ func (b *BVH) intersect(ray Ray, tMin, tMax float32, shadowView bool) (Hit, bool
 func intersectTriangleDoubleSided(t *bvhTriangle, ray Ray, tMin, tMax float32) (dist, u, v, det float32, hit bool) {
 	pvec := ray.Dir.Cross(t.e2)
 	det = t.e1.Dot(pvec)
-	if !isFinite32(det) || !(det >= 1e-8 || det <= -1e-8) {
+	if !isFinite32(det) || !(det >= t.minDet || det <= -t.minDet) {
 		return 0, 0, 0, 0, false
 	}
 	invDet := 1 / det
@@ -652,6 +666,7 @@ func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx i
 		FaceNormal: lt.faceNormal,
 		UV0:        uv0,
 		MatIdx:     lt.matIdx,
+		bias:       lt.rayBias(bestT),
 	}, bestBack, true
 }
 
@@ -682,6 +697,7 @@ func (t *bvhTriangle) surfaceHit(ray Ray, bestT, bestU, bestV float32) Hit {
 		FaceNormal: fn,
 		UV0:        uv0,
 		MatIdx:     t.matIdx,
+		bias:       t.rayBias(bestT),
 	}
 }
 
