@@ -587,7 +587,7 @@ func TestUploaderLargeModelBytePacing(t *testing.T) {
 		t.Fatalf("expected large streamed mesh to draw at center, got %+v", center)
 	}
 	// Every mip level matches a synchronous upload of the same image.
-	want, err := render3d.UploadTexture(nil, dev, texImg, render3d.TextureUpload{Mipmaps: true})
+	want, err := render3d.UploadTexture(nil, dev, texImg, render3d.TextureUpload{Label: "large-tex", Mipmaps: true})
 	if err != nil {
 		t.Fatalf("UploadTexture: %v", err)
 	}
