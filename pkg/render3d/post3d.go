@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -903,7 +904,7 @@ type BloomConfig struct {
 	SoftKnee float32
 	// Intensity scales the blurred glow added onto the scene color (>= 0). 0 leaves the scene unchanged.
 	Intensity float32
-	// Radius scales the separable Gaussian blur tap stride in texels (>= 0) when Mode is BloomModeGaussian.
+	// Radius scales the separable Gaussian blur tap stride in texels (>= 0) when Mode is BloomModeGaussian. Above 1.5, passes at about a half, a quarter and so on of it run first, so that the taps leave no gaps between them.
 	Radius float32
 	// BlurPasses is the number of horizontal+vertical separable Gaussian iterations in [1, 8] when Mode is BloomModeGaussian. 0 defaults to 2.
 	BlurPasses int
@@ -1024,6 +1025,7 @@ type BloomPass struct {
 
 	horizBlurBG *gpu.BindGroup // reads pingRT
 	vertBlurBG  *gpu.BindGroup // reads pongRT
+	wide        []*bloomWideStep
 
 	cachedExtractTex    *gpu.Texture
 	cachedExtractSrcEp  uint32
@@ -1061,6 +1063,113 @@ type BloomPass struct {
 	trackedPipelines trackedResourceSet
 
 	closed bool
+}
+
+// bloomWideStep is a blur iteration that a radius above bloomMaxFirstStride runs before the configured ones. Its uniforms are its own, since all of a frame's uniforms are written before its passes run.
+type bloomWideStep struct {
+	// buf holds the horizontal step at 0 and the vertical one at bloomWideVert, last what was written to it.
+	buf  *gpu.Buffer
+	last [bloomWideVert + postBloomBlurUniformSize]byte
+	// h reads pingRT and v pongRT; both are nil after the targets or the pipelines changed.
+	h, v *gpu.BindGroup
+}
+
+const (
+	// bloomMaxFirstStride is the widest tap distance in texels that blurs without the wide steps, that of DefaultBloomConfig.
+	bloomMaxFirstStride = 1.5
+	// bloomWideVert is where the vertical uniforms of a bloomWideStep start: the largest offset alignment a device asks for.
+	bloomWideVert = 256
+)
+
+// bloomWideStrides returns the tap distances to blur at before those of radius on a target whose longer side is size, smallest first, and none for a radius up to bloomMaxFirstStride. The first is 1, and each pass spreads a texel by 1.7 times its distance, which closes the gaps between taps twice as far apart. Distances are whole, since a tap between two texels of a halo still narrow takes a share of both and leaves ripples.
+func bloomWideStrides(radius float32, size uint32) []float32 {
+	if radius <= bloomMaxFirstStride {
+		return nil
+	}
+	var out []float32
+	// Taps farther apart than the target is long read its edge alone.
+	for r := math.Ceil(float64(min(radius, float32(size)))); r > 1; {
+		r = math.Ceil(r / 2)
+		out = append(out, float32(r))
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// dropWideBindGroups leaves the wide steps without bind groups, which prepareWide makes anew, handing each to drop.
+func (p *BloomPass) dropWideBindGroups(drop func(*gpu.BindGroup)) {
+	for _, s := range p.wide {
+		for _, bg := range []*gpu.BindGroup{s.h, s.v} {
+			if bg != nil {
+				drop(bg)
+			}
+		}
+		s.h, s.v = nil, nil
+	}
+}
+
+// prepareWide makes and fills what the wide steps of the current radius and target size need, and returns those steps. rewrite writes their uniforms whether or not they changed.
+func (p *BloomPass) prepareWide(dev *gpu.Device, rewrite bool) ([]*bloomWideStep, error) {
+	if !(p.cfg.Intensity > 0) {
+		return nil, nil
+	}
+	strides := bloomWideStrides(p.cfg.Radius, max(p.blurW, p.blurH))
+	for i, stride := range strides {
+		fresh := i >= len(p.wide)
+		if fresh {
+			var buf *gpu.Buffer
+			var err error
+			label := fmt.Sprintf("%s.blur.wide%d", p.label, i)
+			runInScope(p.baseScope, func() {
+				if buf, err = dev.CreateBuffer(p.baseScope, gpu.BufferDesc{Label: label, Size: bloomWideVert + postBloomBlurUniformSize, Usage: gpu.UsageUniform | gpu.UsageCopyDst, Retained: p.retained}); err == nil {
+					p.trackedBuffers.add(p.baseScope, GPUResource{Label: label, Kind: GPUResourceBuffer, Bytes: buf.Size(), Owner: "post_process"})
+				}
+			})
+			if err != nil {
+				return nil, err
+			}
+			p.wide = append(p.wide, &bloomWideStep{buf: buf})
+		}
+		s := p.wide[i]
+		var data [bloomWideVert + postBloomBlurUniformSize]byte
+		postPutFloat32(data[:], 0, stride/float32(p.blurW))
+		postPutFloat32(data[:], bloomWideVert+4, stride/float32(p.blurH))
+		if fresh || rewrite || s.last != data {
+			dev.WriteBuffer(s.buf, 0, data[:])
+			s.last = data
+		}
+		if s.h.Valid() && s.v.Valid() {
+			continue
+		}
+		for _, d := range []struct {
+			bg     **gpu.BindGroup
+			offset uint64
+			src    *gpu.Texture
+			name   string
+		}{{&s.h, 0, p.pingRT.Color, "h"}, {&s.v, bloomWideVert, p.pongRT.Color, "v"}} {
+			var bg *gpu.BindGroup
+			var err error
+			runInScope(p.baseScope, func() {
+				bg, err = dev.CreateBindGroupDesc(p.baseScope, gpu.BindGroupDesc{
+					Label:  fmt.Sprintf("%s.blur.wide%d.%s", p.label, i, d.name),
+					Layout: p.singleLayout,
+					Entries: []gpu.BindGroupEntry{
+						{Binding: 0, Buffer: s.buf, Offset: d.offset, Size: postBloomBlurUniformSize},
+						{Binding: 1, Texture: d.src},
+						{Binding: 2, Sampler: p.linearSamp},
+					},
+				})
+			})
+			if err != nil {
+				return nil, err
+			}
+			if *d.bg != nil {
+				p.retirePyr(bloomPyrRetired{bg: *d.bg})
+			}
+			*d.bg = bg
+		}
+	}
+	return p.wide[:len(strides)], nil
 }
 
 // NewBloomPass creates a scope-owned [BloomPass] on dev.
@@ -1269,6 +1378,7 @@ func (p *BloomPass) buildPipelines(dev *gpu.Device, shaders *postShaderCache) er
 		return err
 	}
 	p.trackedPipelines.release()
+	p.dropWideBindGroups(func(bg *gpu.BindGroup) { _ = bg.Close() })
 	_ = postCloseAll(p.cachedExtractBG, p.cachedCompBG, p.horizBlurBG, p.vertBlurBG,
 		p.extractPipe, p.blurPipe, p.compPipe, p.compOutPipe, p.singleLayout, p.compLayout)
 	disposeScope(p.pipeScope)
@@ -1374,6 +1484,7 @@ func (p *BloomPass) allocTargets(dev *gpu.Device) error {
 		_ = postCloseAll(ping, pong)
 		return err
 	}
+	p.dropWideBindGroups(func(bg *gpu.BindGroup) { p.retirePyr(bloomPyrRetired{bg: bg}) })
 	if p.horizBlurBG != nil {
 		p.retirePyr(bloomPyrRetired{bg: p.horizBlurBG})
 	}
@@ -1664,6 +1775,10 @@ func (p *BloomPass) applyToWithMask(dev *gpu.Device, rec RenderPassRecorder, src
 		dev.WriteBuffer(p.vertBlurBuf, 0, p.vBufS[:])
 		p.lastV = p.vBufS
 	}
+	wide, err := p.prepareWide(dev, needAll)
+	if err != nil {
+		return err
+	}
 	if needAll || p.lastComp != p.compBufS {
 		dev.WriteBuffer(p.compBuf, 0, p.compBufS[:])
 		p.lastComp = p.compBufS
@@ -1742,6 +1857,10 @@ func (p *BloomPass) applyToWithMask(dev *gpu.Device, rec RenderPassRecorder, src
 	drawPostFullscreenScratch(rec, p.extractLbl, p.pingRT.Color, p.extractPipe, p.cachedExtractBG, p.vb, &p.colorAtt)
 
 	// 2. Separable Gaussian blur iterations: pingRT -> pongRT -> pingRT.
+	for _, s := range wide {
+		drawPostFullscreenScratch(rec, p.blurHLbl, p.pongRT.Color, p.blurPipe, s.h, p.vb, &p.colorAtt)
+		drawPostFullscreenScratch(rec, p.blurVLbl, p.pingRT.Color, p.blurPipe, s.v, p.vb, &p.colorAtt)
+	}
 	if p.cfg.Intensity > 0 && p.cfg.Radius > 0 {
 		for range p.cfg.BlurPasses {
 			drawPostFullscreenScratch(rec, p.blurHLbl, p.pongRT.Color, p.blurPipe, p.horizBlurBG, p.vb, &p.colorAtt)
@@ -1770,6 +1889,11 @@ func (p *BloomPass) Close() error {
 	p.cachedCompTex = nil
 	p.cachedCompGlow = nil
 	p.maskTex = nil
+	p.dropWideBindGroups(func(bg *gpu.BindGroup) { _ = bg.Close() })
+	for _, s := range p.wide {
+		_ = s.buf.Close()
+	}
+	p.wide = nil
 	err := postCloseAll(
 		p.cachedExtractBG, p.cachedCompBG, p.horizBlurBG, p.vertBlurBG,
 		p.pingRT, p.pongRT, p.whiteMaskTex,

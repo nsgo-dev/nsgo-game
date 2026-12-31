@@ -233,6 +233,61 @@ func TestBloomPyramidSmoothWideHalo(t *testing.T) {
 	}
 }
 
+// TestBloomWideRadiusLeavesNoGaps blurs one bright texel with radii whose taps are farther apart than a texel: its halo falls off without the dots the taps alone would draw (issue #5300).
+func TestBloomWideRadiusLeavesNoGaps(t *testing.T) {
+	const w, h, cx, cy = 128, 128, 40, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+	cfg := render3d.DefaultBloomConfig()
+	cfg.Intensity, cfg.HalfRes = 1, false
+	bloom, err := render3d.NewBloomPass(nil, dev, render3d.BloomPassOptions{Width: w, Height: h, ColorFormat: gpu.FormatRGBA16Float, OutputFormat: gpu.FormatRGBA8Unorm, Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bloom.Close() }()
+	// Wide, wider, back to the width with no extra pass, and up again, so that the steps are reused.
+	for _, radius := range []float32{6, 16, 1.5, 2, 6} {
+		cfg.Radius = radius
+		if err := bloom.SetConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		// The peak of the halo is about a sixth of the texel over the square of the passes' spread, 2.4 radii.
+		v := 0.8 * 36 * radius * radius
+		src := uploadRGBA16FloatTex(t, dev, w, h, func(x, y int) [4]float32 {
+			if x == cx && y == cy {
+				return [4]float32{v, v, v, 1}
+			}
+			return [4]float32{0, 0, 0, 1}
+		})
+		enc := dev.BeginEncoder()
+		if err := bloom.Apply(dev, enc, src, nil); err != nil {
+			t.Fatal(err)
+		}
+		dev.Submit(enc.Finish())
+		if err := sr.LastError(); err != nil {
+			t.Fatal(err)
+		}
+		img := sr.Image()
+		_ = src.Close()
+		if radius == 1.5 {
+			continue
+		}
+		near, last := img.RGBAAt(cx+1, cy).R, img.RGBAAt(cx+1, cy).R
+		if near < 100 || near == 255 {
+			t.Fatalf("radius %v: the texel beside the bright one is %d, want a halo that is neither faint nor clipped", radius, near)
+		}
+		for x := cx + 2; x < w; x++ {
+			c := img.RGBAAt(x, cy).R
+			if c > last+3 {
+				t.Errorf("radius %v: %d texels out the halo is %d, brighter than %d nearer the middle", radius, x-cx, c, last)
+				break
+			}
+			last = min(last, c)
+		}
+	}
+}
+
 func TestBloomPyramidKarisFireflySuppression(t *testing.T) {
 	const w, h = 64, 64
 	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth32Float)
