@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The shader and its gate have since grown to the whole material model, and what follows describes the first version: see [the camera path tracer with the whole material model](2026-12-30-lightbake-rayquery-camera-material-model.md).
+
 ## Problem
 
 `lightbake.RenderCamera` with `GPUDevice` or `HardwareRayQuery` was slower than the CPU path tracer at every tested resolution and scene size (#4843):

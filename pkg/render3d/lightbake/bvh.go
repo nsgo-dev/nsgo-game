@@ -178,16 +178,28 @@ func isFiniteVec3(v math3d.Vec3) bool {
 
 // buildBVH constructs a deterministic binned-SAH BVH over tris.
 func buildBVH(tris []bvhTriangle) *BVH {
-	b := &BVH{
-		tris:  tris,
-		order: make([]int, len(tris)),
+	b := newBVH(tris)
+	b.build()
+	return b
+}
+
+// newBVH returns a BVH that knows its triangles but cannot be traversed until build.
+func newBVH(tris []bvhTriangle) *BVH {
+	b := &BVH{tris: tris}
+	for i := range tris {
+		b.shadowFlagged = b.shadowFlagged || tris[i].noShadow || tris[i].shadowOnly || tris[i].hidden != 0
 	}
+	return b
+}
+
+func (b *BVH) build() {
+	tris := b.tris
 	if len(tris) == 0 {
-		return b
+		return
 	}
+	b.order = make([]int, len(tris))
 	for i := range tris {
 		b.order[i] = i
-		b.shadowFlagged = b.shadowFlagged || tris[i].noShadow || tris[i].shadowOnly || tris[i].hidden != 0
 	}
 	b.nodes = make([]bvhNode, 1, max(1, 2*len(tris)))
 	b.nodes[0] = bvhNode{leftFirst: 0, triCount: uint32(len(tris))}
@@ -199,7 +211,6 @@ func buildBVH(tris []bvhTriangle) *BVH {
 		b.leafTris[i] = tris[ti]
 	}
 	b.order = nil
-	return b
 }
 
 func (b *BVH) updateBounds(nodeIdx int) {

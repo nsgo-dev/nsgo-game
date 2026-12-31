@@ -719,7 +719,20 @@ func TestSphereLightOnRandomWalkSubsurface(t *testing.T) {
 	}
 }
 
-// TestRayQueryShapedLightsMatchCPU checks that RenderCamera renders shaped lights through a RayQuery device that traces the rays while the CPU shades. TestRayQuerySoftLightsMatchCPU holds the bakes, whose shader samples them, to the CPU.
+// TestShapedLightsWithRayFlags checks that an object that casts no shadow, out of every ray's way, leaves the light of a sphere light on a glossy floor as it is: the rays that floor sends still find the sphere.
+func TestShapedLightsWithRayFlags(t *testing.T) {
+	render := func(flags scenemodel.RayFlags) float64 {
+		scene := shapeFloor(Material{BaseColor: math3d.Vec3One(), Metallic: 1, Roughness: 0.1}, pointAt(math3d.Vec3{Z: 1.5}, 0.4))
+		scene.Meshes = append(scene.Meshes, StaticMesh{Object: "far", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{Z: -50}), Material: matteWhite, rays: flags})
+		return meanY(renderShape(t, scene, stripCamera(0, 2, 0.6, 0.6), CameraRenderOptions{Width: 24, Height: 24, Samples: 128, Bounces: 2}))
+	}
+	want, got := render(scenemodel.RayFlags{}), render(scenemodel.RayFlags{Hidden: scenemodel.RayShadow})
+	if !(want > 0) || !(math.Abs(got/want-1) <= 0.02) {
+		t.Errorf("radiance %.5f with an object that casts no shadow in the scene, want %.5f", got, want)
+	}
+}
+
+// TestRayQueryShapedLightsMatchCPU checks that RenderCamera renders shaped lights through a RayQuery device that traces the rays while the CPU shades, which recording a pass takes. TestRayQueryCameraLights holds the shader that does both to the CPU, and TestRayQuerySoftLightsMatchCPU the bakes.
 func TestRayQueryShapedLightsMatchCPU(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
 	defer sr.Close()
@@ -727,7 +740,7 @@ func TestRayQueryShapedLightsMatchCPU(t *testing.T) {
 	for name, light := range map[string]StaticLight{"sphere": pointAt(math3d.Vec3{X: -1, Y: 2}, 0.5), "area": area} {
 		scene := testRayQueryBakeScene()
 		scene.Lights = append(scene.Lights, light)
-		cam := CameraRenderOptions{Width: 24, Height: 16, Samples: 4, Bounces: 2, Seed: 9}
+		cam := CameraRenderOptions{Width: 24, Height: 16, Samples: 4, Bounces: 2, Seed: 9, Passes: PassDepth}
 		cpu := renderShape(t, scene, frontCamera(), cam)
 		cam.GPUDevice, cam.GPUWaiter = sr.Device(), sr
 		img := renderShape(t, scene, frontCamera(), cam)

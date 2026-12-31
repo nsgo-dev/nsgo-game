@@ -1062,7 +1062,9 @@ func (r *texelRNG) float32() float32 {
 // --- Path Tracer ---
 
 type rayTracer struct {
-	bvh               *BVH
+	bvh *BVH
+	// unready is what is left to do before the host can trace, for a render the device may do alone; see readyHost.
+	unready           func()
 	tris              []bvhTriangle
 	materials         []Material
 	lights            []StaticLight

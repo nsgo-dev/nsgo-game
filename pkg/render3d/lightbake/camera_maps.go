@@ -15,40 +15,81 @@ import (
 type rgbaTexture struct {
 	w, h int
 	pix  []math3d.Vec4
+	// img is what decode still has to read pix from, its color channels as sRGB with srgb set; nil once it has.
+	img  image.Image
+	srgb bool
 }
 
-// decodeRGBATexture decodes img into an rgbaTexture, converting red, green and blue from sRGB when srgb is set; it returns nil for a nil or empty image.
-func decodeRGBATexture(img image.Image, srgb bool) *rgbaTexture {
+// undecodedTexture returns the texture of img without its pixels, or nil for a nil or empty image.
+func undecodedTexture(img image.Image, srgb bool) *rgbaTexture {
 	if img == nil {
 		return nil
 	}
 	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
+	if b.Dx() <= 0 || b.Dy() <= 0 {
 		return nil
+	}
+	return &rgbaTexture{w: b.Dx(), h: b.Dy(), img: img, srgb: srgb}
+}
+
+// decode reads t's pixels, once.
+func (t *rgbaTexture) decode() {
+	if t == nil || t.img == nil {
+		return
 	}
 	ensureSRGB8LUT()
 	ch := func(v uint8) float32 {
-		if srgb {
+		if t.srgb {
 			return srgb8ToLinearLUT[v]
 		}
 		return float32(v) / 255
 	}
-	pix := make([]math3d.Vec4, w*h)
-	for y := range h {
-		for x := range w {
-			var c color.NRGBA
-			switch src := img.(type) {
-			case *image.NRGBA:
-				off := src.PixOffset(b.Min.X+x, b.Min.Y+y)
-				c = color.NRGBA{R: src.Pix[off], G: src.Pix[off+1], B: src.Pix[off+2], A: src.Pix[off+3]}
-			default:
-				c = color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+	t.pix = make([]math3d.Vec4, t.w*t.h)
+	parallelRows(t.h, func(y0, y1 int) {
+		row := make([]byte, t.w*4)
+		for y := y0; y < y1; y++ {
+			straightRow(row, t.img, y)
+			for x := range t.w {
+				c := row[4*x : 4*x+4]
+				t.pix[y*t.w+x] = math3d.Vec4{X: ch(c[0]), Y: ch(c[1]), Z: ch(c[2]), W: float32(c[3]) / 255}
 			}
-			pix[y*w+x] = math3d.Vec4{X: ch(c.R), Y: ch(c.G), Z: ch(c.B), W: float32(c.A) / 255}
+		}
+	})
+	t.img = nil
+}
+
+// decodeRGBATexture decodes img into an rgbaTexture, converting red, green and blue from sRGB when srgb is set; it returns nil for a nil or empty image.
+func decodeRGBATexture(img image.Image, srgb bool) *rgbaTexture {
+	t := undecodedTexture(img, srgb)
+	t.decode()
+	return t
+}
+
+// straightRow writes row y of img, counted from its top, to dst as 8-bit red, green, blue and straight alpha.
+func straightRow(dst []byte, img image.Image, y int) {
+	b := img.Bounds()
+	w := b.Dx()
+	switch src := img.(type) {
+	case *image.NRGBA:
+		copy(dst[:4*w], src.Pix[src.PixOffset(b.Min.X, b.Min.Y+y):])
+		return
+	case *image.RGBA:
+		// A PNG without alpha decodes to this; its opaque pixels are the same premultiplied or not.
+		at := src.PixOffset(b.Min.X, b.Min.Y+y)
+		row := src.Pix[at : at+4*w]
+		opaque := true
+		for x := 3; x < len(row); x += 4 {
+			opaque = opaque && row[x] == 255
+		}
+		if opaque {
+			copy(dst, row)
+			return
 		}
 	}
-	return &rgbaTexture{w: w, h: h, pix: pix}
+	for x := range w {
+		c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+		dst[4*x], dst[4*x+1], dst[4*x+2], dst[4*x+3] = c.R, c.G, c.B, c.A
+	}
 }
 
 // cameraTex is a decoded texture and the sampler RenderCamera reads it with: bilinear or nearest by the magnification filter, and repeat, clamp-to-edge or mirrored repeat per axis. Minification needs no mip chain, since the many samples per pixel average the footprint.
@@ -226,7 +267,7 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 		k := cameraTexKey{img: img, srgb: srgb}
 		t, ok := cache[k]
 		if !ok {
-			t = decodeRGBATexture(img, srgb)
+			t = undecodedTexture(img, srgb)
 			cache[k] = t
 		}
 		ct := newCameraTex(t, s)
@@ -386,7 +427,7 @@ func (ma *meshAttrs) alphaTested() bool {
 	return ma.cm != nil && ma.cm.hasAlpha
 }
 
-// addMesh decodes the maps of mesh i, drawn with world, and returns what addTri needs to record its triangles.
+// addMesh collects the maps of mesh i, drawn with world, which attach decodes, and returns what addTri needs to record its triangles.
 func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttrs {
 	hasColors := len(sm.Mesh.LinearColors) == len(sm.Mesh.Positions) && len(sm.Mesh.LinearColors) > 0
 	colored := (sm.Material.VertexColors || sm.Material.ShaderGraph != nil) && hasColors
@@ -486,6 +527,19 @@ func (s *surfaceMaps) addTri(ma *meshAttrs, n int, idx [3]uint32) {
 
 // attach hands the collected maps to b, with an alpha tester when some material lets rays through.
 func (s *surfaceMaps) attach(b *BVH) {
+	s.attachUndecoded(b)
+	s.decode()
+}
+
+// decode decodes the textures of the maps, which tracing on the host reads.
+func (s *surfaceMaps) decode() {
+	for _, t := range s.cache {
+		t.decode()
+	}
+}
+
+// attachUndecoded is attach for a caller that calls decode before the maps are read.
+func (s *surfaceMaps) attachUndecoded(b *BVH) {
 	if !s.anyMaps {
 		return
 	}

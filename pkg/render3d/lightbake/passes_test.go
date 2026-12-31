@@ -719,6 +719,7 @@ func TestPassesOnRayQuery(t *testing.T) {
 	c := passCases(t)[0]
 	c.opts.Width, c.opts.Height, c.opts.Samples = 12, 9, 2
 	c.opts.GPUDevice, c.opts.GPUWaiter = sr.Device(), sr
+	c.opts.Passes = PassDepth // Without any pass the device traces and shades whole paths of its own.
 	plain := renderPaths(t, c.scene, c.cam, c.opts)
 	img := renderPaths(t, c.scene, c.cam, allPasses(c))
 	assertImagesBitIdentical(t, plain, img)

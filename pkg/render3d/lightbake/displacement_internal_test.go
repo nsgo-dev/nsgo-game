@@ -715,6 +715,9 @@ func TestDisplacementGPU(t *testing.T) {
 		o.HardwareShadows = mode != "tracing"
 		o.HardwareShading = mode == "shading"
 		o.HardwareRayQuery = mode == "ray query" // The devices without ray queries trace this one as "shadows".
+		if o.HardwareRayQuery {
+			o.Passes = PassDepth // Recording a pass keeps the shading, and so the CPU's samples, on the CPU.
+		}
 		img, err := renderSceneCamera(displacedCorner(), cornerCamera(), o)
 		if err != nil {
 			t.Fatal(err)

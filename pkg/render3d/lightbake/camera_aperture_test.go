@@ -373,8 +373,12 @@ func TestCameraApertureGPU(t *testing.T) {
 	}
 	o.Hardware = hw
 	for mode := range 4 {
-		// The last mode traces through the native ray query where the adapter has one and as mode 0 does elsewhere.
+		// The last mode traces through the native ray query where the adapter has one and as mode 0 does elsewhere. Recording a pass keeps the shading, and so the CPU's samples, on the CPU: TestRayQueryCameraOptions holds the camera shader's aperture to it.
 		o.HardwareShadows, o.HardwareShading, o.HardwareRayQuery = mode == 1 || mode == 2, mode == 2, mode == 3
+		o.Passes = 0
+		if mode == 3 {
+			o.Passes = PassDepth
+		}
 		d := difference(cpu, render(o))
 		t.Logf("GPU mode %d: difference %.5f of the radiance", mode, d)
 		if !(d < 0.005) {

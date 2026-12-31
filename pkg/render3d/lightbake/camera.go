@@ -70,6 +70,8 @@ type CameraRenderOptions struct {
 	// HardwareRayQuery routes Hardware through the native gpu.RayQuery (BLAS/TLAS) compute backend instead of
 	// the fragment-shader BVH path when Hardware.Device().SupportsRayQuery() and SupportsCompute() are true.
 	HardwareRayQuery bool
+	// HardwareWholePaths uses the ray-query device of GPUDevice or HardwareRayQuery only for scenes whose whole paths it can trace, and renders the rest, and any scene the device fails on, on the CPU like a render without a device, with [CameraImage].FallbackReason saying why. Without it such scenes send the device their rays one bounce at a time and shade on the CPU, which costs more than tracing them there too unless the scene is far slower to trace than to shade.
+	HardwareWholePaths bool
 	// AdaptiveError enables early stopping when the estimated standard error of each linear RGB channel is below this fraction of its mean (0 disables, up to 1). Samples remains a hard cap. Rare highlights can be missed.
 	AdaptiveError float64
 	// SamplePlan replays the per-pixel counts of a previous render. Keep the seed, camera, pixel filter, sampler and dimensions identical for paired passes. Mutually exclusive with AdaptiveError.
@@ -221,7 +223,9 @@ type CameraImage struct {
 	// HardwareReadbacks counts completed GPU query batches. HardwareLightSamples counts light samples combined by the GPU shading pass.
 	HardwareReadbacks    int
 	HardwareLightSamples uint64
-	Width, Height        int
+	// FallbackReason explains why a render given a ray-query device (GPUDevice, or Hardware with HardwareRayQuery) did not trace whole paths on it, and is empty when it did, when none was given, and with HardwareWholePaths when the scene has nothing but its sky. Such a render shades on the CPU, and traces its rays there too with HardwareWholePaths.
+	FallbackReason string
+	Width, Height  int
 	// Pix holds linear RGB radiance per pixel in row-major order, top row first.
 	Pix []math3d.Vec3
 	// Alpha holds the coverage of each pixel, in the order of Pix, when a drawn object is a holdout or a shadow catcher or CameraRenderOptions.Panorama is a fisheye or mirror ball, whose image is a circle, and is nil otherwise. Pix is then premultiplied by it, so an image is composited as Pix + (1 - Alpha) * background: holdouts, the sky behind the scene and the area outside the image circle are 0, and a shadow catcher is black with the share of its light that the other objects take away.
@@ -421,6 +425,8 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	if cam == nil {
 		return nil, errors.New("lightbake: nil camera")
 	}
+	// Asked before a shutter, hair or volumes, which only the CPU traces, take the device away.
+	wholePaths := opts.HardwareWholePaths && (opts.GPUDevice != nil || opts.Hardware != nil)
 	opts, err := opts.normalized()
 	if err != nil {
 		return nil, err
@@ -531,8 +537,16 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 			break
 		}
 	}
-	bvh := buildBVH(scene.motion.stillTriangles(tris))
-	sm.attach(bvh)
+	bvh := newBVH(scene.motion.stillTriangles(tris))
+	sm.attachUndecoded(bvh)
+	readyHost := func() {
+		bvh.build()
+		sm.decode()
+	}
+	if !deviceMayTraceAlone(scene, &opts) {
+		readyHost()
+		readyHost = nil
+	}
 	if opts.Hair != nil && len(scene.furs) > 0 {
 		model, err := opts.Hair.model()
 		if err != nil {
@@ -569,6 +583,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	}
 	rt := &rayTracer{
 		bvh:                     bvh,
+		unready:                 readyHost,
 		tris:                    tris,
 		maps:                    bvh.maps,
 		triData:                 bvh.triData,
@@ -627,11 +642,17 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		rt.guide = rt.learnGuide(invVP, opts, &lens)
 	}
 	if dev, wait, lastErr, ok := opts.rayQueryDevice(); ok {
-		return out, rt.renderCameraRayQuery(out, invVP, opts, &lens, dev, wait, lastErr)
-	}
-	if opts.Hardware != nil {
+		if done, err := rt.renderCameraRayQuery(out, invVP, opts, &lens, dev, wait, lastErr); err != nil || done {
+			return out, err
+		}
+	} else if wholePaths {
+		if out.FallbackReason = rt.rayQueryCameraFallbackReason(opts, &lens); out.FallbackReason == "" {
+			out.FallbackReason = "the GPU has no ray queries or compute shaders"
+		}
+	} else if opts.Hardware != nil {
 		return out, rt.renderHardware(out, invVP, opts, &lens)
 	}
+	rt.readyHost()
 	tilesX := (w + cameraTileSize - 1) / cameraTileSize
 	tilesY := (h + cameraTileSize - 1) / cameraTileSize
 	tileCh := make(chan int, tilesX*tilesY)
@@ -660,6 +681,30 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	}
 	wg.Wait()
 	return out, nil
+}
+
+// deviceMayTraceAlone reports whether a render with opts may find everything it needs on its ray-query device, so that what only the host's tracing needs, a BVH and decoded textures, can wait until the device turns out not to do. A scene that needs them before its first pixel gets them right away.
+func deviceMayTraceAlone(scene *Scene, opts *CameraRenderOptions) bool {
+	if _, _, _, ok := opts.rayQueryDevice(); !ok {
+		return false
+	}
+	if opts.Caustics != nil || opts.PathGuiding != nil || opts.EnvironmentSampling || opts.Hair != nil || opts.Volumes != nil || opts.Passes != 0 || opts.LightGroups != nil || scene.motion != nil {
+		return false
+	}
+	for i := range scene.Meshes {
+		if scene.Meshes[i].rays.ShadowCatcher {
+			return false
+		}
+	}
+	return true
+}
+
+// readyHost does what rt still lacks to trace on the host.
+func (rt *rayTracer) readyHost() {
+	if rt.unready != nil {
+		rt.unready()
+		rt.unready = nil
+	}
 }
 
 // cameraVariance tracks Welford moments in linear light. Test each channel so a noisy saturated highlight cannot hide behind a stable luminance.

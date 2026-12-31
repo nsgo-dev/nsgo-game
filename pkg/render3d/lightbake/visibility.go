@@ -346,7 +346,7 @@ func (rt *rayTracer) seenEmitters(r Ray, far, bsdfPdf float32, query *rayQuery, 
 			rt.rec.reachesEmitter(hit.MatIdx, emitted, math3d.Vec3One())
 		}
 	}
-	area = rt.areaLightsAlong(r, tMax, bsdfPdf, link, lightCtx)
+	area = rt.areaLightsAlong(r, tMax, bsdfPdf, link, lightCtx).Add(rt.shapedLightsAlong(r, 0, tMax, bsdfPdf, link, lightCtx))
 	return area, emitted.Add(rt.strayEmitters(r, tMax, bsdfPdf, query.seen(), nil))
 }
 

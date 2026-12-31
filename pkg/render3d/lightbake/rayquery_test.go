@@ -138,7 +138,9 @@ func TestRayQueryWGSLCompile(t *testing.T) {
 		{"probe_sh", rqProbeSHWGSL},
 		{"probe_validity", rqProbeValidityWGSL},
 		{"camera_batch", rqCameraBatchWGSL},
-		{"camera_full", rqCameraFullWGSL},
+		{"camera_full_plain", rqCameraFeatures{}.wgsl()},
+		{"camera_full_everything", rqCameraFeatures{layered: true, normalMaps: true, triplanar: true, glass: true, alphaTest: true, shadowView: true, lens: true, adaptive: true}.wgsl()},
+		{"camera_full_planned", rqCameraFeatures{planned: true}.wgsl()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := gpu.CompileWGSL(tc.src); err != nil {
@@ -431,6 +433,7 @@ func TestRayQueryRenderCameraMatchesCPU(t *testing.T) {
 		Bounces: 2,
 		Seed:    9,
 		Workers: 2,
+		Passes:  PassDepth, // Recording a pass keeps the shading, and so the CPU's samples, on the CPU.
 	}
 	cpuImg, err := renderSceneCamera(scene, frontCamera(), cpuOpts)
 	if err != nil {
@@ -1691,6 +1694,7 @@ func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
 	// 4. Non-storage-budget build errors (e.g. non-finite vertex) must propagate rather than silently falling back.
 	t.Run("non_budget_scene_error_propagates", func(t *testing.T) {
 		badRT := &rayTracer{
+			bvh: &BVH{},
 			tris: []bvhTriangle{{
 				v0: math3d.Vec3{X: float32(math.NaN()), Y: 0, Z: 0},
 				e1: math3d.Vec3{X: 1, Y: 0, Z: 0},
@@ -1704,6 +1708,13 @@ func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
 		}, nil, sr.Device(), sr.WaitIdle, nil)
 		if err == nil || used {
 			t.Fatalf("expected non-budget error to propagate with used=false, got used=%v err=%v", used, err)
+		}
+
+		// With HardwareWholePaths the CPU draws the scene instead, and the image says why.
+		opts := CameraRenderOptions{Width: 4, Height: 4, Samples: 1, Bounces: 1, Seed: 1, Workers: 1, HardwareWholePaths: true}
+		used, whole := badRT.renderCameraRayQuery(out, math3d.Mat4Identity(), opts, nil, sr.Device(), sr.WaitIdle, nil)
+		if want := "the GPU failed: " + err.Error(); whole != nil || used || out.FallbackReason != want {
+			t.Errorf("with HardwareWholePaths: used %v, error %v, fallback %q; want the CPU and %q", used, whole, out.FallbackReason, want)
 		}
 	})
 
@@ -1719,9 +1730,9 @@ func TestRayQueryWavefrontCameraShardedDoubleBufferedMatchesCPU(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
 	defer sr.Close()
 
-	// cornerScene has Clearcoat + Transmission so it exercises the sharded double-buffered
-	// wavefront fallback; 64x48 = 3072 > 2048 pixels exercises 2 double-buffered slots.
+	// Dispersion exercises the sharded double-buffered wavefront fallback; 64x48 = 3072 > 2048 pixels exercises 2 double-buffered slots.
 	scene := cornerScene()
+	scene.Meshes[len(scene.Meshes)-1].Material.Dispersion = 0.3
 	cpuOpts := CameraRenderOptions{
 		Width:   64,
 		Height:  48,

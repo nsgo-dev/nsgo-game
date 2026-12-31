@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"iter"
 	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -20,6 +20,11 @@ import (
 const (
 	rqMaskPrimary uint8 = 0x01
 	rqMaskShadow  uint8 = 0x02
+	// The camera shader's rays also tell the other kinds of path rays from the camera's, and look for the emissive surfaces that cast no shadow.
+	rqMaskDiffuse      uint8 = 0x04
+	rqMaskGlossy       uint8 = 0x08
+	rqMaskTransmission uint8 = 0x10
+	rqMaskStray        uint8 = 0x20
 
 	rqWorkgroupSize = 64
 
@@ -34,7 +39,6 @@ const (
 	rqMatAuxVec4s          = 6       // 6 vec4s (96 bytes) per material
 	rqMaxTexturePixels     = 1 << 25 // 32M RGBA8 pixels (128 MiB)
 	rqCamWavefrontMaxBatch = 65536
-	rqCamFullSampleBudget  = 4 << 20 // 4M pixel-samples per compute dispatch chunk
 
 	// rqMaxExtent bounds the lengths a light passes to the shader so that their squares stay finite in 32 bits.
 	rqMaxExtent = 1e18
@@ -202,11 +206,8 @@ func (cm *cameraMaps) rayQueryUV(mode rqSceneMode) (mapUV, bool) {
 	if cm.triplanar {
 		return mapUV{scale: cm.uv.Scale, offset: cm.uv.Offset}, true
 	}
-	maps := []*cameraTex{cm.base, cm.emissive, cm.mr, cm.occl}
-	switch mode {
-	case rqSceneBake:
-		maps = maps[:2]
-	case rqSceneCameraWavefront:
+	maps := []*cameraTex{cm.base, cm.emissive}
+	if mode == rqSceneCameraWavefront {
 		maps = maps[:1]
 	}
 	var shared *mapUV
@@ -230,157 +231,13 @@ func (m *mapUV) plain() bool {
 	return !m.second && !m.affine
 }
 
-// canUseFullRayQueryCamera reports whether RenderCamera can execute the entire per-pixel
-// path-tracing loop (primary rays, metallic-roughness PBR direct lighting, multi-bounce GGX/diffuse
-// indirect transport, emissives, spot cookies, and sky) on the GPU RayQuery compute shader without
-// host round trips. Scenes using host-only shading or camera features (normal maps, clearcoat,
-// transmission, sheen, anisotropy, subsurface, specular/iridescence extensions, bevel/material AO,
-// decals, terrain, AlphaBlend/effect surfaces, DoF, panorama, non-box filters, adaptive sampling,
-// passes/light groups, light linking, caustics, visibility flags, or custom light paths) use the
-// sharded double-buffered wavefront GPU traversal path instead.
-func (rt *rayTracer) canUseFullRayQueryCamera(opts CameraRenderOptions, lens *cameraLens) bool {
-	return rt.rayQueryCameraFallbackReason(opts, lens) == ""
-}
-
-func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens *cameraLens) string {
-	if rt == nil || len(rt.tris) == 0 {
-		return "no geometry"
-	}
-	if opts.Passes != 0 || len(opts.lightGroups()) > 0 {
-		return "camera passes or light groups"
-	}
-	if opts.AdaptiveError > 0 || opts.SamplePlan != nil {
-		return "adaptive sampling or sample plan"
-	}
-	if opts.Sampler == CameraSamplerSobol {
-		return "Sobol sampler"
-	}
-	if rt.environment != nil {
-		return "environment sampling"
-	}
-	if rt.fog != nil {
-		return "fog"
-	}
-	if opts.Panorama.Kind != PanoramaNone || (lens != nil && (lens.enabled || lens.panorama != nil)) {
-		return "depth of field or panorama"
-	}
-	if rt.pixelFilter != nil {
-		return "non-box pixel filter"
-	}
-	if opts.TransparentBounces > 0 && rt.bvh.alpha != nil {
-		return "transparent bounce limit"
-	}
-	if rt.causticMap != nil {
-		return "caustics"
-	}
-	if rt.vis != nil {
-		return "ray visibility or holdout/shadow catcher"
-	}
-	if rt.paths != nil {
-		return "custom light path settings"
-	}
-	if rt.links != nil {
-		return "light linking"
-	}
-	if rt.bvh.curves != nil {
-		return "hair curves"
-	}
-	if rt.bvh.shadowFlagged {
-		return "shadow-flagged geometry"
-	}
-	for i, sc := range rt.spotCookies {
-		if sc != nil && sc.point {
-			return fmt.Sprintf("light %d: point projector cookie", i)
-		}
-	}
-	for i := range rt.lights {
-		l := &rt.lights[i]
-		if l.isSphere() {
-			return fmt.Sprintf("light %d: finite radius", i)
-		}
-		if l.narrowed() {
-			return fmt.Sprintf("light %d: narrowed area spread", i)
-		}
-	}
-	seenImgs := make(map[image.Image]struct{})
-	var totalPixels int64
-	countImg := func(img image.Image) bool {
-		if isNilImage(img) {
-			return true
-		}
-		if reflect.ValueOf(img).Comparable() {
-			if _, ok := seenImgs[img]; ok {
-				return true
-			}
-			seenImgs[img] = struct{}{}
-		}
-		b := img.Bounds()
-		w, h := b.Dx(), b.Dy()
-		if w <= 0 || h <= 0 {
-			return true
-		}
-		totalPixels += int64(w) * int64(h)
-		return totalPixels <= rqMaxTexturePixels
-	}
-	for i := range rt.materials {
-		m := &rt.materials[i]
-		if m.AlphaMode == render3d.AlphaBlend || m.isEffect() || m.overlay || m.strand {
-			return fmt.Sprintf("material %d: blend/effect/overlay/strand", i)
-		}
-		if m.Clearcoat != 0 || m.Transmission != 0 || m.Dispersion != 0 {
-			return fmt.Sprintf("material %d: clearcoat/transmission/dispersion", i)
-		}
-		if m.IOR != 0 && m.IOR != render3d.DefaultMaterialIOR {
-			return fmt.Sprintf("material %d: custom IOR", i)
-		}
-		if m.Specular.active() || m.Iridescence.active() {
-			return fmt.Sprintf("material %d: specular/iridescence extension", i)
-		}
-		if m.Sheen.Color != ([3]float32{}) || m.Anisotropy.Strength != 0 || m.Subsurface.Amount != 0 {
-			return fmt.Sprintf("material %d: sheen/anisotropy/subsurface", i)
-		}
-		if m.BevelRadius > 0 || m.occludesBase() {
-			return fmt.Sprintf("material %d: bevel or material AO", i)
-		}
-		if !isNilImage(m.NormalTexture) && m.NormalScale != 0 {
-			return fmt.Sprintf("material %d: normal map", i)
-		}
-		if cm := rt.mapsFor(i); cm != nil && (cm.terrain != nil || len(cm.decals) > 0) {
-			return fmt.Sprintf("material %d: terrain or decals", i)
-		}
-		if _, ok := rt.mapsFor(i).rayQueryUV(rqSceneCameraFull); !ok {
-			return fmt.Sprintf("material %d: %s", i, rqMixedUVs)
-		}
-		if !countImg(m.BaseColorTexture) || !countImg(m.EmissiveTexture) ||
-			!countImg(m.MetallicRoughnessTexture) || !countImg(m.OcclusionTexture) {
-			return fmt.Sprintf("material %d: textures exceed GPU RayQuery storage budget", i)
-		}
-	}
-	for i, sc := range rt.spotCookies {
-		if sc == nil || sc.point || len(sc.pixels) == 0 || sc.w <= 0 || sc.h <= 0 {
-			continue
-		}
-		if i < len(rt.lights) && !isNilImage(rt.lights[i].Projector) {
-			if !countImg(rt.lights[i].Projector) {
-				return fmt.Sprintf("light %d: projector texture exceeds GPU RayQuery storage budget", i)
-			}
-		} else {
-			totalPixels += int64(sc.w) * int64(sc.h)
-			if totalPixels > rqMaxTexturePixels {
-				return fmt.Sprintf("light %d: projector texture exceeds GPU RayQuery storage budget", i)
-			}
-		}
-	}
-	return ""
-}
-
 // --- Shared BLAS/TLAS + Scene Buffer Builder ---
 
 // rqTextureTable packs straight-alpha RGBA8 textures (base color, emissive, and spot cookies)
 // into a single deduplicated u32 storage buffer.
 type rqTextureTable struct {
 	headers     []uint32 // 4 uint32s per texture: dataOffsetWords, width, height, 0
-	pixels      []uint32 // 1 uint32 per RGBA8 pixel (R | G<<8 | B<<16 | A<<24)
+	pixels      []byte   // 4 bytes per RGBA8 pixel, one little-endian word (R | G<<8 | B<<16 | A<<24)
 	imgCache    map[image.Image]int32
 	cookieCache map[*byte]int32
 	maxPixels   int
@@ -395,6 +252,18 @@ func newRQTextureTable(maxPixels int) *rqTextureTable {
 		cookieCache: make(map[*byte]int32),
 		maxPixels:   maxPixels,
 	}
+}
+
+// add makes room for a w x h texture and returns its bytes and its index, or false where it does not fit.
+func (t *rqTextureTable) add(w, h int) ([]byte, int32, bool) {
+	at := len(t.pixels)
+	if at/4+w*h > t.maxPixels {
+		return nil, -1, false
+	}
+	texIdx := int32(len(t.headers) / 4)
+	t.headers = append(t.headers, uint32(at/4), uint32(w), uint32(h), 0)
+	t.pixels = slices.Grow(t.pixels, w*h*4)[:at+w*h*4]
+	return t.pixels[at:], texIdx, true
 }
 
 func (t *rqTextureTable) addImage(img image.Image) (int32, bool) {
@@ -412,38 +281,15 @@ func (t *rqTextureTable) addImage(img image.Image) (int32, bool) {
 	if w <= 0 || h <= 0 {
 		return -1, true
 	}
-	totalPx := w * h
-	if len(t.pixels)+totalPx > t.maxPixels {
+	dst, texIdx, ok := t.add(w, h)
+	if !ok {
 		return -1, false
 	}
-	texIdx := int32(len(t.headers) / 4)
-	dataWordOff := uint32(len(t.pixels))
-	t.headers = append(t.headers, dataWordOff, uint32(w), uint32(h), 0)
-	start := len(t.pixels)
-	t.pixels = append(t.pixels, make([]uint32, totalPx)...)
-	if src, ok := img.(*image.NRGBA); ok {
-		for py := range h {
-			rowOff := start + py*w
-			for px := range w {
-				off := src.PixOffset(b.Min.X+px, b.Min.Y+py)
-				t.pixels[rowOff+px] = uint32(src.Pix[off]) |
-					uint32(src.Pix[off+1])<<8 |
-					uint32(src.Pix[off+2])<<16 |
-					uint32(src.Pix[off+3])<<24
-			}
+	parallelRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			straightRow(dst[y*w*4:], img, y)
 		}
-	} else {
-		for py := range h {
-			rowOff := start + py*w
-			for px := range w {
-				c := color.NRGBAModel.Convert(img.At(b.Min.X+px, b.Min.Y+py)).(color.NRGBA)
-				t.pixels[rowOff+px] = uint32(c.R) |
-					uint32(c.G)<<8 |
-					uint32(c.B)<<16 |
-					uint32(c.A)<<24
-			}
-		}
-	}
+	})
 	if comparable {
 		t.imgCache[img] = texIdx
 	}
@@ -463,22 +309,11 @@ func (t *rqTextureTable) addCookie(sc *spotCookie, img image.Image) (int32, bool
 	if idx, ok := t.cookieCache[pixKey]; ok {
 		return idx, true
 	}
-	totalPx := sc.w * sc.h
-	if len(t.pixels)+totalPx > t.maxPixels {
+	dst, texIdx, ok := t.add(sc.w, sc.h)
+	if !ok {
 		return -1, false
 	}
-	texIdx := int32(len(t.headers) / 4)
-	dataWordOff := uint32(len(t.pixels))
-	t.headers = append(t.headers, dataWordOff, uint32(sc.w), uint32(sc.h), 0)
-	start := len(t.pixels)
-	t.pixels = append(t.pixels, make([]uint32, totalPx)...)
-	for i := range totalPx {
-		off := i * 4
-		t.pixels[start+i] = uint32(sc.pixels[off+0]) |
-			uint32(sc.pixels[off+1])<<8 |
-			uint32(sc.pixels[off+2])<<16 |
-			uint32(sc.pixels[off+3])<<24
-	}
+	copy(dst, sc.pixels)
 	t.cookieCache[pixKey] = texIdx
 	if !isNilImage(img) && reflect.ValueOf(img).Comparable() {
 		t.imgCache[img] = texIdx
@@ -516,8 +351,7 @@ func (t *rqTextureTable) packBytes() []byte {
 	// Layout: [0] = texCount, [1..3] = pad, [4 .. 4+texCount*4) = headers (with dataOffset adjusted to absolute word index), [4+texCount*4 ..) = pixel words.
 	headerStart := uint32(4)
 	pixelStart := headerStart + texCount*4
-	totalWords := int(pixelStart) + len(t.pixels)
-	out := make([]byte, totalWords*4)
+	out := make([]byte, int(pixelStart)*4+len(t.pixels))
 	binary.LittleEndian.PutUint32(out[0:], texCount)
 	for i := range int(texCount) {
 		base := (int(headerStart) + i*4) * 4
@@ -527,9 +361,7 @@ func (t *rqTextureTable) packBytes() []byte {
 		binary.LittleEndian.PutUint32(out[base+8:], h[2])
 		binary.LittleEndian.PutUint32(out[base+12:], h[3])
 	}
-	for i, w := range t.pixels {
-		binary.LittleEndian.PutUint32(out[(int(pixelStart)+i)*4:], w)
-	}
+	copy(out[int(pixelStart)*4:], t.pixels)
 	return out
 }
 
@@ -557,8 +389,12 @@ type rqScene struct {
 	numLights            uint32
 	numEmissives         uint32
 	invTotalEmissiveFlux float32
-	hasAlphaMasks        bool
+	hasAlphaMasks        bool // some triangle lets rays through where its material says so
 	skyCubeSize          uint32
+
+	// camera is what the materials need of the camera shader and cameraMaterials the vec4 of matAuxBuf their records start at, both of rqSceneCameraFull only.
+	camera          rqCameraFeatures
+	cameraMaterials uint32
 }
 
 func (s *rqScene) Close() {
@@ -632,6 +468,9 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		maxBind = lim.MaxBufferSize
 	}
 	maxTexPixels := rqMaxTexturePixels
+	if mode == rqSceneCameraFull {
+		maxTexPixels = rqMaxCameraTexturePixels
+	}
 	if maxBind > 4096 {
 		if devMax := int((maxBind - 4096) / 4); devMax < maxTexPixels {
 			maxTexPixels = devMax
@@ -644,8 +483,6 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 
 	baseTexIdx := make([]int32, len(rt.materials))
 	emissiveTexIdx := make([]int32, len(rt.materials))
-	mrTexIdx := make([]int32, len(rt.materials))
-	occTexIdx := make([]int32, len(rt.materials))
 	matHasVColor := make([]bool, len(rt.materials))
 	matHasTriplanar := make([]bool, len(rt.materials))
 	matUV := make([]mapUV, len(rt.materials))
@@ -667,8 +504,6 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 	for mi := range rt.materials {
 		baseTexIdx[mi] = -1
 		emissiveTexIdx[mi] = -1
-		mrTexIdx[mi] = -1
-		occTexIdx[mi] = -1
 		m := &rt.materials[mi]
 		cm := rt.mapsFor(mi)
 		matHasVColor[mi] = cm != nil && cm.vertexColors
@@ -695,23 +530,6 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			}
 			emissiveTexIdx[mi] = idx
 		}
-		if mode == rqSceneCameraFull && !isNilImage(m.MetallicRoughnessTexture) {
-			idx, ok := texTable.addImage(m.MetallicRoughnessTexture)
-			if !ok {
-				sc.Close()
-				return nil, fmt.Errorf("lightbake: rayquery material %d metallic-roughness texture: %w", mi, errRQStorageBudget)
-			}
-			mrTexIdx[mi] = idx
-		}
-		if mode == rqSceneCameraFull && !isNilImage(m.OcclusionTexture) {
-			idx, ok := texTable.addImage(m.OcclusionTexture)
-			if !ok {
-				sc.Close()
-				return nil, fmt.Errorf("lightbake: rayquery material %d occlusion texture: %w", mi, errRQStorageBudget)
-			}
-			occTexIdx[mi] = idx
-		}
-
 		baseCol := math3d.Vec3{
 			X: nonNegativeOrZero(m.BaseColor.X),
 			Y: nonNegativeOrZero(m.BaseColor.Y),
@@ -731,13 +549,16 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			Y: baseCol.Y * kd,
 			Z: baseCol.Z * kd,
 		}
-		uv, ok := cm.rayQueryUV(mode)
-		if !ok {
-			sc.Close()
-			return nil, fmt.Errorf("lightbake: rayquery material %d: %s", mi, rqMixedUVs)
-		}
-		if cm == nil {
-			uv = newMapUV(m.textureUV(m.SlotUVs.BaseColor))
+		uv := mapUV{scale: [2]float32{1, 1}}
+		if mode != rqSceneCameraFull { // whose maps have transforms of their own
+			var ok bool
+			if uv, ok = cm.rayQueryUV(mode); !ok {
+				sc.Close()
+				return nil, fmt.Errorf("lightbake: rayquery material %d: %s", mi, rqMixedUVs)
+			}
+			if cm == nil {
+				uv = newMapUV(m.textureUV(m.SlotUVs.BaseColor))
+			}
 		}
 		matUV[mi] = uv
 		if !uv.plain() {
@@ -752,21 +573,12 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		if emissiveTexIdx[mi] >= 0 {
 			emU32 = uint32(emissiveTexIdx[mi])
 		}
-		mrU32 := rqNoneU32
-		if mrTexIdx[mi] >= 0 {
-			mrU32 = uint32(mrTexIdx[mi])
-		}
-		occU32 := rqNoneU32
-		if occTexIdx[mi] >= 0 {
-			occU32 = uint32(occTexIdx[mi])
-		}
-		samplerBits := rqSamplerBits(m.Samplers.BaseColor) |
-			(rqSamplerBits(m.Samplers.Emissive) << 8) |
-			(rqSamplerBits(m.Samplers.MetallicRoughness) << 16) |
-			(rqSamplerBits(m.Samplers.Occlusion) << 24)
+		samplerBits := rqSamplerBits(m.Samplers.BaseColor) | (rqSamplerBits(m.Samplers.Emissive) << 8)
 		var matFlags uint32
 		if m.AlphaMode == render3d.AlphaMask {
 			matFlags |= rqMatFlagAlphaMask
+		} else if m.AlphaMode == render3d.AlphaBlend {
+			matFlags |= rqMatFlagBlend
 		}
 		if matHasVColor[mi] {
 			matFlags |= rqMatFlagVertexColors
@@ -784,7 +596,16 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		)
 		matAuxBytes = appendU32(matAuxBytes, baseU32, emU32, samplerBits, matFlags)
 		matAuxBytes = appendF32(matAuxBytes, baseCol.X, baseCol.Y, baseCol.Z, metallicRaw)
-		matAuxBytes = appendU32(matAuxBytes, math.Float32bits(roughness), math.Float32bits(occStrength), mrU32, occU32)
+		matAuxBytes = appendU32(matAuxBytes, math.Float32bits(roughness), math.Float32bits(occStrength), rqNoneU32, rqNoneU32)
+	}
+
+	if mode == rqSceneCameraFull {
+		sc.cameraMaterials = uint32(len(matAuxBytes) / 16)
+		var err error
+		if matAuxBytes, sc.camera, err = rt.appendCameraMaterials(matAuxBytes, texTable); err != nil {
+			sc.Close()
+			return nil, err
+		}
 	}
 
 	var cookieTexIdx []int32
@@ -836,6 +657,9 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		if !t.noShadow && !t.effect {
 			mask |= rqMaskShadow
 		}
+		if mode == rqSceneCameraFull {
+			mask = rt.cameraMask(t)
+		}
 		if mask == 0 {
 			continue
 		}
@@ -858,6 +682,8 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 				} else if m.Alpha < m.AlphaCutoff {
 					continue // scalar cutout
 				}
+			} else if m.AlphaMode == render3d.AlphaBlend && mode == rqSceneCameraFull {
+				opaque = false
 			}
 		}
 
@@ -947,6 +773,11 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 			}
 			if !key.opaque {
 				sc.hasAlphaMasks = true
+			}
+			if mode == rqSceneCameraFull {
+				var bits uint32
+				matAuxBytes, bits = rt.appendCameraTriangle(matAuxBytes, t)
+				triFlags |= bits
 			}
 			triBytes = appendF32(triBytes,
 				t.v0.X, t.v0.Y, t.v0.Z, uvs[0].X,
@@ -1512,11 +1343,16 @@ fn clamp_rad(c: vec3<f32>, limit: f32) -> vec3<f32> {
 	return clamp(c, vec3<f32>(0.0), vec3<f32>(limit));
 }
 
+// rng_init starts the random numbers of item a's sample b. Each step mixes every bit into every other, since neighboring samples whose states differ in a few bits draw related numbers, which leaves pixels noisier than their samples should.
 fn rng_init(seed: u32, a: u32, b: u32) -> u32 {
-	var s = seed ^ 0x9e3779b9u;
-	s = (s ^ (a * 747796405u + 2891336453u)) * 277803737u;
-	s = (s ^ (b * 2246822519u + 3266489917u)) * 668265263u;
-	return s ^ (s >> 16u);
+	return rng_mix(rng_mix(rng_mix(seed ^ 0x9e3779b9u) ^ a) + b);
+}
+
+fn rng_mix(v: u32) -> u32 {
+	var h = v * 747796405u + 2891336453u;
+	h = (h ^ (h >> 16u)) * 0x7feb352du;
+	h = (h ^ (h >> 15u)) * 0x846ca68bu;
+	return h ^ (h >> 16u);
 }
 
 fn rng_next(state: ptr<function, u32>) -> u32 {
@@ -1824,48 +1660,6 @@ fn sample_tex_linear(tex_idx: u32, uv: vec2<f32>, sampler_bits: u32) -> vec4<f32
 	return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
 }
 
-fn sample_tri_linear(tri: RQTri, bary: vec2<f32>, uv_tr: vec4<f32>, tex_idx: u32, sampler_bits: u32) -> vec4<f32> {
-	let bw = max(1.0 - bary.x - bary.y, 0.0);
-	let lo = tri.meta.w;
-	if (lo != RQ_NONE_U32) {
-		let p0 = bitcast<vec4<f32>>(materials_aux[lo + 0u]).xyz;
-		let p1 = bitcast<vec4<f32>>(materials_aux[lo + 1u]).xyz;
-		let p2 = bitcast<vec4<f32>>(materials_aux[lo + 2u]).xyz;
-		let ln0 = bitcast<vec4<f32>>(materials_aux[lo + 3u]).xyz;
-		let ln1 = bitcast<vec4<f32>>(materials_aux[lo + 4u]).xyz;
-		let ln2 = bitcast<vec4<f32>>(materials_aux[lo + 5u]).xyz;
-		let lp = p0 * bw + p1 * bary.x + p2 * bary.y;
-		let ln_raw = ln0 * bw + ln1 * bary.x + ln2 * bary.y;
-		let l2 = dot(ln_raw, ln_raw);
-		var ln = vec3<f32>(0.0, 1.0, 0.0);
-		if (l2 > 1e-12 && l2 < 1e30) {
-			ln = ln_raw / sqrt(l2);
-		}
-		let ax = max(abs(ln.x), 1e-4);
-		let ay = max(abs(ln.y), 1e-4);
-		let az = max(abs(ln.z), 1e-4);
-		let ax2 = ax * ax;
-		let ay2 = ay * ay;
-		let az2 = az * az;
-		let wx = ax2 * ax2;
-		let wy = ay2 * ay2;
-		let wz = az2 * az2;
-		let inv_w = 1.0 / max(wx + wy + wz, 1e-6);
-		let uv_x = vec2<f32>(lp.z, -lp.y) * uv_tr.xy + uv_tr.zw;
-		let uv_y = vec2<f32>(lp.x, lp.z) * uv_tr.xy + uv_tr.zw;
-		let uv_z = vec2<f32>(lp.x, -lp.y) * uv_tr.xy + uv_tr.zw;
-		let cx = sample_tex_linear(tex_idx, uv_x, sampler_bits);
-		let cy = sample_tex_linear(tex_idx, uv_y, sampler_bits);
-		let cz = sample_tex_linear(tex_idx, uv_z, sampler_bits);
-		return cx * (wx * inv_w) + cy * (wy * inv_w) + cz * (wz * inv_w);
-	}
-	let uv0 = vec2<f32>(tri.v0_u0.w, tri.e1_v0.w);
-	let uv1 = vec2<f32>(tri.n0_u1.w, tri.n1_v1.w);
-	let uv2 = vec2<f32>(tri.n2_u2.w, tri.fn_v2.w);
-	let uv = (uv0 * bw + uv1 * bary.x + uv2 * bary.y) * uv_tr.xy + uv_tr.zw;
-	return sample_tex_linear(tex_idx, uv, sampler_bits);
-}
-
 fn eval_tri_albedo(tri: RQTri, bary: vec2<f32>) -> vec3<f32> {
 	let mi = tri.meta.y;
 	if (mi == RQ_NONE_U32) {
@@ -2165,6 +1959,7 @@ struct ShapedSample {
 	to_light: vec3<f32>,
 	dist: f32,
 	weight: vec3<f32>, // zero when the light gives the point nothing this way
+	pdf: f32,          // solid-angle density the direction was drawn with
 }
 
 fn range_window(dist: f32, range: f32) -> f32 {
@@ -2180,37 +1975,58 @@ fn range_window(dist: f32, range: f32) -> f32 {
 	return w * w;
 }
 
+// SphereView is a sphere light as seen from a point, viewSphereLight: weight is its attenuation there, black when it gives the point nothing.
+struct SphereView {
+	axis: vec3<f32>, // unit direction to the center
+	center: f32,     // distance to it
+	weight: vec3<f32>,
+	radius: f32,
+	one_minus_cos: f32, // of the half-angle of the cone the sphere fills, or 2 from inside it
+	lit: bool,
+}
+
+fn view_sphere_light(l: RQLight, pos: vec3<f32>) -> SphereView {
+	var s: SphereView;
+	let delta = l.pos_kind.xyz - pos;
+	s.center = length(delta);
+	s.axis = vec3<f32>(0.0, 1.0, 0.0);
+	if (s.center > 0.0) {
+		s.axis = delta / s.center;
+	}
+	s.weight = vec3<f32>(range_window(s.center, l.color_range.w));
+	if (l.pos_kind.w > 1.5) {
+		let cone = clamp(dot(-l.dir_intensity.xyz, s.axis) * l.spot_area.x + l.spot_area.y, 0.0, 1.0);
+		s.weight = s.weight * eval_spot_cookie(l, pos) * (cone * cone);
+	}
+	s.radius = l.spot_area.w;
+	s.one_minus_cos = 2.0;
+	if (s.center > s.radius) {
+		// The smallest sine a sphere is sampled with, minSphereLightSine.
+		let sin_max = max(s.radius / s.center, 1e-6);
+		s.radius = sin_max * s.center;
+		s.one_minus_cos = sin_max * sin_max / (1.0 + sqrt(max(1.0 - sin_max * sin_max, 0.0)));
+	}
+	s.lit = (s.weight.x > 0.0 || s.weight.y > 0.0 || s.weight.z > 0.0) && s.radius * s.radius > 1e-36;
+	return s;
+}
+
 // sample_sphere_light is sampleSphereLight: a direction uniform over the cone the sphere of point or spot light l fills, or over all directions from inside it.
 fn sample_sphere_light(l: RQLight, pos: vec3<f32>, rng: ptr<function, u32>) -> ShapedSample {
 	var res: ShapedSample;
 	let u1 = rng_f32(rng);
 	let u2 = rng_f32(rng);
-	let delta = l.pos_kind.xyz - pos;
-	let center = length(delta);
-	var axis = vec3<f32>(0.0, 1.0, 0.0);
-	if (center > 0.0) {
-		axis = delta / center;
-	}
-	var weight = vec3<f32>(range_window(center, l.color_range.w));
-	if (l.pos_kind.w > 1.5) {
-		let cone = clamp(dot(-l.dir_intensity.xyz, axis) * l.spot_area.x + l.spot_area.y, 0.0, 1.0);
-		weight = weight * eval_spot_cookie(l, pos) * (cone * cone);
-	}
-	var radius = l.spot_area.w;
-	let outside = center > radius;
-	var one_minus_cos = 2.0;
-	if (outside) {
-		// The smallest sine a sphere is sampled with, minSphereLightSine.
-		let sin_max = max(radius / center, 1e-6);
-		radius = sin_max * center;
-		one_minus_cos = sin_max * sin_max / (1.0 + sqrt(max(1.0 - sin_max * sin_max, 0.0)));
-	}
-	let r2 = radius * radius;
-	if (!(weight.x > 0.0 || weight.y > 0.0 || weight.z > 0.0) || !(r2 > 1e-36)) {
+	let view = view_sphere_light(l, pos);
+	if (!view.lit) {
 		return res;
 	}
-	// The radiance, intensity / (pi * radius^2), over the density of the direction, 1 / (2 * pi * one_minus_cos).
-	res.weight = weight * (2.0 * one_minus_cos / r2);
+	let axis = view.axis;
+	let center = view.center;
+	let one_minus_cos = view.one_minus_cos;
+	let outside = one_minus_cos < 2.0;
+	let r2 = view.radius * view.radius;
+	// The radiance, intensity / (pi * radius^2), over the density of the direction.
+	res.pdf = 1.0 / (2.0 * RQ_PI * one_minus_cos);
+	res.weight = view.weight * (2.0 * one_minus_cos / r2);
 	let delta_cos = u1 * one_minus_cos;
 	let cos_t = 1.0 - delta_cos;
 	let sin_t = sqrt(max(delta_cos * (2.0 - delta_cos), 0.0));
@@ -2278,6 +2094,7 @@ fn sample_spread_light(l: RQLight, pos: vec3<f32>, rng: ptr<function, u32>) -> S
 		return res;
 	}
 	res.weight = vec3<f32>(win * cos_emit * (region / light_area) / max(dist_sq, 1e-4));
+	res.pdf = dist_sq / (region * cos_emit);
 	return res;
 }
 
@@ -2942,658 +2759,6 @@ fn trace_camera_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `
 
-// rqCameraFullWGSL runs the complete camera path-tracing loop (primary rays, metallic-roughness
-// PBR direct lighting, multi-bounce GGX/diffuse indirect transport, emissives, spot cookies, and
-// sky) on the GPU in large compute dispatches with zero per-bounce host round trips.
-const rqCameraFullWGSL = rqCommonWGSL + render3d.PBRReflectWGSL + `
-fn cam_power_heuristic(pa: f32, pb: f32) -> f32 {
-	let a2 = pa * pa;
-	let d = a2 + pb * pb;
-	if (!(d > 0.0)) {
-		return 0.0;
-	}
-	return a2 / d;
-}
-
-fn cam_eval_sky_bg(dir: vec3<f32>) -> vec3<f32> {
-	if ((params.extra.y & 32u) == 0u) {
-		return vec3<f32>(0.0);
-	}
-	var sky_col = params.sky_solid.xyz;
-	if ((params.extra.y & 8u) != 0u) {
-		sky_col = sample_sky_cube(dir);
-	} else if ((params.extra.y & 4u) != 0u) {
-		let rdir = vec3<f32>(
-			dot(params.sky_rot0.xyz, dir),
-			dot(params.sky_rot1.xyz, dir),
-			dot(params.sky_rot2.xyz, dir),
-		);
-		let y = clamp(rdir.y, -1.0, 1.0);
-		if (y >= 0.0) {
-			sky_col = mix(params.sky_solid.xyz, params.sky_zenith.xyz, sqrt(y));
-		} else {
-			sky_col = mix(params.sky_solid.xyz, params.sky_ground.xyz, sqrt(-y));
-		}
-	}
-	return sky_col * work[4].w;
-}
-
-fn cam_transform_point_inv_vp(p: vec3<f32>) -> vec3<f32> {
-	let c = work[0] * p.x + work[1] * p.y + work[2] * p.z + work[3];
-	if (abs(c.w) > 1e-12) {
-		return c.xyz / c.w;
-	}
-	return c.xyz;
-}
-
-fn cam_ggx_alpha(roughness: f32) -> f32 {
-	let r = clamp(roughness, 0.045, 1.0);
-	return r * r;
-}
-
-fn cam_ggx_reflect_pdf(ndoth: f32, ndotv: f32, alpha: f32) -> f32 {
-	let a2 = alpha * alpha;
-	let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-	let d = a2 / (RQ_PI * denom * denom);
-	let nv = max(ndotv, 1e-4);
-	let g1 = 2.0 * nv / (nv + sqrt(a2 + (1.0 - a2) * nv * nv));
-	return d * g1 / (4.0 * nv);
-}
-
-fn cam_pdf_reflect(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, p_diff: f32, p_spec: f32, alpha: f32) -> f32 {
-	let ndotl = dot(n, l);
-	let ndotv = dot(n, v);
-	if (ndotl <= 0.0 || ndotv <= 0.0) {
-		return 0.0;
-	}
-	var pdf = p_diff * ndotl * RQ_INV_PI;
-	if (p_spec > 0.0) {
-		let h_raw = v + l;
-		let h_len2 = dot(h_raw, h_raw);
-		if (h_len2 > 1e-12) {
-			let ndoth = max(dot(n, h_raw / sqrt(h_len2)), 0.0);
-			pdf = pdf + p_spec * cam_ggx_reflect_pdf(ndoth, ndotv, alpha);
-		}
-	}
-	return pdf;
-}
-
-fn cam_sample_ggx_vndf(n: vec3<f32>, v: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
-	let basis = build_basis(n);
-	let t = basis[0];
-	let b = basis[1];
-	let lv = vec3<f32>(dot(v, t), dot(v, b), dot(v, n));
-	let vh = safe_norm(vec3<f32>(alpha * lv.x, alpha * lv.y, lv.z), vec3<f32>(0.0, 0.0, 1.0));
-	let lensq = vh.x * vh.x + vh.y * vh.y;
-	var t1 = vec3<f32>(1.0, 0.0, 0.0);
-	if (lensq > 1e-12) {
-		let inv_l = 1.0 / sqrt(lensq);
-		t1 = vec3<f32>(-vh.y * inv_l, vh.x * inv_l, 0.0);
-	}
-	let t2 = cross(vh, t1);
-	let r = sqrt(max(u1, 0.0));
-	let phi = 2.0 * RQ_PI * u2;
-	let p1 = r * cos(phi);
-	var p2 = r * sin(phi);
-	let s = 0.5 * (1.0 + vh.z);
-	p2 = (1.0 - s) * sqrt(max(1.0 - p1 * p1, 0.0)) + s * p2;
-	let nh = t1 * p1 + t2 * p2 + vh * sqrt(max(1.0 - p1 * p1 - p2 * p2, 0.0));
-	let ne = safe_norm(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 1e-6)), vec3<f32>(0.0, 0.0, 1.0));
-	return safe_norm(t * ne.x + b * ne.y + n * ne.z, n);
-}
-
-struct CamSurface {
-	base: vec3<f32>,
-	metallic: f32,
-	roughness: f32,
-	alpha: f32,
-	occlusion: f32,
-	p_diff: f32,
-	p_spec: f32,
-	unlit: u32,
-}
-
-fn cam_eval_surface(tri: RQTri, bary: vec2<f32>, ndotv_in: f32) -> CamSurface {
-	var cs: CamSurface;
-	cs.occlusion = 1.0;
-	let mi = tri.meta.y;
-	if (mi == RQ_NONE_U32) {
-		return cs;
-	}
-	let mb = mi * 6u;
-	let uv_tr = bitcast<vec4<f32>>(materials_aux[mb + 2u]);
-	let info = materials_aux[mb + 3u];
-	let base_met = bitcast<vec4<f32>>(materials_aux[mb + 4u]);
-	let extra_m = materials_aux[mb + 5u];
-
-	var base = base_met.xyz;
-	if (info.x != RQ_NONE_U32) {
-		let s = sample_tri_srgb(tri, bary, uv_tr, info.x, info.z & 255u);
-		base = base * s.xyz;
-	}
-	if (tri.meta.z != RQ_NONE_U32) {
-		let vc = eval_tri_vcolor(tri, bary);
-		base = vec3<f32>(
-			non_neg_f32(base.x * non_neg_f32(vc.x)),
-			non_neg_f32(base.y * non_neg_f32(vc.y)),
-			non_neg_f32(base.z * non_neg_f32(vc.z)),
-		);
-	}
-	cs.base = vec3<f32>(non_neg_f32(base.x), non_neg_f32(base.y), non_neg_f32(base.z));
-	cs.unlit = (info.w >> 3u) & 1u;
-
-	var metallic = base_met.w;
-	var roughness = bitcast<f32>(extra_m.x);
-	if (extra_m.z != RQ_NONE_U32) {
-		let mr = sample_tri_linear(tri, bary, uv_tr, extra_m.z, (info.z >> 16u) & 255u);
-		roughness = roughness * mr.y;
-		metallic = metallic * mr.z;
-	}
-	metallic = clamp(metallic, 0.0, 1.0);
-	roughness = clamp(roughness, 0.0, 1.0);
-	cs.metallic = metallic;
-	cs.roughness = roughness;
-	cs.alpha = cam_ggx_alpha(roughness);
-
-	if (extra_m.w != RQ_NONE_U32) {
-		let occ_str = bitcast<f32>(extra_m.y);
-		if (occ_str > 0.0) {
-			let occ_r = sample_tri_linear(tri, bary, uv_tr, extra_m.w, (info.z >> 24u) & 255u).x;
-			cs.occlusion = 1.0 + occ_str * (occ_r - 1.0);
-		}
-	}
-
-	let ndotv = clamp(ndotv_in, 1e-4, 1.0);
-	let f0 = mix(vec3<f32>(0.04, 0.04, 0.04), cs.base, metallic);
-	let t = clamp(1.0 - ndotv, 0.0, 1.0);
-	let t2 = t * t;
-	let fv = luminance3(f0 + (vec3<f32>(1.0) - f0) * (t2 * t2 * t));
-	let base_lum = max(luminance3(cs.base), 0.0);
-	let w_spec = fv;
-	let w_diff = (1.0 - metallic) * base_lum * (1.0 - fv);
-	let w_sum = w_spec + w_diff;
-	if (w_sum > 1e-8) {
-		cs.p_diff = w_diff / w_sum;
-		cs.p_spec = w_spec / w_sum;
-	}
-	return cs;
-}
-
-fn cam_area_lights_along(orig: vec3<f32>, ray_dir: vec3<f32>, t_max: f32, bsdf_pdf: f32) -> vec3<f32> {
-	var total = vec3<f32>(0.0);
-	let n_lights = params.counts.w;
-	for (var i = 0u; i < n_lights; i = i + 1u) {
-		let l = lights[i];
-		let intensity = l.dir_intensity.w;
-		if (intensity <= 0.0) {
-			continue;
-		}
-		let kind = u32(l.pos_kind.w + 0.5);
-		if (kind != 3u) {
-			continue;
-		}
-		let w = l.spot_area.z;
-		let h = l.spot_area.w;
-		if (w <= 0.0 || h <= 0.0) {
-			continue;
-		}
-		let ldir = l.dir_intensity.xyz;
-		let cos_emit = -dot(ldir, ray_dir);
-		if (cos_emit <= 1e-6) {
-			continue;
-		}
-		let t = dot(l.pos_kind.xyz - orig, ldir) / dot(ldir, ray_dir);
-		if (!(t > RQ_SHADOW_TMIN) || t >= t_max) {
-			continue;
-		}
-		let hit_p = orig + ray_dir * t;
-		let rel = hit_p - l.pos_kind.xyz;
-		let right = l.right_shape.xyz;
-		let up = cross(right, ldir);
-		let u = dot(rel, right);
-		let v = dot(rel, up);
-		let half_w = 0.5 * w;
-		let half_h = 0.5 * h;
-		let is_disk = l.right_shape.w > 0.5;
-		if (is_disk) {
-			let dx = u / half_w;
-			let dy = v / half_h;
-			if (dx * dx + dy * dy > 1.0) {
-				continue;
-			}
-		} else if (abs(u) > half_w || abs(v) > half_h) {
-			continue;
-		}
-		var win = 1.0;
-		let range = l.color_range.w;
-		if (range > 0.0) {
-			let o = orig - l.pos_kind.xyz;
-			var cu = dot(o, right);
-			var cv = dot(o, up);
-			if (is_disk) {
-				let dx = cu / half_w;
-				let dy = cv / half_h;
-				let q2 = dx * dx + dy * dy;
-				if (q2 > 1.0) {
-					let invq = 1.0 / sqrt(q2);
-					cu = cu * invq;
-					cv = cv * invq;
-				}
-			} else {
-				cu = clamp(cu, -half_w, half_w);
-				cv = clamp(cv, -half_h, half_h);
-			}
-			let closest = l.pos_kind.xyz + right * cu + up * cv;
-			let ratio = length(closest - orig) / range;
-			let r2 = ratio * ratio;
-			let wf = clamp(1.0 - r2 * r2, 0.0, 1.0);
-			win = wf * wf;
-		}
-		let area = select(w * h, 0.25 * RQ_PI * w * h, is_disk);
-		var mis_w = 1.0;
-		if (bsdf_pdf > 0.0) {
-			let light_pdf = (t * t) / (area * cos_emit);
-			mis_w = cam_power_heuristic(bsdf_pdf, light_pdf);
-		}
-		total = total + l.color_range.xyz * (intensity / area * win * mis_w);
-	}
-	return total;
-}
-
-fn cam_direct_light(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, v: vec3<f32>, cs: CamSurface, mis: bool, rng: ptr<function, u32>) -> vec3<f32> {
-	if (dot(n, v) <= 0.0) {
-		return vec3<f32>(0.0);
-	}
-	var total = vec3<f32>(0.0);
-	let orig = pos + fn_v * RQ_NORMAL_BIAS;
-	let n_lights = params.counts.w;
-	for (var i = 0u; i < n_lights; i = i + 1u) {
-		let l = lights[i];
-		let intensity = l.dir_intensity.w;
-		if (intensity <= 0.0) {
-			continue;
-		}
-		let kind = u32(l.pos_kind.w + 0.5);
-		if (kind == 3u) {
-			let u = 2.0 * rng_f32(rng) - 1.0;
-			let vv = 2.0 * rng_f32(rng) - 1.0;
-			let w = l.spot_area.z;
-			let h = l.spot_area.w;
-			if (w <= 0.0 || h <= 0.0) {
-				continue;
-			}
-			let ldir = l.dir_intensity.xyz;
-			let right = l.right_shape.xyz;
-			let up = cross(right, ldir);
-			let rel = pos - l.pos_kind.xyz;
-			if (dot(rel, ldir) <= 0.0) {
-				continue;
-			}
-			let half_w = 0.5 * w;
-			let half_h = 0.5 * h;
-			let is_disk = l.right_shape.w > 0.5;
-			var win = 1.0;
-			let range = l.color_range.w;
-			if (range > 0.0) {
-				var ca = dot(rel, right);
-				var cb = dot(rel, up);
-				if (is_disk) {
-					let dx = ca / half_w;
-					let dy = cb / half_h;
-					let q2 = dx * dx + dy * dy;
-					if (q2 > 1.0) {
-						let invq = 1.0 / sqrt(q2);
-						ca = ca * invq;
-						cb = cb * invq;
-					}
-				} else {
-					ca = clamp(ca, -half_w, half_w);
-					cb = clamp(cb, -half_h, half_h);
-				}
-				let closest = l.pos_kind.xyz + right * ca + up * cb;
-				let d = length(closest - pos);
-				let ratio = d / range;
-				let r2 = ratio * ratio;
-				let wf = clamp(1.0 - r2 * r2, 0.0, 1.0);
-				win = wf * wf;
-				if (win <= 0.0) {
-					continue;
-				}
-			}
-			var a = u * half_w;
-			var b = vv * half_h;
-			if (is_disk && (u != 0.0 || vv != 0.0)) {
-				var r_d = 0.0;
-				var phi_d = 0.0;
-				if (abs(u) > abs(vv)) {
-					r_d = u;
-					phi_d = (RQ_PI * 0.25) * (vv / u);
-				} else {
-					r_d = vv;
-					phi_d = (RQ_PI * 0.5) - (RQ_PI * 0.25) * (u / vv);
-				}
-				a = r_d * cos(phi_d) * half_w;
-				b = r_d * sin(phi_d) * half_h;
-			}
-			let qpt = l.pos_kind.xyz + right * a + up * b;
-			let delta = qpt - pos;
-			let dist_sq = dot(delta, delta);
-			if (dist_sq <= 1e-12) {
-				continue;
-			}
-			let dist = sqrt(dist_sq);
-			let to_light = delta / dist;
-			let cos_emit = -dot(ldir, to_light);
-			let ndotl = dot(n, to_light);
-			if (cos_emit <= 0.0 || ndotl <= 0.0 || dot(to_light, fn_v) <= 0.0) {
-				continue;
-			}
-			if (trace_occluded(orig, to_light, RQ_SHADOW_TMIN, max(dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN))) {
-				continue;
-			}
-			let area = select(w * h, 0.25 * RQ_PI * w * h, is_disk);
-			let light_pdf = dist_sq / (area * cos_emit);
-			var mis_w = 1.0;
-			if (mis) {
-				let bsdf_pdf = cam_pdf_reflect(n, v, to_light, cs.p_diff, cs.p_spec, cs.alpha);
-				mis_w = cam_power_heuristic(light_pdf, bsdf_pdf);
-			}
-			let f = pbr_brdf(n, v, to_light, cs.base, cs.metallic, cs.roughness);
-			let k = intensity * win * ndotl * cos_emit / max(dist_sq, 1e-4) * mis_w;
-			total = total + f * l.color_range.xyz * k;
-			continue;
-		}
-		var to_light = vec3<f32>(0.0);
-		var atten = 1.0;
-		var max_t = 1e20;
-		if (kind == 0u) {
-			if (l.spot_area.z > 0.0) {
-				let u1 = rng_f32(rng);
-				let u2 = rng_f32(rng);
-				let axis = -l.dir_intensity.xyz;
-				let cos_max = cos(0.5 * min(l.spot_area.z, RQ_PI));
-				let cos_t = 1.0 - u1 * (1.0 - cos_max);
-				let sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
-				let phi = 2.0 * RQ_PI * u2;
-				let basis = build_basis(axis);
-				to_light = safe_norm(basis[0] * (sin_t * cos(phi)) + basis[1] * (sin_t * sin(phi)) + axis * cos_t, axis);
-			} else {
-				to_light = -l.dir_intensity.xyz;
-			}
-		} else {
-			let delta = l.pos_kind.xyz - pos;
-			let dist_sq = dot(delta, delta);
-			if (dist_sq <= 1e-12) {
-				continue;
-			}
-			let dist = sqrt(dist_sq);
-			to_light = delta / dist;
-			atten = point_atten(dist_sq, l.color_range.w);
-			if (kind == 2u) {
-				let cd = dot(-l.dir_intensity.xyz, to_light);
-				let cone = clamp(cd * l.spot_area.x + l.spot_area.y, 0.0, 1.0);
-				atten = atten * cone * cone;
-			}
-			if (atten <= 0.0) {
-				continue;
-			}
-			max_t = max(dist - RQ_NORMAL_BIAS, RQ_SHADOW_TMIN);
-		}
-		let ndotl = dot(n, to_light);
-		if (ndotl <= 0.0 || dot(to_light, fn_v) <= 0.0) {
-			continue;
-		}
-		var cookie = vec3<f32>(1.0);
-		if (kind == 2u) {
-			cookie = eval_spot_cookie(l, pos);
-			if (!(cookie.x > 0.0 || cookie.y > 0.0 || cookie.z > 0.0)) {
-				continue;
-			}
-		}
-		if (trace_occluded(orig, to_light, RQ_SHADOW_TMIN, max_t)) {
-			continue;
-		}
-		let f = pbr_brdf(n, v, to_light, cs.base, cs.metallic, cs.roughness);
-		total = total + f * l.color_range.xyz * cookie * (intensity * atten * ndotl);
-	}
-
-	let em_count = params.extra.x;
-	if (em_count > 0u) {
-		let u = rng_f32(rng);
-		var lo = 0u;
-		var hi = em_count - 1u;
-		while (lo < hi) {
-			let mid = (lo + hi) >> 1u;
-			if (emissives[mid].y < u) {
-				lo = mid + 1u;
-			} else {
-				hi = mid;
-			}
-		}
-		let et = emissives[lo];
-		let tri = tris[u32(et.x + 0.5)];
-		let su0 = sqrt(rng_f32(rng));
-		let b1 = rng_f32(rng) * su0;
-		let b2 = su0 - b1;
-		let qpt = tri.v0_u0.xyz + tri.e1_v0.xyz * b1 + tri.e2_area.xyz * b2;
-		let delta = qpt - pos;
-		let dist_sq = dot(delta, delta);
-		if (dist_sq >= 1e-6) {
-			let dist = sqrt(dist_sq);
-			let ldir = delta / dist;
-			let ndotl = dot(n, ldir);
-			var cos_emit = -dot(tri.fn_v2.xyz, ldir);
-			if ((tri.meta.x & 1u) != 0u) {
-				cos_emit = abs(cos_emit);
-			}
-			if (ndotl > 0.0 && dot(ldir, fn_v) > 0.0 && cos_emit > 0.0) {
-				let max_t = dist - RQ_NORMAL_BIAS * 2.0;
-				var occluded = false;
-				if (max_t > RQ_SHADOW_TMIN) {
-					occluded = trace_occluded(orig, ldir, RQ_SHADOW_TMIN, max_t);
-				}
-				if (!occluded) {
-					let pdf_a = max(et.z, 1e-12);
-					let light_pdf = pdf_a * dist_sq / cos_emit;
-					var mis_w = 1.0;
-					if (mis) {
-						let bsdf_pdf = cam_pdf_reflect(n, v, ldir, cs.p_diff, cs.p_spec, cs.alpha);
-						mis_w = cam_power_heuristic(light_pdf, bsdf_pdf);
-					}
-					let f = pbr_brdf(n, v, ldir, cs.base, cs.metallic, cs.roughness);
-					let k = ndotl * cos_emit / max(dist_sq, 1e-4) / pdf_a * mis_w;
-					let em = eval_tri_emissive(tri, vec2<f32>(b1, b2)) * k;
-					total = total + clamp_rad(f * em, RQ_MAX_SAMPLE_CLAMP);
-				}
-			}
-		}
-	}
-	return total;
-}
-
-@compute @workgroup_size(64)
-fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let idx = gid.y * params.extra.w + gid.x;
-	if (idx >= params.counts.x) {
-		return;
-	}
-	let img_w = u32(work[4].x + 0.5);
-	let fw = work[4].x;
-	let fh = work[4].y;
-	let start_px = bitcast<u32>(work[4].z);
-	let pixel = start_px + idx;
-	let px = pixel % img_w;
-	let py = pixel / img_w;
-	let n_samples = params.counts.y;
-	let max_bounces = params.counts.z;
-	let direct_only = (params.extra.y & 64u) != 0u;
-	let sky_lights = (params.extra.y & 2u) != 0u || params.ambient.x != 0.0 || params.ambient.y != 0.0 || params.ambient.z != 0.0;
-	let inv_em_flux = work[5].x;
-
-	var sum = vec3<f32>(0.0);
-	for (var s = 0u; s < n_samples; s = s + 1u) {
-		var rng = rng_init(params.extra.z, pixel, s);
-		let jx = rng_f32(&rng);
-		let jy = rng_f32(&rng);
-		let ndc_x = 2.0 * (f32(px) + jx) / fw - 1.0;
-		let ndc_y = 1.0 - 2.0 * (f32(py) + jy) / fh;
-		let near_pt = cam_transform_point_inv_vp(vec3<f32>(ndc_x, ndc_y, 0.0));
-		let far_pt = cam_transform_point_inv_vp(vec3<f32>(ndc_x, ndc_y, 1.0));
-		let raw_dir = far_pt - near_pt;
-		let d_len2 = dot(raw_dir, raw_dir);
-		if (!(d_len2 > 0.0)) {
-			continue;
-		}
-		var orig = near_pt;
-		var dir = raw_dir / sqrt(d_len2);
-		var radiance = vec3<f32>(0.0);
-		var throughput = vec3<f32>(1.0);
-		var bsdf_pdf = 0.0;
-		var diffused = false;
-
-		for (var depth = 0u; ; depth = depth + 1u) {
-			let t_min = select(RQ_SHADOW_TMIN, 0.0, depth == 0u);
-			let h = trace_closest(orig, dir, t_min, 1e20, 0x01u);
-			if (depth > 0u) {
-				let t_max = select(1e20, h.t, h.kind != RAY_QUERY_INTERSECTION_NONE);
-				let area_c = cam_area_lights_along(orig, dir, t_max, bsdf_pdf);
-				var ac = throughput * area_c;
-				if (diffused) {
-					ac = clamp_rad(ac, RQ_MAX_INDIRECT_CLAMP);
-				}
-				radiance = radiance + ac;
-			}
-			if (h.kind == RAY_QUERY_INTERSECTION_NONE) {
-				if (depth == 0u) {
-					radiance = cam_eval_sky_bg(dir);
-				} else {
-					var sc = throughput * eval_sky(dir);
-					if (diffused) {
-						sc = clamp_rad(sc, RQ_MAX_INDIRECT_CLAMP);
-					}
-					radiance = radiance + sc;
-				}
-				break;
-			}
-			let tri = tris[h.instance_custom_data + h.primitive_index];
-			let hit_pos = orig + dir * h.t;
-			let v = -dir;
-			let norms = hit_normals(tri, h.barycentrics, dir);
-			var n = norms[0];
-			let fn_v = norms[1];
-			if (dot(n, v) <= 0.0) {
-				n = fn_v;
-			}
-			let cs = cam_eval_surface(tri, h.barycentrics, dot(n, v));
-			if (cs.unlit != 0u) {
-				if (!diffused) {
-					let uc = throughput * (cs.base + eval_tri_emissive(tri, h.barycentrics));
-					radiance = radiance + uc;
-				}
-				break;
-			}
-			let back_face = dot(tri.fn_v2.xyz, dir) > 0.0;
-			let dbl = (tri.meta.x & 1u) != 0u;
-			if (!back_face || dbl) {
-				let em = eval_tri_emissive(tri, h.barycentrics);
-				if (em.x > 0.0 || em.y > 0.0 || em.z > 0.0) {
-					var em_c = em;
-					if (depth > 0u && bsdf_pdf > 0.0 && inv_em_flux > 0.0) {
-						let mi = tri.meta.y;
-						let mat_em = bitcast<vec4<f32>>(materials_aux[mi * 6u + 1u]).xyz;
-						let lum = luminance3(mat_em);
-						let cos_e = abs(dot(tri.fn_v2.xyz, dir));
-						if (lum > 1e-6 && tri.e2_area.w > 1e-8 && cos_e > 1e-6) {
-							let em_pdf = lum * inv_em_flux * (h.t * h.t) / cos_e;
-							em_c = em_c * cam_power_heuristic(bsdf_pdf, em_pdf);
-						}
-					}
-					var ec = throughput * em_c;
-					if (diffused) {
-						ec = clamp_rad(ec, RQ_MAX_INDIRECT_CLAMP);
-					}
-					radiance = radiance + ec;
-				}
-			}
-
-			let last = depth >= max_bounces;
-			let dl = cam_direct_light(hit_pos, n, fn_v, v, cs, !last, &rng);
-			var dlc = throughput * dl;
-			if (diffused) {
-				dlc = clamp_rad(dlc, RQ_MAX_INDIRECT_CLAMP);
-			}
-			radiance = radiance + dlc;
-
-			if (last) {
-				if (direct_only && sky_lights && (cs.p_diff + cs.p_spec) > 0.0) {
-					let u0 = rng_f32(&rng);
-					let u1 = rng_f32(&rng);
-					let u2 = rng_f32(&rng);
-					var next_l = vec3<f32>(0.0);
-					var lobe_diff = false;
-					if (u0 < cs.p_diff) {
-						next_l = sample_cosine_hemi(n, u1, u2);
-						lobe_diff = true;
-					} else {
-						let h_vec = cam_sample_ggx_vndf(n, v, cs.alpha, u1, u2);
-						next_l = safe_norm(h_vec * (2.0 * dot(v, h_vec)) - v, n);
-					}
-					let ndotl = dot(n, next_l);
-					if (ndotl > 0.0 && dot(next_l, fn_v) > 0.0) {
-						let pdf = cam_pdf_reflect(n, v, next_l, cs.p_diff, cs.p_spec, cs.alpha);
-						if (pdf > 0.0 && !trace_occluded(hit_pos + fn_v * RQ_NORMAL_BIAS, next_l, RQ_SHADOW_TMIN, 1e20)) {
-							let f = pbr_brdf(n, v, next_l, cs.base, cs.metallic, cs.roughness);
-							var sc = throughput * f * (ndotl / pdf * cs.occlusion) * eval_sky(next_l);
-							if (diffused || lobe_diff) {
-								sc = clamp_rad(sc, RQ_MAX_INDIRECT_CLAMP);
-							}
-							radiance = radiance + sc;
-						}
-					}
-				}
-				break;
-			}
-
-			if ((cs.p_diff + cs.p_spec) <= 0.0) {
-				break;
-			}
-			let u0 = rng_f32(&rng);
-			let u1 = rng_f32(&rng);
-			let u2 = rng_f32(&rng);
-			var next_l = vec3<f32>(0.0);
-			var lobe_diff = false;
-			if (u0 < cs.p_diff) {
-				next_l = sample_cosine_hemi(n, u1, u2);
-				lobe_diff = true;
-			} else {
-				let h_vec = cam_sample_ggx_vndf(n, v, cs.alpha, u1, u2);
-				next_l = safe_norm(h_vec * (2.0 * dot(v, h_vec)) - v, n);
-			}
-			let ndotl = dot(n, next_l);
-			if (ndotl <= 0.0 || dot(next_l, fn_v) <= 0.0) {
-				break;
-			}
-			let pdf = cam_pdf_reflect(n, v, next_l, cs.p_diff, cs.p_spec, cs.alpha);
-			if (!(pdf > 0.0)) {
-				break;
-			}
-			let f = pbr_brdf(n, v, next_l, cs.base, cs.metallic, cs.roughness);
-			throughput = throughput * f * (ndotl / pdf * cs.occlusion);
-			diffused = diffused || lobe_diff;
-			if (throughput.x < 1e-4 && throughput.y < 1e-4 && throughput.z < 1e-4) {
-				break;
-			}
-			orig = hit_pos + fn_v * RQ_NORMAL_BIAS;
-			dir = next_l;
-			bsdf_pdf = pdf;
-		}
-		sum = sum + radiance;
-	}
-	let inv_s = 1.0 / f32(max(n_samples, 1u));
-	output[idx] = vec4<f32>(sum * inv_s, 1.0);
-}
-`
-
 // --- Compute Dispatch Helper ---
 
 type rqDispatchSpec struct {
@@ -3955,6 +3120,7 @@ func probeValidityRayQuery(sc *rqScene, positions []math3d.Vec3, nRays int, wall
 
 // --- 4. RenderCamera GPU RayQuery (Full Compute Fast Path + Sharded Double-Buffered Wavefront) ---
 
+// renderCameraRayQuery renders out with dev's ray queries and reports false, leaving out.Pix unset, when opts.HardwareWholePaths leaves the scene to the CPU.
 func (rt *rayTracer) renderCameraRayQuery(
 	out *CameraImage,
 	inv math3d.Mat4,
@@ -3963,53 +3129,34 @@ func (rt *rayTracer) renderCameraRayQuery(
 	dev *gpu.Device,
 	wait func(),
 	lastErr func() error,
-) error {
-	// The CPU fallbacks below render one pixel at a time on this goroutine, so one recorder serves them; each lane below records with its own, as lanes interleave pixels.
-	cpu := rt.recording()
-	if len(rt.tris) == 0 {
-		// Empty geometry: shade sky directly on CPU without constructing an empty BLAS.
-		for y := range out.Height {
-			for x := range out.Width {
-				out.Pix[y*out.Width+x] = cpu.renderPixel(inv, x, y, opts, lens, nil)
-			}
-		}
-		return nil
-	}
-	if len(out.Pix) == 0 {
-		return nil
-	}
-	if rt.canUseFullRayQueryCamera(opts, lens) {
-		used, err := rt.renderCameraFullRayQuery(out, inv, opts, lens, dev, wait, lastErr)
-		if err != nil {
-			return err
-		}
-		if used {
-			return nil
-		}
-	}
-	return rt.renderCameraWavefrontRayQuery(out, inv, opts, lens, dev, wait, lastErr)
-}
-
-// renderCameraFullRayQuery runs the entire per-pixel path-tracing loop on the GPU compute
-// shader with zero per-bounce host round trips. It returns (false, nil) if scene buffers exceed
-// device storage limits so the caller can fall back to renderCameraWavefrontRayQuery.
-func (rt *rayTracer) renderCameraFullRayQuery(
-	out *CameraImage,
-	inv math3d.Mat4,
-	opts CameraRenderOptions,
-	lens *cameraLens,
-	dev *gpu.Device,
-	wait func(),
-	lastErr func() error,
 ) (bool, error) {
-	sc, err := buildRayQuerySceneWithMode(dev, wait, lastErr, rt, rqSceneCameraFull)
-	if err != nil {
-		if errors.Is(err, errRQStorageBudget) {
-			return false, nil
-		}
-		return false, err
+	if len(out.Pix) == 0 {
+		return true, nil
 	}
-	if sc == nil {
+	if len(rt.tris) == 0 && opts.HardwareWholePaths && rt.bvh.curves == nil && rt.media == nil {
+		// Only the sky is left, which costs the CPU next to nothing. It is no fallback, so a clip that starts empty keeps its device.
+		return false, nil
+	}
+	out.FallbackReason = rt.rayQueryCameraFallbackReason(opts, lens)
+	if out.FallbackReason == "" {
+		used, err := rt.renderCameraFullRayQuery(out, inv, opts, lens, dev, wait, lastErr)
+		switch {
+		case err != nil && opts.HardwareWholePaths:
+			// The CPU can still draw the scene that this driver cannot compile or run the shader for.
+			out.FallbackReason = "the GPU failed: " + err.Error()
+			out.HardwareReadbacks = 0
+		case err != nil || used:
+			return used, err
+		default:
+			out.FallbackReason = "the scene does not fit the GPU's storage buffers"
+		}
+	}
+	if opts.HardwareWholePaths {
+		return false, nil
+	}
+	rt.readyHost()
+	if len(rt.tris) == 0 {
+		// Empty geometry: shade sky directly on CPU without constructing an empty BLAS. One pixel at a time on this goroutine, so one recorder serves them; each lane of a wavefront records with its own, as lanes interleave pixels.
 		cpu := rt.recording()
 		for y := range out.Height {
 			for x := range out.Width {
@@ -4018,168 +3165,7 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 		}
 		return true, nil
 	}
-	defer sc.Close()
-
-	mod, err := gpu.CompileWGSL(rqCameraFullWGSL)
-	if err != nil {
-		return false, fmt.Errorf("lightbake: rayquery full camera shader: %w", err)
-	}
-	layout, err := dev.CreateBindGroupLayout(nil, []gpu.BindGroupLayoutEntry{
-		{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingAccelerationStructure},
-		{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-		{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-		{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-	})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = layout.Close() }()
-
-	pipe, err := dev.CreateComputePipeline(nil, gpu.ComputePipelineDesc{
-		Label:   "lightbake.rq.camera.full",
-		Compute: gpu.ShaderStage{Module: mod, EntryPoint: "render_camera_full"},
-		Layouts: []*gpu.BindGroupLayout{layout},
-	})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = pipe.Close() }()
-
-	totalPixels := len(out.Pix)
-	maxItems := rqMaxWorkItems(dev, 16, 16)
-	sampleChunk := max(rqCamFullSampleBudget/max(opts.Samples, 1), rqWorkgroupSize)
-	chunkCap := min(totalPixels, maxItems, sampleChunk)
-	if chunkCap <= 0 {
-		chunkCap = 1
-	}
-
-	paramBuf, err := dev.CreateBuffer(nil, gpu.BufferDesc{
-		Label: "lightbake.rq.camera.full.params",
-		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
-		Size:  rqParamsSize,
-	})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = paramBuf.Close() }()
-
-	const camWorkSize = 6 * 16 // invVP (4 vec4s) + dims/start/skyBgScale + invEmFlux
-	workBuf, err := dev.CreateBuffer(nil, gpu.BufferDesc{
-		Label: "lightbake.rq.camera.full.work",
-		Usage: gpu.UsageStorage | gpu.UsageCopyDst,
-		Size:  camWorkSize,
-	})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = workBuf.Close() }()
-
-	outBuf, err := dev.CreateBuffer(nil, gpu.BufferDesc{
-		Label: "lightbake.rq.camera.full.out",
-		Usage: gpu.UsageStorage | gpu.UsageCopySrc,
-		Size:  uint64(chunkCap) * 16,
-	})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = outBuf.Close() }()
-
-	bg, err := dev.CreateBindGroup(nil, layout, []gpu.BindGroupEntry{
-		{Binding: 0, TLAS: sc.tlas},
-		{Binding: 1, Buffer: paramBuf},
-		{Binding: 2, Buffer: sc.triBuf},
-		{Binding: 3, Buffer: sc.lightBuf},
-		{Binding: 4, Buffer: sc.emissiveBuf},
-		{Binding: 5, Buffer: workBuf},
-		{Binding: 6, Buffer: outBuf},
-		{Binding: 7, Buffer: sc.texBuf},
-		{Binding: 8, Buffer: sc.skyCubeBuf},
-		{Binding: 9, Buffer: sc.matAuxBuf},
-	})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = bg.Close() }()
-
-	var flags uint32
-	if sc.hasAlphaMasks {
-		flags |= rqFlagHasAlphaMasks
-	}
-	if opts.DirectOnly {
-		flags |= rqFlagDirectOnly
-	}
-	skyBgScale := float32(0)
-	if rt.sky != nil && rt.sky.Enabled {
-		skyBgScale = rt.sky.Intensity
-		if skyBgScale == 0 {
-			skyBgScale = 1
-		}
-	}
-	seed32 := uint32(opts.Seed) ^ uint32(opts.Seed>>32)
-
-	workData := make([]byte, camWorkSize)
-	putF := func(off int, v float32) {
-		binary.LittleEndian.PutUint32(workData[off:], math.Float32bits(v))
-	}
-	// Columns 0..3 of invVP (column-major Mat4).
-	for i := range 16 {
-		putF(i*4, inv[i])
-	}
-	putF(64, float32(out.Width))
-	putF(68, float32(out.Height))
-	putF(76, skyBgScale)
-	putF(80, sc.invTotalEmissiveFlux)
-
-	for start := 0; start < totalPixels; start += chunkCap {
-		count := min(chunkCap, totalPixels-start)
-		binary.LittleEndian.PutUint32(workData[72:], uint32(start))
-		wgX, wgY, strideX := rqDispatchDims(dev, uint32(count))
-		paramsData := packRQParams(
-			uint32(count),
-			uint32(opts.Samples),
-			uint32(opts.Bounces),
-			sc.numLights,
-			sc.numEmissives,
-			flags,
-			seed32,
-			strideX,
-			Options{},
-			rt.sky,
-			sc.skyCubeSize,
-		)
-		dev.WriteBuffer(paramBuf, 0, paramsData)
-		dev.WriteBuffer(workBuf, 0, workData)
-
-		enc := dev.BeginEncoder()
-		pass := enc.BeginComputePass()
-		pass.SetPipeline(pipe)
-		pass.SetBindGroup(0, bg)
-		pass.Dispatch(wgX, wgY, 1)
-		pass.End()
-		dev.Submit(enc.Finish())
-
-		readSize := uint64(count) * 16
-		raw, err := rqReadBuffer(dev, wait, lastErr, outBuf, readSize)
-		if err != nil {
-			return false, err
-		}
-		out.HardwareReadbacks++
-		for i := range count {
-			base := i * 16
-			out.Pix[start+i] = math3d.Vec3{
-				X: math.Float32frombits(binary.LittleEndian.Uint32(raw[base+0:])),
-				Y: math.Float32frombits(binary.LittleEndian.Uint32(raw[base+4:])),
-				Z: math.Float32frombits(binary.LittleEndian.Uint32(raw[base+8:])),
-			}
-		}
-	}
-	return true, nil
+	return true, rt.renderCameraWavefrontRayQuery(out, inv, opts, lens, dev, wait, lastErr)
 }
 
 // rqWavefrontSlot holds one double-buffered GPU submission slot and its worker-sharded path lanes.

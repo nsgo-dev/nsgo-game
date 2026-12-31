@@ -290,7 +290,7 @@ func TestAlphaMaskAtItsUVs(t *testing.T) {
 	}
 }
 
-// TestRayQueryMapUVs renders maps that share a turned transform of the second UV set on the full RayQuery path, and leaves maps read at different UVs to the CPU.
+// TestRayQueryMapUVs renders maps that share a turned transform of the second UV set, and maps read at different UVs, on the full RayQuery path; a bake leaves the latter to the CPU.
 func TestRayQueryMapUVs(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
 	defer sr.Close()
@@ -317,8 +317,8 @@ func TestRayQueryMapUVs(t *testing.T) {
 	m.SlotUVs.Emissive = render3d.TextureUV{UVSet: 1, Transform: render3d.UVTransform{Scale: [2]float32{2, 2}}}
 	rt := buildTestRayTracerForScene(t, uvTestScene(mesh, m))
 	want := fmt.Sprintf("material 0: %s", rqMixedUVs)
-	if got := rt.rayQueryCameraFallbackReason(CameraRenderOptions{}, nil); got != want {
-		t.Errorf("camera fallback reason %q, want %q", got, want)
+	if got := rt.rayQueryCameraFallbackReason(opts, nil); got != "" {
+		t.Errorf("maps at their own UVs fall back: %s", got)
 	}
 	if got := rt.rayQueryFallbackReason(); got != want {
 		t.Errorf("bake fallback reason %q, want %q", got, want)
