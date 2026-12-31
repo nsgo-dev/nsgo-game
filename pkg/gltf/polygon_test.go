@@ -205,8 +205,10 @@ vt 0 1
 			t.Fatalf("index %d: corner at %v has UV %v", i, pos, uv)
 		}
 		// The face's winding faces -Z; the corners on the shared edge y = 0 also lean along the quad's -Y.
-		if pos.Y > 0 && n != (math3d.Vec3{Z: -1}) {
-			t.Fatalf("index %d: corner at %v has normal %v, want -Z", i, pos, n)
+		if pos.Y > 0 {
+			if n != (math3d.Vec3{Z: -1}) {
+				t.Fatalf("index %d: corner at %v has normal %v, want -Z", i, pos, n)
+			}
 		}
 		if pos.Y == 0 && !(n.Y < -0.1 && n.Z < -0.1) {
 			t.Fatalf("index %d: corner at %v has normal %v, want one smoothed with the next face", i, pos, n)
