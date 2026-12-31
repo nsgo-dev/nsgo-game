@@ -331,6 +331,59 @@ func TestRenderCameraSkyLightingMatchesRasterizer(t *testing.T) {
 	}
 }
 
+// studioBallSceneYAML is a matte ball under a studio sky and no lamp (issue #5299).
+const studioBallSceneYAML = `version: 4
+environment:
+  sky:
+    kind: studio
+  ambientIntensity: 0
+  tonemapping: none
+layers:
+  - name: world
+    objects:
+      - id: ball
+        mesh: sphere
+        material: materials/red.material.yaml
+`
+
+// TestRenderCameraStudioSkyMatchesRasterizer checks that a studio sky, the only light of the scene, lights a ball in the path tracer as in the rasterizer, and stands behind it.
+func TestRenderCameraStudioSkyMatchesRasterizer(t *testing.T) {
+	const w, h = 48, 48
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 1, Z: 3}, math3d.DegToRad(30), 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+	built := buildCornerScene(t, studioBallSceneYAML)
+	traced, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 256, Bounces: 1, Seed: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ir.Close()
+	raster, err := ir.RenderLinear(cam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct {
+		name   string
+		x0, y0 int
+	}{{"top of the ball", 20, 14}, {"middle of the ball", 20, 20}, {"foot of the ball", 20, 28}, {"backdrop", 0, 0}} {
+		var pt, ra float32
+		for y := r.y0; y < r.y0+8; y++ {
+			for x := r.x0; x < r.x0+8; x++ {
+				p, c := traced.At(x, y), raster.At(x, y)
+				pt += 0.2126*p.X + 0.7152*p.Y + 0.0722*p.Z
+				ra += 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
+			}
+		}
+		t.Logf("%s: pathtrace %.3f, raster %.3f", r.name, pt/64, ra/64)
+		if !(ra > 0) || !(pt > 0.9*ra && pt < 1.1*ra) {
+			t.Errorf("%s: pathtrace %.3f, raster %.3f", r.name, pt/64, ra/64)
+		}
+	}
+}
+
 // areaShadowSceneYAML is a unit cube on a floor under a square area light 4 m up and 1.5 m toward -X, facing down, so the cube's shadow falls toward +X (issue #3760). The %g verbs are the light's width, height and intensity.
 const areaShadowSceneYAML = `version: 4
 layers:
