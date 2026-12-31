@@ -422,6 +422,10 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 	// Pass 1 only reads s, so the cap is the same whichever cluster asks first. Most meshes without hard edges never ask.
 	featureCap := sync.OnceValue(func() float64 { return s.clusterFeatureCap(targetTris) })
 
+	// Where each position and wedge is in its cluster, plus one. Those on cluster borders are in several, which look them up in maps of their own; the others belong to one cluster, so the clusters fill these in side by side.
+	localPos := make([]int32, numPos)
+	localWedge := make([]int32, numWedges)
+
 	// Pass 1: Decimate each cluster independently in parallel.
 	results := make([]clusterResult, k)
 	runCluster := func(c int) {
@@ -430,8 +434,8 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			return
 		}
 		estVerts := len(triIDs)/2 + 32
-		g2lPos := make(map[int32]int32, estVerts)
-		g2lWedge := make(map[int32]int32, estVerts)
+		borderPos := make(map[int32]int32, borderVerts[c])
+		borderWedge := make(map[int32]int32, borderVerts[c])
 		l2gPos := make([]int32, 0, estVerts)
 		l2gWedge := make([]int32, 0, estVerts)
 
@@ -456,10 +460,20 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			var lw [3]int32
 			for j := range 3 {
 				gp := tr.p[j]
-				pIdx, ok := g2lPos[gp]
+				cb := isClusterBorder[gp]
+				pIdx, ok := localPos[gp]-1, false
+				if cb {
+					pIdx, ok = borderPos[gp]
+				} else {
+					ok = pIdx >= 0
+				}
 				if !ok {
 					pIdx = int32(len(localPositions))
-					g2lPos[gp] = pIdx
+					if cb {
+						borderPos[gp] = pIdx
+					} else {
+						localPos[gp] = pIdx + 1
+					}
 					l2gPos = append(l2gPos, gp)
 					localPositions = append(localPositions, s.positions[gp])
 					localPositions32 = append(localPositions32, s.positions32[gp])
@@ -467,7 +481,6 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 					localFaceArea = append(localFaceArea, s.faceArea[gp])
 					localBorderQ = append(localBorderQ, s.borderQ[gp])
 					localStrips = append(localStrips, s.strips[gp])
-					cb := isClusterBorder[gp]
 					localBorder = append(localBorder, cb)
 					if cb {
 						localKinds = append(localKinds, vtxLocked)
@@ -478,10 +491,19 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 				lp[j] = pIdx
 
 				gw := tr.w[j]
-				wIdx, ok := g2lWedge[gw]
+				wIdx := localWedge[gw] - 1
+				if cb {
+					wIdx, ok = borderWedge[gw]
+				} else {
+					ok = wIdx >= 0
+				}
 				if !ok {
 					wIdx = int32(len(localWedges))
-					g2lWedge[gw] = wIdx
+					if cb {
+						borderWedge[gw] = wIdx
+					} else {
+						localWedge[gw] = wIdx + 1
+					}
 					l2gWedge = append(l2gWedge, gw)
 					sw := s.wedges[gw]
 					sw.posID = pIdx
@@ -506,6 +528,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			tris:          localTris,
 			liveTris:      len(localTris),
 			diagSq:        s.diagSq,
+			roundingSq:    s.roundingSq,
 			faceQ:         localFaceQ,
 			faceArea:      localFaceArea,
 			borderQ:       localBorderQ,
@@ -524,6 +547,17 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			featureCap:    featureCap,
 		}
 		ls.buildAdjacency()
+		if s.uvQ == nil {
+			// The triangles at a side on the cluster's border that other clusters have are missing. That side stays where it is, so they would add nothing, and the merge adds all of them up.
+			ls.accumulateSlides()
+		} else {
+			ls.uvQ = make([]uvQuadric, len(l2gWedge))
+			for lw, gw := range l2gWedge {
+				if !isClusterBorder[s.wedges[gw].posID] {
+					ls.uvQ[lw] = s.uvQ[gw]
+				}
+			}
+		}
 		if ls.liveTris > clusterTargets[c] {
 			h := ls.populateInitialHeap(1)
 			ls.decimate(clusterTargets[c], h)
@@ -617,6 +651,10 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 	if s.flags.hasCustom {
 		mergedWedgeCustom = make([]float64, 0, estPos*s.flags.customStride)
 	}
+	var mergedUVQ []uvQuadric
+	if s.flags.hasUVs {
+		mergedUVQ = make([]uvQuadric, 0, estPos)
+	}
 	mergedTris := make([]simpTri, 0, totalLiveTris)
 
 	// 1. Add surviving cluster-border positions and wedges in ascending original index order.
@@ -642,6 +680,11 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		sw := s.wedges[gw]
 		sw.posID = borderPosToMerged[sw.posID]
 		mergedWedges = append(mergedWedges, sw)
+		if s.uvQ != nil {
+			mergedUVQ = append(mergedUVQ, s.uvQ[gw])
+		} else if s.flags.hasUVs {
+			mergedUVQ = append(mergedUVQ, uvQuadric{})
+		}
 		if s.flags.hasCustom {
 			st := s.flags.customStride
 			mergedWedgeCustom = append(mergedWedgeCustom, s.wedgeCustom[gw*st:(gw+1)*st]...)
@@ -701,6 +744,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 
 		lwToMerged := make([]int32, len(ls.wedges))
 		for lw := range ls.wedges {
+			if gw := res.localToGlobalWedge[lw]; s.flags.hasUVs && sharedWedge(gw) && borderWedgeToMerged[gw] >= 0 {
+				mergedUVQ[borderWedgeToMerged[gw]].add(&ls.uvQ[lw])
+			}
 			if !localWedgeUsed[lw] {
 				lwToMerged[lw] = -1
 				continue
@@ -715,6 +761,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			sw := ls.wedges[lw]
 			sw.posID = lpToMerged[lp]
 			mergedWedges = append(mergedWedges, sw)
+			if s.flags.hasUVs {
+				mergedUVQ = append(mergedUVQ, ls.uvQ[lw])
+			}
 			if s.flags.hasCustom {
 				st := s.flags.customStride
 				mergedWedgeCustom = append(mergedWedgeCustom, ls.wedgeCustom[lw*st:(lw+1)*st]...)
@@ -745,11 +794,13 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		tris:        mergedTris,
 		liveTris:    len(mergedTris),
 		diagSq:      s.diagSq,
+		roundingSq:  s.roundingSq,
 		faceQ:       mergedFaceQ,
 		faceArea:    mergedFaceArea,
 		borderQ:     mergedBorderQ,
 		kinds:       make([]vtxKind, nMergedPos),
 		strips:      mergedStrips,
+		uvQ:         mergedUVQ,
 		deadPos:     make([]bool, nMergedPos),
 		ver:         make([]uint32, nMergedPos),
 		bvh:         s.bvh,
@@ -783,9 +834,25 @@ func (s *simplifyMeshState) clusterFeatureCap(targetTris int) float64 {
 	es := evalScratch{mark: make([]uint32, len(s.positions))}
 	var nbs []int32
 	var costs []float64
+	// The slides at the sampled edges are all it takes, and the clusters are reading s.
+	slides := func(int32) {}
+	if s.flags.hasUVs && s.uvQ == nil {
+		probe := *s
+		probe.uvQ = make([]uvQuadric, len(s.wedges))
+		s = &probe
+		done := make([]bool, len(s.positions))
+		slides = func(p int32) {
+			if !done[p] {
+				done[p] = true
+				s.accumulateSlidesAt(p)
+			}
+		}
+	}
 	for a := 0; a < len(s.positions); a += stride {
 		nbs = s.appendNeighbors(nbs[:0], int32(a))
+		slides(int32(a))
 		for _, b := range nbs {
+			slides(b)
 			cost := math.Inf(1)
 			if cand, ok := s.evaluateEdge(int32(a), b, &es, false); ok {
 				cost = cand.cost

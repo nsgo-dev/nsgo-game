@@ -22,7 +22,7 @@ type SimplifyOptions struct {
 	Ratio float32
 	// TargetTriangles optionally sets an explicit target triangle count (> 0). When positive, it takes precedence over Ratio.
 	TargetTriangles int
-	// MaxError bounds the object-space geometric error allowed for each collapse; 0 means no error limit. When positive, simplification stops before executing any collapse whose quadric plane error or vertex distance to the source surface would exceed MaxError, or that would give up a corner or border farther than MaxError from the surface it leaves.
+	// MaxError bounds the object-space geometric error allowed for each collapse; 0 means no error limit. When positive, simplification stops before executing any collapse whose quadric plane error or vertex distance to the source surface would exceed MaxError, or that would give up a corner or border farther than MaxError from the surface it leaves. On a mesh with UVs it bounds the slide of the texture across the surface too, averaged over the triangles around the vertex, and the borders between UV charts to twice MaxError.
 	MaxError float32
 	// LockBorder locks every vertex touching an open-border edge (an undirected edge shared by only one triangle) in place instead of allowing collapses along the border. Interior vertices and attribute seam handling stay unchanged. When many vertices are locked, the reached triangle count may stay above the target.
 	LockBorder bool
@@ -54,7 +54,9 @@ func (opts SimplifyOptions) Validate() error {
 //
 // Attribute seams (UV, UV2, normal, color, linear color, tangent, and [Mesh.Custom] attribute splits) stay split: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull (or stay locked in place when [SimplifyOptions.LockBorder] is true). UVs, UV2s, vertex colors, linear vertex colors, and every custom attribute whatever its [VertexAttributeFormat] (the last two interpolated directly in floating-point space without 8-bit quantization) are interpolated along collapsed edges, values that agree at both ends of a collapse being kept exactly, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
 //
-// Corners where several seams meet, as on a hard-edged box or between UV charts, collapse as well once that costs less surface error than what is left around them. A side of the removed corner that the remaining vertex has no match for moves there with its own attributes, so a hard edge stays hard and no chart samples another. A strip between an open border and a hard edge that runs along it, such as the side of a band lying on a surface, dissolves into that edge in the same way; every other open border, that of a faceted sheet included, keeps its outline. The triangle count can still stay above the target: a separate closed part keeps at least 4 triangles, and an open border the vertices it turns sharply at.
+// How far a collapse slides the texture given by the UVs across the surface counts like surface error, both in the order of collapses and against [SimplifyOptions.MaxError], so a painted detail keeps its place while plainer parts can give up triangles instead. A mapping that is affine across a surface costs nothing, and no collapse turns a triangle over in the texture. UV2s are not measured.
+//
+// Corners where several seams meet, as on a hard-edged box or between UV charts, collapse as well once that costs less surface error than what is left around them. A side of the removed corner that the remaining vertex has no match for moves there with its own attributes, so a hard edge stays hard and no chart samples another; where the chart goes on across a hard edge, so does its UV. A strip between an open border and a hard edge that runs along it, such as the side of a band lying on a surface, dissolves into that edge in the same way; every other open border, that of a faceted sheet included, keeps its outline. The triangle count can still stay above the target: a separate closed part keeps at least 4 triangles, and an open border the vertices it turns sharply at.
 //
 // Collapses that would invert triangle winding or create degenerate zero-area triangles are rejected. Dense meshes are partitioned into deterministic spatial clusters and decimated in parallel across available CPU cores before a deterministic seam pass finishes to the target count; output is identical for the same input regardless of GOMAXPROCS.
 func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
@@ -535,6 +537,8 @@ func (h *candidateHeap) down(i0, n int) {
 
 type wedgePair struct {
 	wu, wv int32
+	// uv is the UV the side has after the collapse.
+	uv [2]float64
 }
 
 // sourceTriBVH accelerates exact point-to-source-surface distance queries when MaxError > 0.
@@ -975,6 +979,10 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 		diagSq = 1
 	}
 
+	// Rounding moves a corner by up to 2^-24 of the largest coordinate along each axis, and so the normal of a triangle by up to 12 times that times the length of its edges. What it takes to keep a normal within a tenth of its length is less than a 30th of this.
+	extent := max(-minB.x, -minB.y, -minB.z, maxB.x, maxB.y, maxB.z)
+	roundingSq := extent * extent / (1 << 23)
+
 	var bvh *sourceTriBVH
 	maxErrSq := float64(opts.MaxError) * float64(opts.MaxError)
 	if opts.MaxError > 0 && targetTris < liveTris {
@@ -1001,6 +1009,7 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 		tris:        tris,
 		liveTris:    liveTris,
 		diagSq:      diagSq,
+		roundingSq:  roundingSq,
 		bvh:         bvh,
 		maxError:    opts.MaxError,
 		maxErrSq:    maxErrSq,
@@ -1020,6 +1029,7 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 		if liveTris >= simplifyParallelMinTris {
 			state = state.simplifyClustered(targetTris, workers)
 		} else {
+			state.accumulateSlides()
 			h := state.populateInitialHeap(workers)
 			state.decimate(targetTris, h)
 		}
@@ -1049,6 +1059,8 @@ type simplifyMeshState struct {
 	tris        []simpTri
 	liveTris    int
 	diagSq      float64
+	// roundingSq bounds the squared error float32 positions give a triangle's normal, per squared length of its edges and with room to spare (ringHolds). 0 stands for unknown.
+	roundingSq float64
 
 	posTris  [][]int32
 	triArena []int32
@@ -1060,6 +1072,8 @@ type simplifyMeshState struct {
 	deadPos  []bool
 	ver      []uint32
 	strips   []stripMark
+	// uvQ holds, per wedge, how the picture on its triangles slides (accumulateSlides). It is nil for a mesh without UVs.
+	uvQ []uvQuadric
 	// visits counts the triangles and neighbors decimate looked at around the vertices of its collapses, a measure of its work that does not depend on the machine.
 	visits int
 
@@ -1141,6 +1155,15 @@ type evalScratch struct {
 	//
 	// carry: a wedge of u has no counterpart at v and moves there with its own attributes. dissolve: u leaves the open border for the hard edge that bounds the strip it lies in, such as the side of a band, and that edge becomes the border.
 	carry, dissolve bool
+	// strict has evaluateDirection reject collapses that turn a triangle over in the texture. Only the collapse decimate is about to execute needs it, and it takes time.
+	strict bool
+	// splits says that sides with different UVs meet at the removed vertex.
+	splits bool
+	// pairQ holds the sum of the uvQuadrics of each of mapPairs, and moves the sides carried along, which cost carrySlide and stay within MaxError if carryWithin says so (simplifyMeshState.prepareSlide).
+	pairQ       []uvQuadric
+	moves       uvMoves
+	carrySlide  float64
+	carryWithin bool
 }
 
 func (es *evalScratch) nextMarks(stride uint32) uint32 {
@@ -1643,68 +1666,22 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 	edgeLenSq := pv.sub(pu).lenSq()
 	regTerm := 1e-12 * edgeLenSq / s.diagSq * max(areaSum, 1e-12)
 
-	checkRing := func(center int32, newPos vec3d, newPos32 math3d.Vec3) bool {
-		for _, ti := range s.posTris[center] {
-			t := &s.tris[ti]
-			if t.dead {
-				continue
-			}
-			p0, p1, p2 := t.p[0], t.p[1], t.p[2]
-			if (p0 == u || p1 == u || p2 == u) && (p0 == v || p1 == v || p2 == v) {
-				continue // deleted by this collapse
-			}
-			a, b, c := s.positions[p0], s.positions[p1], s.positions[p2]
-			na, nb, nc := a, b, c
-			if p0 == u || p0 == v {
-				na = newPos
-			}
-			if p1 == u || p1 == v {
-				nb = newPos
-			}
-			if p2 == u || p2 == v {
-				nc = newPos
-			}
-			oldN := b.sub(a).cross(c.sub(a))
-			newN := nb.sub(na).cross(nc.sub(na))
-			newAreaSq := newN.lenSq()
-			if newAreaSq <= 1e-24 {
-				return false
-			}
-			oldAreaSq := oldN.lenSq()
-			if oldAreaSq > 1e-24 {
-				dot := oldN.dot(newN)
-				if dot <= 0 || dot*dot <= 0.04*oldAreaSq*newAreaSq {
-					return false
-				}
-			}
-			// Also verify in float32 output precision so compacted triangles never become degenerate or inverted.
-			a32, b32, c32 := s.positions32[p0], s.positions32[p1], s.positions32[p2]
-			na32, nb32, nc32 := a32, b32, c32
-			if p0 == u || p0 == v {
-				na32 = newPos32
-			}
-			if p1 == u || p1 == v {
-				nb32 = newPos32
-			}
-			if p2 == u || p2 == v {
-				nc32 = newPos32
-			}
-			newN32 := nb32.Sub(na32).Cross(nc32.Sub(na32))
-			if newN32.LenSq() == 0 {
-				return false
-			}
-			oldN32 := b32.Sub(a32).Cross(c32.Sub(a32))
-			if oldN32.LenSq() > 0 && oldN32.Dot(newN32) <= 0 {
-				return false
-			}
-		}
-		return true
+	textured := s.flags.hasUVs
+	if textured {
+		s.prepareSlide(u, v, carry, es)
 	}
 
 	checkGeometry := func(newPos vec3d, qVal float64) (bool, float64) {
 		newPos32 := newPos.toVec3()
 		// MaxError bound: check area-normalized QEM RMS error and exact BVH distance of the quantized float32 vertex to the source surface.
 		if s.maxError > 0 {
+			if textured && es.splits {
+				// Its planes stand on the seams, so this is the mean squared distance from where they ran.
+				b := s.borderQ[u].add(s.borderQ[v])
+				if b.eval(newPos) > simplifyChartSlackSq*s.maxErrSq*(b.a00+b.a11+b.a22) {
+					return false, 0
+				}
+			}
 			if areaSum > 1e-24 && qFace.eval(newPos)/areaSum > s.maxErrSq {
 				return false, 0
 			}
@@ -1716,13 +1693,11 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 				return false, 0
 			}
 		}
-		if !checkRing(u, newPos, newPos32) {
+		if !s.ringHolds(u, v, newPos, newPos32) || newPos != pv && !s.ringHolds(v, u, newPos, newPos32) {
 			return false, 0
 		}
-		if newPos != pv {
-			if !checkRing(v, newPos, newPos32) {
-				return false, 0
-			}
+		if textured && es.strict && (s.turnsOver(u, v, u, es) || newPos != pv && s.turnsOver(v, u, u, es)) {
+			return false, 0
 		}
 		return true, qVal + regTerm
 	}
@@ -1741,15 +1716,32 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 		if dissolve {
 			q += s.borderQ[v].eval(pv) + s.dissolveCost(u, v, es)
 		}
+		if textured {
+			slide, within := s.slideAt(u, v, pv, false, false, es)
+			if !within {
+				return false, 0, vec3d{}
+			}
+			q += slide
+		}
 		if ok, cost := checkGeometry(pv, q); ok {
 			return true, cost, pv
 		}
 		return false, 0, vec3d{}
 	case ku != kv || (ku != vtxInterior && ku != vtxSeam):
-		if ok, cost := checkGeometry(pv, qOrder.eval(pv)); ok {
+		q := qOrder.eval(pv)
+		if textured {
+			slide, within := s.slideAt(u, v, pv, false, false, es)
+			if !within {
+				return false, 0, vec3d{}
+			}
+			q += slide
+		}
+		if ok, cost := checkGeometry(pv, q); ok {
 			return true, cost, pv
 		}
 		return false, 0, vec3d{}
+	case textured:
+		return s.placeTextured(u, v, &qOrder, es, checkGeometry)
 	case ku == vtxSeam && kv == vtxSeam:
 		// optimizeSegment already returns the minimum over [pu, pv] (including endpoints),
 		// so if segP passes checkGeometry neither pv nor pu can have a strictly lower cost.
@@ -1804,6 +1796,69 @@ func (s *simplifyMeshState) evaluateDirection(u, v int32, es *evalScratch, compa
 		}
 		return bestOK, bestCost, bestPos
 	}
+}
+
+// ringHolds reports whether the triangles around center that a collapse with other leaves keep their winding and an area when center moves to newPos.
+func (s *simplifyMeshState) ringHolds(center, other int32, newPos vec3d, newPos32 math3d.Vec3) bool {
+	for _, ti := range s.posTris[center] {
+		t := &s.tris[ti]
+		if t.dead {
+			continue
+		}
+		p0, p1, p2 := t.p[0], t.p[1], t.p[2]
+		if p0 == other || p1 == other || p2 == other {
+			continue // deleted by this collapse
+		}
+		a, b, c := s.positions[p0], s.positions[p1], s.positions[p2]
+		na, nb, nc := a, b, c
+		switch center {
+		case p0:
+			na = newPos
+		case p1:
+			nb = newPos
+		default:
+			nc = newPos
+		}
+		e1, e2 := b.sub(a), c.sub(a)
+		oldN := e1.cross(e2)
+		n1, n2 := nb.sub(na), nc.sub(na)
+		newN := n1.cross(n2)
+		newAreaSq := newN.lenSq()
+		if newAreaSq <= 1e-24 {
+			return false
+		}
+		oldAreaSq := oldN.lenSq()
+		if oldAreaSq > 1e-24 {
+			dot := oldN.dot(newN)
+			if dot <= 0 || dot*dot <= 0.04*oldAreaSq*newAreaSq {
+				return false
+			}
+			// The float32 check below cannot come out otherwise for triangles this large against the rounding of their corners.
+			if r := s.roundingSq; r > 0 && newAreaSq > r*(n1.lenSq()+n2.lenSq()) && oldAreaSq > r*(e1.lenSq()+e2.lenSq()) {
+				continue
+			}
+		}
+		// Also verify in float32 output precision so compacted triangles never become degenerate or inverted.
+		a32, b32, c32 := s.positions32[p0], s.positions32[p1], s.positions32[p2]
+		na32, nb32, nc32 := a32, b32, c32
+		switch center {
+		case p0:
+			na32 = newPos32
+		case p1:
+			nb32 = newPos32
+		default:
+			nc32 = newPos32
+		}
+		newN32 := nb32.Sub(na32).Cross(nc32.Sub(na32))
+		if newN32.LenSq() == 0 {
+			return false
+		}
+		oldN32 := b32.Sub(a32).Cross(c32.Sub(a32))
+		if oldN32.LenSq() > 0 && oldN32.Dot(newN32) <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // creaseCost sums, over the seam edges at u that end at v once u collapses there, the squared distance of v from the edge's line times the edge's squared length: zero along a straight edge.
@@ -2106,10 +2161,6 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 			for _, mp := range execMap {
 				su := &s.wedges[mp.wu]
 				sv := &s.wedges[mp.wv]
-				if f.hasUVs {
-					sv.uv[0] = omt*su.uv[0] + t*sv.uv[0]
-					sv.uv[1] = omt*su.uv[1] + t*sv.uv[1]
-				}
 				if f.hasUV2s {
 					sv.uv2[0] = omt*su.uv2[0] + t*sv.uv2[0]
 					sv.uv2[1] = omt*su.uv2[1] + t*sv.uv2[1]
@@ -2149,6 +2200,13 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 						sv.tangent[0], sv.tangent[1], sv.tangent[2] = tx/tLen, ty/tLen, tz/tLen
 					}
 				}
+			}
+		}
+
+		if f.hasUVs {
+			for _, mp := range execMap {
+				s.wedges[mp.wv].uv = mp.uv
+				s.uvQ[mp.wv].add(&s.uvQ[mp.wu])
 			}
 		}
 
@@ -2217,6 +2275,9 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 						cw, vw := &s.wedges[tr.w[k]], &s.wedges[execMap[0].wv]
 						cw.posID = v
 						cw.joints, cw.weights = vw.joints, vw.weights
+						if f.hasUVs {
+							cw.uv = es.moves.list[es.moves.find(tr.w[k])].uv
+						}
 					}
 				}
 			}
@@ -2274,6 +2335,7 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 				}
 			}
 		}
+		es.strict = false
 		for _, nb := range neighborIDs {
 			if cand, ok := s.evaluateEdge(v, nb, &es, true); ok {
 				h.push(cand)
@@ -2301,6 +2363,7 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 				continue
 			}
 			// Re-evaluate against current neighbor positions to prevent stale flips or MaxError violations.
+			es.strict = true
 			ok, cost, pos := s.evaluateDirection(cand.u, cand.v, &es, true)
 			if !ok {
 				if fresh, okAlt := s.evaluateEdge(cand.u, cand.v, &es, true); okAlt {
