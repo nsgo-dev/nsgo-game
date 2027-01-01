@@ -132,14 +132,14 @@ Any omitted or `<= 0` field is left unbounded.
 
 [`.github/workflows/nightly.yml`](../../../.github/workflows/nightly.yml) runs the size budget jobs and the web startup budget job each night on `main`, and on demand on any branch; pull requests do not run them, as each holds a runner for a full release build:
 
-1. **`web-size-budget`** (`ubuntu-24.04`): builds `./internal/sizeprobe` for `GOOS=js GOARCH=wasm` and checks `tools/benchmarks/web-budget.json`.
-2. **`caverun-web-size-budget`** (`ubuntu-24.04`): runs `game release -target web` for `examples/caverun`, then checks its generated `.wasm` against `tools/benchmarks/caverun-web-budget.json`.
-3. **`tap2d-web-size-budget`** (`ubuntu-24.04`): runs `game release -target web` for `template/tap2d/template`, then checks its generated `.wasm` against `tools/benchmarks/tap2d-web-budget.json`.
-4. **`caverun-android-size-budget`** (`ubuntu-24.04`): builds Cave Run's store AAB and checks it against `tools/benchmarks/caverun-android-aab-budget.json`.
-5. **`android-size-budget`** (`ubuntu-24.04`): runs `go tool nsgo build -target android -channel store ./internal/sizeprobe`, inspects the generated `.aab` against `tools/benchmarks/android-aab-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`.
-6. **`macos`** (`macos-15`): after the macOS test suite, runs `go tool nsgo build -target ios ./internal/sizeprobe`, inspects the generated `.ipa` against `tools/benchmarks/ios-ipa-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`, even when the tests failed. The CI workflow's `Test (macOS)` job vets the `ios` and `ios_simulator` targets on every pull request.
-7. **`starburst-web-startup-budget`** (`ubuntu-24.04`): runs `game release -target web` for `examples/starburst`, serves the precompressed bundle over local HTTP, launches headless Chromium throttled to the slow-4G profile in [`tools/benchmarks/startup-budget.json`](../../../tools/benchmarks/startup-budget.json), verifies first frame and first playable timings against the stored budget, and appends the Markdown summary to `$GITHUB_STEP_SUMMARY`.
-8. **`tap2d-web-startup-budget`** (`ubuntu-24.04`): runs `game release -target web` for `template/tap2d/template`, serves the precompressed bundle over local HTTP, launches headless Chromium throttled to the slow-4G profile in [`tools/benchmarks/tap2d-startup-budget.json`](../../../tools/benchmarks/tap2d-startup-budget.json), verifies first frame, first playable and interactive tap timings against the stored budget, and appends the Markdown summary to `$GITHUB_STEP_SUMMARY`.
+1. **`web-size-budget`**: builds `./internal/sizeprobe` for `GOOS=js GOARCH=wasm` and checks `tools/benchmarks/web-budget.json`.
+2. **`caverun-web-size-budget`**: runs `game release -target web` for `examples/caverun`, then checks its generated `.wasm` against `tools/benchmarks/caverun-web-budget.json`.
+3. **`tap2d-web-size-budget`**: runs `game release -target web` for `template/tap2d/template`, then checks its generated `.wasm` against `tools/benchmarks/tap2d-web-budget.json`.
+4. **`caverun-android-size-budget`**: builds Cave Run's store AAB and checks it against `tools/benchmarks/caverun-android-aab-budget.json`.
+5. **`android-size-budget`**: runs `go tool nsgo build -target android -channel store ./internal/sizeprobe`, inspects the generated `.aab` against `tools/benchmarks/android-aab-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`.
+6. **`macos`**: after the macOS test suite, runs `go tool nsgo build -target ios ./internal/sizeprobe`, inspects the generated `.ipa` against `tools/benchmarks/ios-ipa-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`, even when the tests failed. The CI workflow's `Test (macOS)` job vets the `ios` and `ios_simulator` targets on every pull request.
+7. **`starburst-web-startup-budget`**: runs `game release -target web` for `examples/starburst`, serves the precompressed bundle over local HTTP, launches headless Chromium throttled to the slow-4G profile in [`tools/benchmarks/startup-budget.json`](../../../tools/benchmarks/startup-budget.json), verifies first frame and first playable timings against the stored budget, and appends the Markdown summary to `$GITHUB_STEP_SUMMARY`.
+8. **`tap2d-web-startup-budget`**: runs `game release -target web` for `template/tap2d/template`, serves the precompressed bundle over local HTTP, launches headless Chromium throttled to the slow-4G profile in [`tools/benchmarks/tap2d-startup-budget.json`](../../../tools/benchmarks/tap2d-startup-budget.json), verifies first frame, first playable and interactive tap timings against the stored budget, and appends the Markdown summary to `$GITHUB_STEP_SUMMARY`.
 
 ## Startup time budgets
 
@@ -178,6 +178,6 @@ When a budget fails, `game size` still renders the full violation list, delta, c
 
 ## Cave Run budgets
 
-Besides the probe, the nightly workflow builds Cave Run, a real game, and checks its WebAssembly binary against [`tools/benchmarks/caverun-web-budget.json`](../../../tools/benchmarks/caverun-web-budget.json) and its store AAB against [`tools/benchmarks/caverun-android-aab-budget.json`](../../../tools/benchmarks/caverun-android-aab-budget.json), both on `ubuntu-24.04`.
+Besides the probe, the nightly workflow builds Cave Run, a real game, and checks its WebAssembly binary against [`tools/benchmarks/caverun-web-budget.json`](../../../tools/benchmarks/caverun-web-budget.json) and its store AAB against [`tools/benchmarks/caverun-android-aab-budget.json`](../../../tools/benchmarks/caverun-android-aab-budget.json), both.
 
 Release tooling and the editor's Build and Release screen use the same `tooling/sizecheck` package as `game size`: `MeasureBuiltArtifact` measures a built package by category, `EvaluateBudget` checks a WebAssembly measurement against a budget file, and `CheckMobilePackage` checks a mobile archive, returning a `*BudgetExceededError` when it is over budget.

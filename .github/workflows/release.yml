@@ -431,6 +431,7 @@ jobs:
   editor:
     name: Build Editor (${{ matrix.name }})
     needs: meta
+    # On GitHub's runners, as this job holds a signing key.
     runs-on: ${{ matrix.os }}
     # At most 22 (macOS), 20 (Linux) and 13 (Windows) minutes over the last 15 to 19 runs.
     timeout-minutes: ${{ matrix.name == 'macOS' && 45 || 40 }}
@@ -444,13 +445,13 @@ jobs:
             installers: ".dmg"
             downloads: ""
           - name: Linux
-            os: blacksmith-4vcpu-ubuntu-2404
+            os: ubuntu-24.04
             targets: linux_x64,linux_arm64
             installers: ".deb .pkg.tar.gz .AppImage"
             downloads: appimage-runtime-x86_64 appimage-runtime-aarch64
             scripts: true
           - name: Windows
-            os: blacksmith-4vcpu-ubuntu-2404
+            os: ubuntu-24.04
             targets: windows_x64,windows_arm64
             installers: "-setup.exe"
             downloads: ""
@@ -646,6 +647,7 @@ jobs:
   samples:
     name: Build Cave Run (${{ matrix.name }})
     needs: meta
+    # On GitHub's runners, as this job holds a signing key.
     runs-on: ${{ matrix.os }}
     # At most 11 (macOS) and 12 (cross-platform) minutes over the last 25 to 32 runs.
     timeout-minutes: 30
@@ -654,7 +656,7 @@ jobs:
       matrix:
         include:
           - name: Cross-platform
-            os: blacksmith-4vcpu-ubuntu-2404
+            os: ubuntu-24.04
             targets: web,android_arm64,windows_x64,linux_x64
             downloads: appimage-runtime-x86_64
             credits: true

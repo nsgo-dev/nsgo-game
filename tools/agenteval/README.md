@@ -119,7 +119,7 @@ Environment variables passed to `-agent-cmd` (and `run_command` in `-mode=agent`
 
 ## Scheduled CI
 
-`.github/workflows/agent-eval.yml` runs daily on `ubuntu-24.04`, on demand through `workflow_dispatch`, and when `tools/agenteval/**` (apart from this README), the tools module's `tools/go.mod` and `tools/go.sum`, `skills/nsgo-game/**` or the workflow itself changes. It has three jobs:
+`.github/workflows/agent-eval.yml` runs daily, on demand through `workflow_dispatch`, and when `tools/agenteval/**` (apart from this README), the tools module's `tools/go.mod` and `tools/go.sum`, `skills/nsgo-game/**` or the workflow itself changes. It has three jobs:
 
 1. **`eval` (reference)**: runs on pull requests, pushes to `main`, `schedule`, and `workflow_dispatch`. It runs `go tool nsgo test ./agenteval/...` in the `tools` module, grades the reference solutions with `-mode=reference`, appends the per-task score table and criterion breakdown to `$GITHUB_STEP_SUMMARY`, and uploads `agent-eval-reference-report` (`agent-eval-reference-report.json` and `agent-eval-reference-summary.md`).
 2. **`eval-agent` (coding agent)**: runs on `schedule` and `workflow_dispatch` (never on untrusted pull requests) with `contents: read` only. It fetches `agent-eval-history` read-only for `-compare`, runs repeated trials (`3` by default on schedule) with `-min-pass-rate` gating and `-transcripts-dir`, reports per-task scores, turns/tool counts, and criterion changes to `$GITHUB_STEP_SUMMARY`, and uploads `agent-eval-agent-report` plus `agent-eval-agent-transcripts` (scrubbed failing-trial transcripts). In `auto` / scheduled mode, if no credentials are configured yet, it runs with `-skip-if-unconfigured` so CI records a clear `SKIPPED` summary instead of failing.

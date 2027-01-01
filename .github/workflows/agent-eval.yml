@@ -129,6 +129,9 @@ jobs:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'reference')
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 90
+    # This job is given API keys, so it leaves out the Go build cache Blacksmith shares with every pull request.
+    env:
+      GOCACHEPROG: ""
     permissions:
       contents: read
     steps:
