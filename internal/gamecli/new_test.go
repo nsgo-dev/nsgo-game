@@ -839,15 +839,20 @@ func TestNewProjectBuildsAndPassesItsTests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stubGo(t, nil)
+	// Each project mostly waits on go commands that use one processor at a time, so half as many projects as there are processors build and run their tests at once.
+	slots := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))
 	for _, tmpl := range projectTemplates {
 		t.Run(tmpl.name, func(t *testing.T) {
-			stubGo(t, nil)
 			dir := filepath.Join(t.TempDir(), "mygame")
 			a, _, stderr := newTestApp(t)
 			if code := run([]string{"new", "-template", tmpl.name, "-module", "example.com/mygame", dir}, a); code != 0 {
 				t.Fatalf("exit %d: %s", code, stderr)
 			}
 
+			t.Parallel()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			env := append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -mod=mod"))
 			goCmd := func(args ...string) string {
 				t.Helper()
