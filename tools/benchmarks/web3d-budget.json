@@ -1,8 +1,8 @@
 {
   "target": "./internal/sizeprobe3d",
   "ldflags": "-s -w",
-  "max_raw_bytes": 29832629,
-  "max_gzip_bytes": 7306992,
-  "max_brotli_bytes": 5944757,
-  "note": "WebAssembly size budget for ./internal/sizeprobe3d importing render3d, scenemodel, gltf, and physics3d (GOOS=js GOARCH=wasm -trimpath -tags=release -ldflags=\"-s -w\"). Baseline measured 27.10 MiB (28412028 B) raw / 6.64 MiB (6959040 B) gzipped / 5.40 MiB (5661673 B) Brotli; budget adds 5% headroom."
+  "max_raw_bytes": 52608469,
+  "max_gzip_bytes": 12706522,
+  "max_brotli_bytes": 10170339,
+  "note": "WebAssembly size budget for ./internal/sizeprobe3d importing render3d, scenemodel, gltf, and physics3d (GOOS=js GOARCH=wasm GOEXPERIMENT=nojsonv2 -trimpath -tags=release -ldflags=\"-s -w\"). Baseline measured 47.78 MiB (50103304 B) raw / 11.54 MiB (12101450 B) gzipped / 9.24 MiB (9686038 B) Brotli at 51ab752df on 2027-01-01; budget adds 5% headroom. Lower it when #5324 takes the model importers out."
 }

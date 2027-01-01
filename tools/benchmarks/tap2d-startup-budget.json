@@ -8,7 +8,7 @@
     "upload_bps": 93750,
     "latency_ms": 150
   },
-  "max_first_frame_ms": 34500,
-  "max_first_playable_ms": 35000,
-  "note": "Web startup budget for template/tap2d/template under slow-4G throttling (1.6 Mbps down / 750 Kbps up / 150 ms RTT) serving precompressed Brotli .wasm. Current baseline measured 27.00 s first frame / 27.01 s first playable (4.91 MiB br); budget adds ~25% headroom for CI runner CPU and Chromium scheduling variance."
+  "max_first_frame_ms": 46300,
+  "max_first_playable_ms": 46400,
+  "note": "Web startup budget for template/tap2d/template under slow-4G throttling (1.6 Mbps down / 750 Kbps up / 150 ms RTT) serving precompressed Brotli .wasm. Baseline measured 42.08 s first frame / 42.09 s first playable at 51ab752df on 2027-01-01, most of it the download (6.42 MiB br); budget adds 10% headroom for CI runner CPU and Chromium scheduling variance. Lower it with tap2d-web-budget.json."
 }

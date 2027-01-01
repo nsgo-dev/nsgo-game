@@ -1,8 +1,8 @@
 {
   "target": "./internal/sizeprobe",
   "ldflags": "-s -w",
-  "max_raw_bytes": 8200342,
-  "max_gzip_bytes": 2194331,
-  "max_brotli_bytes": 1845449,
-  "note": "WebAssembly size budget for ./internal/sizeprobe importing game, sprite, sound, and tilemap (GOOS=js GOARCH=wasm -trimpath -tags=release -ldflags=\"-s -w\"). Baseline measured 7.41 MiB raw / 2.03 MiB gzipped / 1.68 MiB Brotli; budget adds 5% headroom."
+  "max_raw_bytes": 8758243,
+  "max_gzip_bytes": 2400926,
+  "max_brotli_bytes": 1993875,
+  "note": "WebAssembly size budget for ./internal/sizeprobe importing game, sprite, sound, and tilemap (GOOS=js GOARCH=wasm GOEXPERIMENT=nojsonv2 -trimpath -tags=release -ldflags=\"-s -w\"). Baseline measured 7.95 MiB (8341184 B) raw / 2.18 MiB (2286597 B) gzipped / 1.81 MiB (1898929 B) Brotli at 51ab752df on 2027-01-01; budget adds 5% headroom. Lower it when nsgo-dev/nsgo#7649 is in the NSGo this module requires."
 }

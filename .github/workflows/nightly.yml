@@ -275,6 +275,9 @@ jobs:
     needs: base
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
+    env:
+      # A release of nsgo build leaves JSON v2 out of a game that does not import it, almost 1 MB of the 2D probe, so the probes are built the same way.
+      GOEXPERIMENT: nojsonv2
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -320,6 +323,7 @@ jobs:
             go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       - name: Check 3D wasm size against budget
+        if: ${{ !cancelled() }}
         env:
           BASE_SHA: ${{ needs.base.outputs.sha }}
         run: |

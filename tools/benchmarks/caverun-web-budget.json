@@ -1,7 +1,7 @@
 {
   "target": "examples/caverun",
   "ldflags": "-s -w",
-  "max_raw_bytes": 31440000,
-  "max_gzip_bytes": 7521000,
-  "note": "Cave Run WebAssembly release baseline measured 28.55 MiB (29938808 B) raw / 6.83 MiB (7162336 B) gzipped from examples/caverun on 2026-12-02 with the smart objects change (game release -target web with GOOS=js GOARCH=wasm, -trimpath and -ldflags=\"-s -w\"); main alone measured about 28.52 MiB raw, at 99.95% of the earlier budget. Budget adds 5% headroom."
+  "max_raw_bytes": 36643000,
+  "max_gzip_bytes": 8910000,
+  "note": "Cave Run WebAssembly release baseline measured 33.28 MiB (34897739 B) raw / 8.09 MiB (8485373 B) gzipped from examples/caverun at 51ab752df on 2027-01-01 (game release -target web); since the last baseline NSGo went from 0.7 to 0.8 and the game packages gained rich and vertical text, materials and widgets. Budget adds 5% headroom; lower it when nsgo-dev/nsgo#7649 is in the NSGo this module requires."
 }

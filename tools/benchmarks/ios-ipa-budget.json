@@ -1,9 +1,9 @@
 {
-  "max_total_bytes": 1870164,
+  "max_total_bytes": 2130499,
   "max_category_bytes": {
-    "executable": 1855881,
+    "executable": 2114252,
     "frameworks": 2097152,
     "resources": 1048576
   },
-  "note": "iOS IPA size budget for ./internal/sizeprobe (go tool nsgo build -target ios). Baseline measured 1.70 MiB archive (1.69 MiB executable compressed / 4.20 MiB uncompressed); budget adds 5% headroom to total (1.78 MiB) and executable (1.77 MiB)."
+  "note": "iOS IPA size budget for ./internal/sizeprobe (go tool nsgo build -target ios). Baseline measured 1.94 MiB (2029047 B) archive, 1.92 MiB (2013573 B) executable compressed / 4.84 MiB (5077168 B) uncompressed, at 51ab752df on 2027-01-01; since the last baseline NSGo went from 0.7 to 0.8 and the game packages gained rich and vertical text, materials and widgets. Budget adds 5% headroom; lower it when nsgo-dev/nsgo#7649 is in the NSGo this module requires."
 }
