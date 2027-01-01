@@ -218,7 +218,7 @@ type LinkReporter interface {
 }
 ```
 
-`LinkStats` 报告平滑往返时延（`RTT`）、RFC 6298 RTT 方差（`RTTVar`）、`[0, 1]` 区间内的近期丢包率（`Loss`）、每个对等端的 `BytesSent`、`BytesRecv`、`PacketsSent` 与 `PacketsRecv` 计数，以及节流遥测（字节/秒发送速率 `SendRate`、出站节流队列待发负载字节 `QueuedBytes` 与预计排空时间 `DrainTime`）。当 `peer` 未连接或传输层已关闭时返回 `false`。
+`LinkStats` 报告平滑往返时延（`RTT`，尚未测得时为零）、RFC 6298 RTT 方差（`RTTVar`）、`[0, 1]` 区间内的近期丢包率（`Loss`）、每个对等端的 `BytesSent`、`BytesRecv`、`PacketsSent` 与 `PacketsRecv` 计数，以及节流遥测（字节/秒发送速率 `SendRate`、出站节流队列待发负载字节 `QueuedBytes` 与预计排空时间 `DrainTime`）。当 `peer` 未连接或传输层已关闭时返回 `false`。
 
 - **WebSocket（`WebSocketServer`、`WebSocketTransport`）**：原生端在 WebSocket 控制 `Ping` 帧中发送 8 字节单调递增令牌，并匹配回显的 `Pong` 计算 RTT。浏览器端（`js/wasm`）无法直接访问控制帧，因此会定期发送应用层 ping 帧（`0xFE`），由 `WebSocketServer` 原样回显为 `0xFF` 且不送入 `Recv`。由于 WebSocket 运行在 TCP 之上，`Loss` 始终为 `0`。
 - **UDP（`UDPServer`、`UDPClient`、`UDPTransport`）**：`UDPClient` 在握手 cookie 往返阶段即可采集首个 RTT 样本，随后 `UDPClient` 与 `UDPServer` 在加密的 `udpPing`/`udpPong` 与 `udpServerPing`/`udpClientPong` 数据报中定期交换 8 字节单调令牌，并结合可靠通道 ACK 计时更新估计。丢包率通过接收数据报序列号空洞的 256 包滑动窗口估算。`UDPServer` 与 `UDPClient` 还会从各对等端的节流器填充 `SendRate`、`QueuedBytes` 与 `DrainTime`。

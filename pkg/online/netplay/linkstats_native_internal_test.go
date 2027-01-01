@@ -50,6 +50,22 @@ func TestRTTEstimatorAndPingTrackerGuards(t *testing.T) {
 		t.Fatalf("clamped sample = (%v, %v), want (%v, %v)", rtt, rttvar, maxMeasuredRTT, maxMeasuredRTT/2)
 	}
 
+	// Round trips within one step of the clock are samples, not their absence, and do not decay to it either.
+	var fast rttEstimator
+	for range 200 {
+		fast.sample(0)
+		if rtt, _ := fast.stats(); rtt != minMeasuredRTT {
+			t.Fatalf("rtt after zero-length round trips = %v, want %v", rtt, minMeasuredRTT)
+		}
+	}
+	fast.sample(time.Millisecond)
+	for range 200 {
+		fast.sample(0)
+	}
+	if rtt, _ := fast.stats(); rtt < minMeasuredRTT {
+		t.Fatalf("rtt decayed to %v, want at least %v", rtt, minMeasuredRTT)
+	}
+
 	var est2 rttEstimator
 	for range 32 {
 		est2.sample(40 * time.Millisecond)

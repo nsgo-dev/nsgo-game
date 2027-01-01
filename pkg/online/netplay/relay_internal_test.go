@@ -471,3 +471,24 @@ func (c *admittedClient) relayAdmissions() uint64 {
 	defer c.mu.Unlock()
 	return c.admissions
 }
+
+// TestRelayTransportReportsARoundTripBelowTheClocksStep acknowledges a message before the clock moves, as on Windows, whose clock steps are longer than a local network's round trip: the link must not look unmeasured.
+func TestRelayTransportReportsARoundTripBelowTheClocksStep(t *testing.T) {
+	clock := newFakeClock()
+	r := newMemRelay(2, 3)
+	a := NewRelayTransport(r.clients[2], RelayTransportConfig{Now: clock.Now})
+	b := NewRelayTransport(r.clients[3], RelayTransportConfig{Now: clock.Now})
+	r.announce(2, 3)
+	_, _ = a.Peers(), b.Peers()
+	if err := a.Send(3, ChannelReliableOrdered, []byte("one")); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if st, ok := a.LinkStats(3); !ok || st.RTT != 0 {
+		t.Fatalf("LinkStats before the acknowledgement = %v, %v, want an RTT of 0", st.RTT, ok)
+	}
+	_ = drainRelay(b)
+	_ = drainRelay(a)
+	if st, ok := a.LinkStats(3); !ok || st.RTT != minMeasuredRTT {
+		t.Fatalf("LinkStats after a zero-length round trip = %v, %v, want an RTT of %v", st.RTT, ok, minMeasuredRTT)
+	}
+}

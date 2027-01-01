@@ -7743,6 +7743,8 @@
 		"LinkStats": "LinkStats summarizes one peer's recent transport quality.",
 		"LinkStats.DrainTime": "DrainTime is how long QueuedBytes will take to leave at SendRate.",
 		"LinkStats.QueuedBytes": "QueuedBytes is the payload bytes waiting in the peer's outbound pacing queue.",
+		"LinkStats.RTT": "RTT is the smoothed round-trip time, zero until the transport has measured one. A measured round trip is at least a microsecond, even when the clock cannot resolve it, as on Windows, whose clock moves in steps longer than a local network's round trip.",
+		"LinkStats.RTTVar": "RTTVar is the RFC 6298 variance of RTT.",
 		"LinkStats.SendRate": "SendRate is the current congestion-controlled send rate in bytes per second (zero if the transport does not pace).",
 		"ListenHost": "ListenHost wraps a server Transport so the hosting player participates in the session in-process alongside remote clients without opening a local socket.\n\nServer returns a Transport whose Peers include both the local player and every remote client connected to the wrapped server; pass it to NewServerWorld, NewRouter, NewLockstepSession, or NewRollbackSession. Local returns the matching client-side Transport for the hosting player; pass it to NewClientWorld or NewRouter using ServerID().\n\nClosing the host, its Server transport, or its Local transport ends the match cleanly: the local peer emits PeerLeft on Server().NextEvent, connected remote clients are disconnected with the reason \"host left\" when the wrapped server supports Kick, and the wrapped server is closed.",
 		"ListenLocalTransport": "ListenLocalTransport is the client-side Transport view for the hosting player of a ListenHost. It implements Transport and InboxReporter without opening a network socket.",

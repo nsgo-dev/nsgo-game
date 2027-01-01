@@ -11,7 +11,10 @@ import (
 
 // LinkStats summarizes one peer's recent transport quality.
 type LinkStats struct {
-	RTT, RTTVar                                    time.Duration
+	// RTT is the smoothed round-trip time, zero until the transport has measured one. A measured round trip is at least a microsecond, even when the clock cannot resolve it, as on Windows, whose clock moves in steps longer than a local network's round trip.
+	RTT time.Duration
+	// RTTVar is the RFC 6298 variance of RTT.
+	RTTVar                                         time.Duration
 	Loss                                           float64
 	BytesSent, BytesRecv, PacketsSent, PacketsRecv uint64
 	// SendRate is the current congestion-controlled send rate in bytes per second (zero if the transport does not pace).
@@ -61,6 +64,9 @@ const (
 	// maxMeasuredRTT bounds one RTT sample so RFC 6298 arithmetic cannot overflow int64 nanoseconds.
 	maxMeasuredRTT = time.Hour
 
+	// minMeasuredRTT is what a round trip that ends within one step of the clock counts as in LinkStats, where zero means no sample: Windows' clock steps by half a millisecond or more, so a loopback or LAN link measured every ping as zero and looked unmeasured for good.
+	minMeasuredRTT = time.Microsecond
+
 	// pingPayloadSize is the fixed 8-byte big-endian timestamp/token payload carried in UDP and WebSocket/WebTransport ping/pong frames.
 	pingPayloadSize = 8
 
@@ -97,9 +103,7 @@ func (e *rttEstimator) sample(rtt time.Duration) {
 	if rtt < 0 {
 		return
 	}
-	if rtt > maxMeasuredRTT {
-		rtt = maxMeasuredRTT
-	}
+	rtt = min(max(rtt, minMeasuredRTT), maxMeasuredRTT)
 	if !e.sampled {
 		e.sampled = true
 		e.srtt = rtt

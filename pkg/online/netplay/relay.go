@@ -547,7 +547,7 @@ func (rt *RelayTransport) LinkStats(peer PeerID) (LinkStats, bool) {
 	}
 	var rtt, rttvar time.Duration
 	if p.sampled {
-		rtt, rttvar = p.srtt, p.rttvar
+		rtt, rttvar = max(p.srtt, minMeasuredRTT), p.rttvar
 	}
 	uSent, uRecv := p.unrelLoss.counts()
 	rSent, rRecv := p.relLoss.counts()
