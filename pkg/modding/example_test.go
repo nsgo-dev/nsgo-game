@@ -103,7 +103,7 @@ func ExampleManager() {
 	// 1 slime-hats disabled false
 }
 
-// DefaultModLimits configures tight per-step CPU budgets and resource caps suited to real-time game loops.
+// DefaultModLimits cuts off runaway calls and caps resources for real-time game loops.
 func ExampleDefaultModLimits() {
 	fmt.Println(
 		modding.DefaultModLimits.Call,
@@ -113,7 +113,7 @@ func ExampleDefaultModLimits() {
 		modding.DefaultStepOverrunLimit,
 	)
 	// Output:
-	// 10ms 250ms 4096 256 3
+	// 100ms 1s 4096 256 3
 }
 
 // SandboxCapabilities reports whether preemptive interruption, memory quotas, or Web iframe isolation are available on the current platform.

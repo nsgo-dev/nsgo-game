@@ -27,7 +27,7 @@ func modFS(files map[string]string) fstest.MapFS {
 	return m
 }
 
-// generousLimits returns DefaultModLimits with wall-clock budgets far above what any test does, for tests that assert dispatch behavior rather than timing. A re-entrant call runs under the outermost slice's deadline, so under the default 10 ms Call budget a loaded machine can cut off a nested emit chain and change the counts they assert. The budgets stay finite so a runaway regression still fails instead of hanging.
+// generousLimits returns DefaultModLimits with wall-clock budgets far above what any test does, for tests that assert dispatch behavior rather than timing. A re-entrant call runs under the outermost slice's deadline, so under the default Call limit a loaded machine can cut off a nested emit chain and change the counts they assert. The budgets stay finite so a runaway regression still fails instead of hanging.
 func generousLimits() *tsx.Limits {
 	l := modding.DefaultModLimits
 	l.Call = 5 * time.Second

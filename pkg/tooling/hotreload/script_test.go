@@ -101,7 +101,7 @@ layers:
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		engineSig = core.NewSignal(cx, 0)
 		world = entities.NewWorld()
-		// The default 10 ms a call are wall-clock time, which a loaded machine can spend without running the script.
+		// The default call limit is wall-clock time, which a heavily loaded machine can spend without running the script.
 		limits := modding.DefaultModLimits
 		limits.Call = 500 * time.Millisecond
 		limits.CallTotal = 2 * time.Second

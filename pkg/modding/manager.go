@@ -28,25 +28,30 @@ const (
 	defaultMaxLogs = 256
 	maxEventDepth  = 16
 
-	// DefaultStepBudget is the default per-mod CPU budget for a single Manager.Step tick.
+	// DefaultStepBudget is the default wall-clock time a mod may take in a single Manager.Step tick.
 	DefaultStepBudget = 10 * time.Millisecond
+	// DefaultCallLimit is the default wall-clock time after which a single slice of a mod's JavaScript is cut off, which fails the mod at once. It stops runaway scripts and is well above DefaultStepBudget, because the operating system can keep the game waiting for a processor longer than a frame in the middle of any slice.
+	DefaultCallLimit = 100 * time.Millisecond
 	// DefaultStepOverrunLimit is the default number of consecutive Manager.Step ticks
 	// a mod may exceed its step budget before Manager.Step faults it with [ErrStepBudgetExceeded].
 	DefaultStepOverrunLimit = 3
+
+	// callTotalRatio is the least number of call limits in the total limit when the host gives none. nsgo-tsx reports a slice that Limits.Call cuts off, and drops without a word one that reaches the end of its CallTotal first, so a runaway timer fails its mod only when a whole call limit is left of the total as it starts. The part of the total where that does not hold is one call limit long; [Manager.Step] counts what a script does there against its step budget.
+	callTotalRatio = 10
 )
 
 // DefaultModLimits are game-loop-oriented sandbox limits applied when [ManagerOptions.Limits] is nil.
-// Compared to [tsx.DefaultLimits], they use a tight per-call budget suited to 60 FPS frame budgets,
+// Compared to [tsx.DefaultLimits], they cut off a runaway call after [DefaultCallLimit],
 // bound total asynchronous call duration, and tighten node, timer, fetch, sound, and memory caps.
 //
 // Because non-zero CallTotal enables wall-clock deadlines in nsgo-tsx, timers (setTimeout/setInterval)
 // scheduled during module load are bounded by Load (5s) and timers scheduled inside a hook or Call
-// are bounded by CallTotal (250ms). Mods should drive long-lived periodic work from onStep, or hosts
+// are bounded by CallTotal (1s). Mods should drive long-lived periodic work from onStep, or hosts
 // that want unbounded async timers can override Limits.CallTotal to 0.
 var DefaultModLimits = tsx.Limits{
 	Load:      5 * time.Second,
-	Call:      DefaultStepBudget,
-	CallTotal: 250 * time.Millisecond,
+	Call:      DefaultCallLimit,
+	CallTotal: callTotalRatio * DefaultCallLimit,
 	Harden:    true,
 	Nodes:     4_096,
 	Timers:    256,
@@ -151,11 +156,11 @@ type ManagerOptions struct {
 	Capabilities []HostCapability
 	// Limits overrides [DefaultModLimits] for each mod's sandbox.
 	Limits *tsx.Limits
-	// StepBudget caps the wall-clock duration a single mod may consume during one [Manager.Step] call.
-	// When zero, it inherits the sandbox's Limits.Call (10 ms under [DefaultModLimits]).
+	// StepBudget caps the wall-clock duration a single mod may consume during one [Manager.Step] call. On targets with CanInterrupt, the JavaScript the mod ran since the step before, such as its timers and event handlers, counts too.
+	// When zero, it is [DefaultStepBudget], or Limits.Call when Limits sets a value other than [DefaultCallLimit].
 	// When negative, Manager.Step skips rolling overrun enforcement while still honoring Limits.Call.
-	// When positive and Limits is nil (or Limits.Call is zero), it also sets Limits.Call so runaway
-	// hooks are preempted within the configured step budget on targets with CanInterrupt.
+	// It never cuts a hook off: Limits.Call does, on targets with CanInterrupt. When Limits is nil
+	// (or Limits.Call is zero), a positive StepBudget sets Limits.Call to itself or DefaultCallLimit, whichever is longer.
 	StepBudget time.Duration
 	// StepOverrunLimit is the number of consecutive [Manager.Step] ticks a mod may exceed StepBudget
 	// before Manager.Step faults it with [ErrStepBudgetExceeded]. Zero defaults to [DefaultStepOverrunLimit] (3);
@@ -212,6 +217,7 @@ type managedMod struct {
 	logs   []LogEntry // preserved across unload/failure for inspection
 
 	jsTime              time.Duration // preserved across unload/failure for inspection
+	steppedTime         time.Duration // scriptTime at the end of the last step
 	lastStepDuration    time.Duration
 	budgetOverruns      int
 	consecutiveOverruns int
@@ -1252,6 +1258,7 @@ func (m *Manager) loadSingle(mod *managedMod) (loadErr error) {
 
 	mod.scope = modScope
 	mod.plugin = plugin
+	mod.steppedTime = scriptTime(plugin)
 	mod.api = api
 	mod.state = StateLoaded
 	mod.err = nil
@@ -1261,31 +1268,53 @@ func (m *Manager) loadSingle(mod *managedMod) (loadErr error) {
 }
 
 func (m *Manager) effectiveLimits() tsx.Limits {
+	return sandboxLimits(m.opts.Limits, m.opts.StepBudget)
+}
+
+func (m *Manager) effectiveStepBudget() time.Duration {
+	return stepBudgetFor(m.opts.Limits, m.opts.StepBudget)
+}
+
+// sandboxLimits resolves the limits of a mod's or gameplay script's sandbox from its host's Limits and StepBudget options.
+func sandboxLimits(custom *tsx.Limits, stepBudget time.Duration) tsx.Limits {
 	limits := DefaultModLimits
-	if m.opts.Limits != nil {
-		limits = *m.opts.Limits
-		if m.opts.StepBudget > 0 && limits.Call == 0 {
-			limits.Call = m.opts.StepBudget
+	if custom != nil {
+		limits = *custom
+		if stepBudget > 0 && limits.Call == 0 {
+			limits.Call = max(stepBudget, DefaultCallLimit)
 		}
 		return limits
 	}
-	if m.opts.StepBudget > 0 {
-		limits.Call = m.opts.StepBudget
-		if limits.CallTotal > 0 && limits.CallTotal < limits.Call*10 {
-			limits.CallTotal = limits.Call * 10
+	if stepBudget > 0 {
+		limits.Call = max(stepBudget, DefaultCallLimit)
+		if limits.CallTotal > 0 && limits.CallTotal < limits.Call*callTotalRatio {
+			limits.CallTotal = limits.Call * callTotalRatio
 		}
 	}
 	return limits
 }
 
-func (m *Manager) effectiveStepBudget() time.Duration {
-	if m.opts.StepBudget < 0 {
+// stepBudgetFor resolves the step budget from a host's Limits and StepBudget options; zero means no budget. Limits copied from [DefaultModLimits] with other fields changed keep [DefaultStepBudget].
+func stepBudgetFor(custom *tsx.Limits, stepBudget time.Duration) time.Duration {
+	switch {
+	case stepBudget < 0:
+		return 0
+	case stepBudget > 0:
+		return stepBudget
+	case custom == nil || custom.Call == DefaultCallLimit:
+		return DefaultStepBudget
+	default:
+		return custom.Call
+	}
+}
+
+// scriptTime is the time plugin has spent in JavaScript, for what it runs between two steps to count against its step budget. It is zero on the web, where no limit cuts JavaScript off and an isolated frame's may not hold the game up.
+func scriptTime(plugin *tsx.Plugin) time.Duration {
+	if plugin == nil || runtime.GOOS == "js" {
 		return 0
 	}
-	if m.opts.StepBudget > 0 {
-		return m.opts.StepBudget
-	}
-	return m.effectiveLimits().Call
+	d, _ := plugin.JSTime()
+	return d
 }
 
 func (m *Manager) effectiveStepOverrunLimit() int {
@@ -1459,8 +1488,8 @@ func (m *Manager) Reload(id string) error {
 }
 
 // Step invokes all loaded mods' onStep (and registerHook("step", ...)) callbacks in
-// deterministic load order, tracking per-mod step duration and enforcing per-step CPU
-// budgets and consecutive overrun strike thresholds. A runtime error, budget overrun,
+// deterministic load order, tracking per-mod step duration and enforcing per-step time
+// budgets, which include a mod's timers and event handlers since the step before, and consecutive overrun strike thresholds. A runtime error, budget overrun,
 // or panic inside one mod isolates and marks that mod StateFailed without interrupting other mods.
 func (m *Manager) Step(dt time.Duration) {
 	if m.closed {
@@ -1478,7 +1507,9 @@ func (m *Manager) Step(dt time.Duration) {
 			continue
 		}
 		hooks := mod.api.stepHooks
-		if len(hooks) == 0 {
+		between := scriptTime(mod.plugin) - mod.steppedTime
+		if len(hooks) == 0 && between <= 0 {
+			mod.consecutiveOverruns = 0
 			continue
 		}
 		start := monotonicNow()
@@ -1498,18 +1529,23 @@ func (m *Manager) Step(dt time.Duration) {
 				break
 			}
 		}
-		if !ranHook {
+		mod.steppedTime = scriptTime(mod.plugin)
+		if !ranHook && between <= 0 {
+			mod.consecutiveOverruns = 0
 			continue
 		}
-		elapsed := monotonicNow().Sub(start)
-		mod.lastStepDuration = elapsed
+		var elapsed time.Duration
+		if ranHook {
+			elapsed = monotonicNow().Sub(start)
+			mod.lastStepDuration = elapsed
+		}
 		if mod.state != StateLoaded {
 			if errors.Is(mod.err, tsx.ErrBudget) || (stepBudget > 0 && elapsed > stepBudget) {
 				mod.budgetOverruns++
 			}
 			continue
 		}
-		if stepBudget > 0 && elapsed > stepBudget {
+		if elapsed += between; stepBudget > 0 && elapsed > stepBudget {
 			mod.budgetOverruns++
 			mod.consecutiveOverruns++
 			if overrunLimit > 0 && mod.consecutiveOverruns >= overrunLimit {

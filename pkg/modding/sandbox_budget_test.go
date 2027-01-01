@@ -2,6 +2,7 @@ package modding_test
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -27,11 +28,16 @@ func TestSandboxCapabilities(t *testing.T) {
 }
 
 func TestDefaultModLimitsValues(t *testing.T) {
-	if modding.DefaultModLimits.Call != modding.DefaultStepBudget || modding.DefaultModLimits.Call <= 0 || modding.DefaultModLimits.Call > 16*time.Millisecond {
-		t.Fatalf("DefaultModLimits.Call = %v, want tight game-loop budget in (0, 16ms]", modding.DefaultModLimits.Call)
+	if modding.DefaultStepBudget <= 0 || modding.DefaultStepBudget > 16*time.Millisecond {
+		t.Fatalf("DefaultStepBudget = %v, want tight game-loop budget in (0, 16ms]", modding.DefaultStepBudget)
 	}
-	if modding.DefaultModLimits.CallTotal <= modding.DefaultModLimits.Call {
-		t.Fatalf("DefaultModLimits.CallTotal = %v, want > Call (%v)", modding.DefaultModLimits.CallTotal, modding.DefaultModLimits.Call)
+	// Cutting a call off fails the mod at once, so the limit must leave room for the process to wait for a processor, yet end a runaway script before the game seems to hang.
+	if call := modding.DefaultModLimits.Call; call != modding.DefaultCallLimit || call < 5*modding.DefaultStepBudget || call > 200*time.Millisecond {
+		t.Fatalf("DefaultModLimits.Call = %v, want DefaultCallLimit (%v) in [5*DefaultStepBudget, 200ms]", call, modding.DefaultCallLimit)
+	}
+	// A slice that reaches the end of CallTotal before its own limit is dropped without failing the mod, so the total must leave most timers a whole Call.
+	if modding.DefaultModLimits.CallTotal < 10*modding.DefaultModLimits.Call {
+		t.Fatalf("DefaultModLimits.CallTotal = %v, want >= 10*Call (%v)", modding.DefaultModLimits.CallTotal, modding.DefaultModLimits.Call)
 	}
 	if !modding.DefaultModLimits.Harden {
 		t.Fatal("DefaultModLimits.Harden must be true")
@@ -72,22 +78,36 @@ id: sibling
 name: Sibling Mod
 version: "1.0.0"
 entry: mod.js
-capabilities: [writeState]
+capabilities: [readState, writeState]
 `,
-		"sibling/mod.js": `import { onStep, setState } from "game";
+		"sibling/mod.js": `import { getState, onStep, setState } from "game";
 let steps = 0;
 onStep(() => {
 	steps++;
 	setState("siblingSteps", steps);
-	// Work well inside the step budget that still measures more than 0 on Windows' coarse clock.
-	for (let i = 0; i < 300000; i++) {}
+	// Work until the time measured for the script moves, which a fixed amount of work may not reach on Windows' coarse clock or may overdo in a slow build. The time inside getState is not the script's, so most of the work is outside it.
+	while (!getState("measured")) {
+		for (let i = 0; i < 1000; i++) {}
+	}
 });`,
 	})
 
 	var mgr *modding.Manager
+	state := map[string]any{}
+	var loadTime time.Duration
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		mgr = modding.NewManager(cx, modding.ManagerOptions{
 			StepBudget: 50 * time.Millisecond,
+			Bridge: modding.GameBridge{
+				OnSetState: func(_, key string, val any) error {
+					state[key] = val
+					return nil
+				},
+				OnGetState: func(modID, _ string) (any, bool) {
+					info, _ := mgr.Info(modID)
+					return info.JSTime > loadTime, true
+				},
+			},
 		})
 		if _, err := mgr.DiscoverFS(fsys); err != nil {
 			t.Fatalf("DiscoverFS: %v", err)
@@ -95,6 +115,8 @@ onStep(() => {
 		if err := mgr.LoadAll(); err != nil {
 			t.Fatalf("LoadAll: %v", err)
 		}
+		info, _ := mgr.Info("sibling")
+		loadTime = info.JSTime
 		return core.View{Children: []core.Node{mgr.PanelsView("hud")}}
 	})
 
@@ -111,8 +133,8 @@ onStep(() => {
 	})
 	app.Settle()
 
-	// Allow generous headroom on loaded CI boxes while ensuring we do not stall near the old 2s limit.
-	if elapsed > 200*time.Millisecond {
+	// Allow 150 ms for loaded CI boxes on top of the limit while ensuring we do not stall near the old 2s limit.
+	if elapsed > modding.DefaultCallLimit+150*time.Millisecond {
 		t.Fatalf("Step with infinite loop took %v, expected prompt budget interruption", elapsed)
 	}
 
@@ -140,12 +162,227 @@ onStep(() => {
 	if sibInfo.State != modding.StateLoaded {
 		t.Fatalf("sibling state = %v, want loaded (err=%v)", sibInfo.State, sibInfo.Error)
 	}
-	if sibInfo.JSTime <= 0 {
-		t.Fatalf("sibling JSTime = %v, want > 0", sibInfo.JSTime)
+	if sibInfo.JSTime <= loadTime {
+		t.Fatalf("sibling JSTime = %v, want > %v, what loading took", sibInfo.JSTime, loadTime)
 	}
-	if got, _ := mgr.GetState("siblingSteps"); got != int64(2) && got != float64(2) {
+	if got := state["siblingSteps"]; got != int64(2) && got != float64(2) {
 		t.Fatalf("siblingSteps = %#v, want 2", got)
 	}
+}
+
+// A process kept waiting for a processor spends wall-clock time in the middle of a mod's call without running it. A host call that sleeps stands in for the wait.
+func TestStalledCallIsAnOverrunNotAFault(t *testing.T) {
+	const stall = 2 * modding.DefaultStepBudget
+	fsys := modFS(map[string]string{
+		"mod/mod.yaml": `manifestVersion: 1
+id: mod
+name: Mod
+version: "1.0.0"
+entry: mod.js
+capabilities: [writeState]
+`,
+		"mod/mod.js": `import { onStep, setState } from "game";
+let steps = 0;
+export function work() {
+	setState("stall", true);
+	let sum = 0;
+	for (let i = 0; i < 100; i++) sum += i;
+	return sum;
+}
+onStep(() => {
+	work();
+	steps++;
+	setState("steps", steps);
+});`,
+	})
+	copied := modding.DefaultModLimits
+	copied.Nodes /= 2
+	noCall := modding.DefaultModLimits
+	noCall.Call = 0
+	for _, tc := range []struct {
+		name string
+		opts modding.ManagerOptions
+	}{
+		{"defaults", modding.ManagerOptions{}},
+		{"step budget", modding.ManagerOptions{StepBudget: modding.DefaultStepBudget}},
+		{"step budget and no call limit", modding.ManagerOptions{StepBudget: modding.DefaultStepBudget, Limits: &noCall}},
+		{"copied limits", modding.ManagerOptions{Limits: &copied}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps any
+			tc.opts.Bridge.OnSetState = func(_, key string, val any) error {
+				switch key {
+				case "stall":
+					time.Sleep(stall)
+				case "steps":
+					steps = val
+				}
+				return nil
+			}
+			var mgr *modding.Manager
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				mgr = modding.NewManager(cx, tc.opts)
+				if _, err := mgr.DiscoverFS(fsys); err != nil {
+					t.Fatalf("DiscoverFS: %v", err)
+				}
+				if err := mgr.LoadAll(); err != nil {
+					t.Fatalf("LoadAll: %v", err)
+				}
+				return core.View{}
+			})
+
+			var sum any
+			var callErr error
+			app.Post(func() {
+				mgr.Step(time.Second / 60)
+				mgr.Call("mod", "work", nil, func(v any, err error) { sum, callErr = v, err })
+			})
+			app.Settle()
+
+			info, _ := mgr.Info("mod")
+			if info.State != modding.StateLoaded || info.BudgetOverruns != 1 {
+				t.Fatalf("after a step stalled for %v: state=%v overruns=%d err=%v, want loaded with 1 overrun", stall, info.State, info.BudgetOverruns, info.Error)
+			}
+			if steps != int64(1) && steps != float64(1) {
+				t.Fatalf("steps = %#v, want 1", steps)
+			}
+			if callErr != nil || sum != int64(4950) && sum != float64(4950) {
+				t.Fatalf("call stalled for %v = (%#v, %v), want (4950, nil)", stall, sum, callErr)
+			}
+
+			// A step that is slow every time is still removed.
+			app.Post(func() {
+				for range modding.DefaultStepOverrunLimit - 1 {
+					mgr.Step(time.Second / 60)
+				}
+			})
+			app.Settle()
+			if info, _ := mgr.Info("mod"); info.State != modding.StateFailed || !errors.Is(info.Error, modding.ErrStepBudgetExceeded) {
+				t.Fatalf("after %d slow steps in a row: state=%v err=%v, want failed with ErrStepBudgetExceeded", modding.DefaultStepOverrunLimit, info.State, info.Error)
+			}
+		})
+	}
+}
+
+// runawayTimerCases are limits under which a timer that never returns is cut off: by the call limit, which fails its script at once, and by the end of the total limit, which nsgo-tsx reports to nobody and only counts as an overrun.
+var runawayTimerCases = []struct {
+	name    string
+	delay   time.Duration
+	limits  *tsx.Limits
+	overrun bool
+}{
+	{"call limit", 160 * time.Millisecond, nil, false},
+	{"end of the total", 0, func() *tsx.Limits {
+		// The part of a longer total that is left when a timer runs near its end.
+		l := modding.DefaultModLimits
+		l.CallTotal = l.Call
+		return &l
+	}(), true},
+}
+
+// stepUntil steps a game whose scripts set timers of delay, until stop or 30 frames. The app's clock is not the system's, which the sandbox's limits use, so each frame lets delay pass on both.
+func stepUntil(app *nsgotest.App, delay time.Duration, step func(), stop func() bool) (frames int) {
+	for frames < 30 && !stop() {
+		frames++
+		app.Post(step)
+		app.Settle()
+		time.Sleep(delay)
+		app.Advance(delay + time.Millisecond)
+	}
+	return frames
+}
+
+func TestRunawayTimersFailTheMod(t *testing.T) {
+	if !modding.SandboxCapabilities().CanInterrupt {
+		t.Skip("runtime does not support preemptive JS interruption")
+	}
+	for _, hook := range []string{`onStep(arm);`, `onEvent("tick", arm);`} {
+		for _, tc := range runawayTimerCases {
+			t.Run(hook+" "+tc.name, func(t *testing.T) {
+				var mgr *modding.Manager
+				app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+					mgr = modding.NewManager(cx, modding.ManagerOptions{Limits: tc.limits})
+					if _, err := mgr.DiscoverFS(modFS(map[string]string{
+						"mod/mod.yaml": `manifestVersion: 1
+id: mod
+name: Mod
+version: "1.0.0"
+entry: mod.js
+`,
+						"mod/mod.js": fmt.Sprintf(`import { onEvent, onStep } from "game";
+const arm = () => { setTimeout(() => { while (true) {} }, %d); };
+%s`, tc.delay.Milliseconds(), hook),
+					})); err != nil {
+						t.Fatalf("DiscoverFS: %v", err)
+					}
+					if err := mgr.LoadAll(); err != nil {
+						t.Fatalf("LoadAll: %v", err)
+					}
+					return core.View{}
+				})
+
+				frames := stepUntil(app, tc.delay, func() {
+					mgr.Step(time.Second / 60)
+					mgr.Emit("tick", nil)
+				}, func() bool {
+					info, _ := mgr.Info("mod")
+					return info.State != modding.StateLoaded
+				})
+				if info, _ := mgr.Info("mod"); info.State != modding.StateFailed || !errors.Is(info.Error, tsx.ErrBudget) || errors.Is(info.Error, modding.ErrStepBudgetExceeded) != tc.overrun {
+					t.Fatalf("after %d frames: state=%v overruns=%d err=%v, want failed for its time, from overruns: %v", frames, info.State, info.BudgetOverruns, info.Error, tc.overrun)
+				}
+			})
+		}
+	}
+}
+
+// overrunApart emits events until four of them, each followed by a step in which nothing runs, have overrun the step budget. An event can be too short for a coarse clock to measure, so it may take more than four.
+func overrunApart(t *testing.T, app *nsgotest.App, emit, step func(), overruns func() int, failure func() error) {
+	t.Helper()
+	for range 1000 {
+		app.Post(func() {
+			emit()
+			step()
+			step()
+		})
+		app.Settle()
+		if err := failure(); err != nil {
+			t.Fatalf("disabled after %d overruns with idle steps between them: %v", overruns(), err)
+		}
+		if overruns() >= 4 {
+			return
+		}
+	}
+	t.Fatalf("%d overruns after 1000 events, want 4", overruns())
+}
+
+func TestSlowEventsApartKeepAModWithoutStepHook(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("the web does not count the time between steps")
+	}
+	var mgr *modding.Manager
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = modding.NewManager(cx, modding.ManagerOptions{StepBudget: time.Nanosecond})
+		if _, err := mgr.DiscoverFS(modFS(map[string]string{
+			"mod/mod.yaml": `manifestVersion: 1
+id: mod
+name: Mod
+version: "1.0.0"
+entry: mod.js
+`,
+			"mod/mod.js": `import { onEvent } from "game";
+onEvent("level", () => { for (let i = 0; i < 10000; i++) {} });`,
+		})); err != nil {
+			t.Fatalf("DiscoverFS: %v", err)
+		}
+		if err := mgr.LoadAll(); err != nil {
+			t.Fatalf("LoadAll: %v", err)
+		}
+		return core.View{}
+	})
+	overrunApart(t, app, func() { mgr.Emit("level", nil) }, func() { mgr.Step(time.Second / 60) },
+		func() int { info, _ := mgr.Info("mod"); return info.BudgetOverruns },
+		func() error { info, _ := mgr.Info("mod"); return info.Error })
 }
 
 func TestAsyncFaultIsolationCleansUpHooksAndPanels(t *testing.T) {
@@ -303,7 +540,6 @@ onStep(() => { n++; setState("siblingTicks", n); });`,
 			})
 
 			limits := modding.DefaultModLimits
-			limits.Call = 15 * time.Millisecond
 			limits.Memory = 1 << 20 // 1 MiB for fast OOM checks
 
 			var mgr *modding.Manager

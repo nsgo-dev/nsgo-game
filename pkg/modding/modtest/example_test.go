@@ -19,10 +19,7 @@ func ExampleNew() {
 		},
 	}
 
-	// The default 10ms per call is wall-clock time, which a busy machine can use up before the mod has run.
-	limits := modding.DefaultModLimits
-	limits.Call = limits.CallTotal
-	h, err := modtest.New(modtest.Options{Surface: &surface, Limits: &limits})
+	h, err := modtest.New(modtest.Options{Surface: &surface})
 	if err != nil {
 		panic(err)
 	}

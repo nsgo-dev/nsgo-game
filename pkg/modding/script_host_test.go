@@ -2,7 +2,9 @@ package modding_test
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +19,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// testScriptLimits gives a call 500 ms rather than the 10 ms of wall-clock time [modding.DefaultModLimits] does: a loaded machine can keep the process waiting longer than that in the middle of a call, which faults the script. Only the tests of the budget itself should run into it.
+// testScriptLimits gives a call 500 ms rather than the wall-clock time [modding.DefaultModLimits] does: a heavily loaded machine can keep the process waiting longer than that in the middle of a call, which faults the script. Only the tests of the budget itself should run into it.
 func testScriptLimits() *tsx.Limits {
 	l := modding.DefaultModLimits
 	l.Call = 500 * time.Millisecond
@@ -951,13 +953,91 @@ export function onEvent(ctx, name, payload) {
 	}
 }
 
+func TestRunawayTimersFaultTheScript(t *testing.T) {
+	if !modding.SandboxCapabilities().CanInterrupt {
+		t.Skip("runtime does not support preemptive JS interruption")
+	}
+	for _, tc := range runawayTimerCases {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := 0
+			var errs []error
+			var host *modding.ScriptHost
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				world := entities.NewWorld()
+				host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+					FS: modFS(map[string]string{"scripts/timer.js": fmt.Sprintf(`
+export function onStep(ctx, dt) {
+  ctx.emit("stepped");
+  setTimeout(() => { while (true) {} }, %d);
+}
+`, tc.delay.Milliseconds())}),
+					Limits:  tc.limits,
+					OnError: func(_ string, _ entities.Entity, err error) { errs = append(errs, err) },
+					OnEvent: func(modding.ScriptEvent) { steps++ },
+				})
+				if err := host.BindEntityScript(world, world.Spawn(), "timer", "world", "scripts/timer.js", true, nil); err != nil {
+					t.Fatalf("bind: %v", err)
+				}
+				return core.View{}
+			})
+
+			step := func() { host.Step(0.016) }
+			frames := stepUntil(app, tc.delay, step, func() bool { return len(errs) > 0 })
+			if len(errs) != 1 || !errors.Is(errs[0], tsx.ErrBudget) || errors.Is(errs[0], modding.ErrStepBudgetExceeded) != tc.overrun {
+				t.Fatalf("after %d frames: errors = %v, want one for the script's time, from overruns: %v", frames, errs, tc.overrun)
+			}
+
+			ran := steps
+			app.Post(step)
+			app.Settle()
+			if steps != ran {
+				t.Fatal("the script stepped after its timer was cut off")
+			}
+		})
+	}
+}
+
+func TestSlowEventsApartKeepAScriptWithoutOnStep(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("the web does not count the time between steps")
+	}
+	var host *modding.ScriptHost
+	var failure error
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		world := entities.NewWorld()
+		host = modding.NewScriptHost(cx, modding.ScriptHostOptions{
+			FS: modFS(map[string]string{"scripts/event.js": `
+export function onEvent(ctx, name, payload) {
+  for (let i = 0; i < 10000; i++) {}
+}
+`}),
+			StepBudget: time.Nanosecond,
+			OnError:    func(_ string, _ entities.Entity, err error) { failure = err },
+		})
+		if err := host.BindEntityScript(world, world.Spawn(), "event", "world", "scripts/event.js", true, nil); err != nil {
+			t.Fatalf("bind: %v", err)
+		}
+		return core.View{}
+	})
+	overrunApart(t, app, func() {
+		if err := host.Emit("level", nil); err != nil {
+			t.Errorf("emit: %v", err)
+		}
+	}, func() { host.Step(0.016) },
+		func() int { return modding.ScriptOverruns(host, "scripts/event.js") },
+		func() error { return failure })
+}
+
 func TestScriptHostDeterministicStepBudgetOverrunOrder(t *testing.T) {
+	// Every reading of the host's clock is a millisecond later, so each step overruns its budget without work that a slow build cannot finish within the call limit.
+	now := time.Unix(1_700_000_000, 0)
+	modding.SetMonotonicNow(t, func() time.Time {
+		now = now.Add(time.Millisecond)
+		return now
+	})
 	slow := `
 export function onStep(ctx, dt) {
-  // Milliseconds of work, as a shorter step can measure 0 on Windows' coarse clock.
-  let s = 0;
-  for (let i = 0; i < 1000000; i++) s += i;
-  ctx.state.s = s;
+  ctx.state.stepped = true;
 }
 `
 	var (

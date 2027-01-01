@@ -95,7 +95,7 @@ type ScriptHostOptions struct {
 	WatchPrefix string
 	// Limits overrides [DefaultModLimits] for each gameplay script's sandbox.
 	Limits *tsx.Limits
-	// StepBudget caps the wall-clock duration a single gameplay script may consume during one [ScriptHost.Step] call (defaults to [DefaultStepBudget] or Limits.Call; negative disables consecutive-overrun auto-faulting).
+	// StepBudget caps the wall-clock duration a single gameplay script may consume during one [ScriptHost.Step] call (defaults to [DefaultStepBudget], or Limits.Call when Limits sets a value other than [DefaultCallLimit]; negative disables consecutive-overrun auto-faulting). It counts timers and event handlers and resolves Limits.Call as [ManagerOptions].StepBudget does.
 	StepBudget time.Duration
 	// StepOverrunLimit is the number of consecutive [ScriptHost.Step] ticks a script may exceed StepBudget before faulting (defaults to [DefaultStepOverrunLimit]; negative disables auto-faulting).
 	StepOverrunLimit int
@@ -136,6 +136,8 @@ type compiledScriptInstance struct {
 	hasSchema  bool
 	hooks      scriptHooks
 	deps       map[string]struct{}
+	// steppedTime is scriptTime at the end of the last step.
+	steppedTime time.Duration
 }
 
 func (c *compiledScriptInstance) close() {
@@ -163,6 +165,14 @@ type loadedScript struct {
 	lastErr             error
 	consecutiveOverruns int
 	budgetOverruns      int
+}
+
+// fault keeps ls from running until a reload gives it a new sandbox. It stops the sandbox for err, whose waiting timers would otherwise go on holding the game up.
+func (ls *loadedScript) fault(err error) {
+	ls.faulted = true
+	if ls.active != nil {
+		ls.active.plugin.Interrupt(err)
+	}
 }
 
 type scriptBinding struct {
@@ -572,7 +582,13 @@ func (h *ScriptHost) Step(dt float64) {
 
 	// Track per-script accumulated step duration for this tick.
 	scriptDur := make(map[*loadedScript]time.Duration, len(h.scripts))
-	scriptStepped := make(map[*loadedScript]bool, len(h.scripts))
+	for _, ls := range h.scripts {
+		if ls.active != nil {
+			if between := scriptTime(ls.active.plugin) - ls.active.steppedTime; between > 0 {
+				scriptDur[ls] = between
+			}
+		}
+	}
 
 	for _, k := range order {
 		b := h.bindings[k]
@@ -604,28 +620,32 @@ func (h *ScriptHost) Step(dt float64) {
 		_, err := h.callScript(ls.active, phaseLive, b.entityKey, "__step", []any{b.entityKey, dt})
 		elapsed := monotonicNow().Sub(start)
 		scriptDur[ls] += elapsed
-		scriptStepped[ls] = true
 
 		if err != nil {
 			le := scriptLoadError(ls.path, "onStep", err)
 			if errors.Is(err, tsx.ErrBudget) || (ls.active.plugin != nil && ls.active.plugin.Stopped()) {
-				ls.faulted = true
+				ls.fault(err)
 			}
 			h.reportRuntimeError(ls, b.entity, le)
+		}
+	}
+	for _, ls := range h.scripts {
+		if ls.active != nil {
+			ls.active.steppedTime = scriptTime(ls.active.plugin)
 		}
 	}
 
 	if budget > 0 {
 		for _, p := range h.scriptOrder {
 			ls := h.scripts[p]
-			if ls == nil || !scriptStepped[ls] || ls.faulted {
+			if ls == nil || ls.faulted {
 				continue
 			}
 			if scriptDur[ls] > budget {
 				ls.budgetOverruns++
 				ls.consecutiveOverruns++
 				if overrunLimit > 0 && ls.consecutiveOverruns >= overrunLimit {
-					ls.faulted = true
+					ls.fault(ErrStepBudgetExceeded)
 					le := &loaderr.Error{
 						File:    ls.path,
 						Problem: fmt.Sprintf("script exceeded %v step budget %d consecutive times: %v", budget, ls.consecutiveOverruns, ErrStepBudgetExceeded),
@@ -706,7 +726,7 @@ func (h *ScriptHost) dispatchScriptEvent(ev ScriptEvent, target *scriptBinding) 
 		if _, err := h.callScript(ls.active, phaseLive, b.entityKey, "__event", []any{b.entityKey, ev.Name, cloneScriptValue(ev.Payload)}); err != nil {
 			le := scriptLoadError(ls.path, "onEvent", err)
 			if errors.Is(err, tsx.ErrBudget) || (ls.active.plugin != nil && ls.active.plugin.Stopped()) {
-				ls.faulted = true
+				ls.fault(err)
 			}
 			h.reportRuntimeError(ls, b.entity, le)
 			errs = append(errs, le)
@@ -1067,6 +1087,9 @@ func (h *ScriptHost) compileAndStartScript(cleanPath string, overlay map[string]
 				return
 			}
 			if ls := h.scripts[cleanPath]; ls != nil {
+				if errors.Is(err, tsx.ErrBudget) && ls.active != nil && ls.active.session == sess {
+					ls.fault(err)
+				}
 				le := scriptLoadError(cleanPath, "callback", err)
 				h.reportRuntimeError(ls, entities.Zero, le)
 			}
@@ -1117,6 +1140,7 @@ func (h *ScriptHost) compileAndStartScript(cleanPath string, overlay map[string]
 	inst.propSchema = schema
 	inst.hasSchema = hasSchema
 	inst.hooks = hooks
+	inst.steppedTime = scriptTime(plugin)
 	return inst, nil
 }
 
@@ -1175,31 +1199,11 @@ func (h *ScriptHost) reportRuntimeError(ls *loadedScript, e entities.Entity, le 
 }
 
 func (h *ScriptHost) effectiveLimits() tsx.Limits {
-	limits := DefaultModLimits
-	if h.opts.Limits != nil {
-		limits = *h.opts.Limits
-		if h.opts.StepBudget > 0 && limits.Call == 0 {
-			limits.Call = h.opts.StepBudget
-		}
-		return limits
-	}
-	if h.opts.StepBudget > 0 {
-		limits.Call = h.opts.StepBudget
-		if limits.CallTotal > 0 && limits.CallTotal < limits.Call*10 {
-			limits.CallTotal = limits.Call * 10
-		}
-	}
-	return limits
+	return sandboxLimits(h.opts.Limits, h.opts.StepBudget)
 }
 
 func (h *ScriptHost) effectiveStepBudget() time.Duration {
-	if h.opts.StepBudget < 0 {
-		return 0
-	}
-	if h.opts.StepBudget > 0 {
-		return h.opts.StepBudget
-	}
-	return h.effectiveLimits().Call
+	return stepBudgetFor(h.opts.Limits, h.opts.StepBudget)
 }
 
 func (h *ScriptHost) effectiveStepOverrunLimit() int {
