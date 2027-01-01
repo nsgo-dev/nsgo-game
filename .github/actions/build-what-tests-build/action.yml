@@ -1,0 +1,23 @@
+name: Build what the tests build
+description: Builds the main packages and web builds the root module's tests themselves build with the go command, one after another, so that the tests find them compiled. Go must already be set up.
+
+# A test binary's packages do not cover these builds: a main package is compiled and linked on its own, and a web build compiles the standard library, NSGo and the game module again for js/wasm. Left to the tests, they run beside every other package's tests, several of them compiling the same packages at once, inside limits meant for the tests' own work. On Windows, whose cache held none of them, TestPhoneWebBuildPlayModeBridgeHeadlessBrowserIntegration's web build took 5 minutes 7 seconds of the 5 minutes it has, TestBuildAndHelp up to 15 minutes and internal/gamecli more than its 60 (2027-01-01); on Linux, where the cache holds them, the same web build takes about 20 seconds. cache.yml runs this to put them in the caches it saves, and the jobs that restore those run it before the tests, when it builds only what changed since.
+runs:
+  using: composite
+  steps:
+    - name: Build what the tests build
+      shell: bash
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/test-builds"
+        mkdir -p "$out"
+        # apps/editor's, cmd/game's and cmd/nsgo-game's tests run go build on their package, and internal/gamecli's build generated editors out of the same packages as apps/editor.
+        go build -o "$out/" ./apps/editor ./cmd/game ./cmd/nsgo-game
+        # pkg/editor/editormcp's TestPhoneWebBuildPlayModeBridgeHeadlessBrowserIntegration. A release build's tags follow what the app uses and are part of every package's cache key, so only this app's own build stands in for it.
+        fixture=pkg/editor/editormcp/testdata/phonebridge
+        (cd "$fixture" && go tool nsgo build -target web -output "$out/phonebridge")
+        rm -rf "$fixture/.nsgo"
+        # internal/gamecli's TestPluginAcceptanceEndToEndAllContributionsAndTargets vets and builds a game made from the starter template for the web.
+        go tool nsgo check -target web ./template/template
+        GOOS=js GOARCH=wasm go build -o "$out/starter.wasm" ./template/template
+        rm -rf "$out"

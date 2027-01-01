@@ -696,9 +696,9 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: macos
-      # The editor and game commands' tests each run go build . at once beside every other test binary, so they are built here first, one after another; with the cache cache.yml has just built from main this costs about nothing, and without it their tests stay inside their 25-minute -timeout.
-      - name: Build the main packages the tests build
-        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./cmd/game ./cmd/nsgo-game
+      # With the cache cache.yml has just built from main this costs about nothing, and without it the tests stay inside their 25-minute -timeout.
+      - name: Build what the tests build
+        uses: ./.github/actions/build-what-tests-build
       # Never pass -short: TestGeneratedProjectCIWorkflowRuns runs the generated project's CI on each OS. Skip TestBackendVisualParity here because the next step runs it strictly with NSGO_REQUIRE_HARDWARE_GPU=1 and NSGO_PARITY_DIFF_DIR.
       - name: Test the root module
         env:

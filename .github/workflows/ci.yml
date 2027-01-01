@@ -625,6 +625,10 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: windows
+      # A pull request runs only the changed packages' tests, which the daily cache serves well enough.
+      - name: Build what the tests build
+        if: needs.scope.outputs.windows == '["./..."]' && needs.scope.outputs.windows_run == ''
+        uses: ./.github/actions/build-what-tests-build
       # GitHub-hosted windows-2025 runners have no discrete GPU (WARP software adapter), so leave NSGO_REQUIRE_HARDWARE_GPU unset until NSGo supports opt-in software adapters on HardwareRenderer (https://github.com/nsgo-dev/nsgo/issues/5360).
       - name: Test
         if: needs.scope.outputs.windows != '[]'
