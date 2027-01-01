@@ -1087,8 +1087,8 @@ func TestHostRecoversPanicInNewMatch(t *testing.T) {
 	)
 	runner := &Runner{
 		OnPanic: func(p Panic) PanicAction {
+			panicVal.Store(p) // before the count, which the test waits for
 			panics.Add(1)
-			panicVal.Store(p)
 			return StopMatch
 		},
 	}
