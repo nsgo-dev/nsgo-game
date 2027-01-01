@@ -184,8 +184,15 @@ func TestHostMigration4PeerRealRelayGracefulAbruptAndChained(t *testing.T) {
 			if err != nil || next != ids[1] {
 				t.Fatalf("LeaveGracefully = (%d, %v), want (%d, nil)", next, err, ids[1])
 			}
-			// Give the reliable handover a moment to flush through the relay before closing Peer 0.
-			time.Sleep(30 * time.Millisecond)
+			// Closing Peer 0 drops what it has not sent yet, so it stays until every other peer has the handover.
+			waitUntil("the handover to reach every peer", func() bool {
+				for _, p := range peers[1:] {
+					if p.migrator.HostID() != ids[1] {
+						return false
+					}
+				}
+				return true
+			})
 			_ = peers[0].listenHost.CloseWithReason(ReasonHostMigrating)
 			_ = peers[0].client.Close()
 			peers[0].closed = true

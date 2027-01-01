@@ -155,11 +155,17 @@ func startApp(t *testing.T, ctl func(*nsgotest.App, *app) controls, opts ...nsgo
 	return p
 }
 
-// step runs the app until the game has taken one more fixed step.
+// step runs the app until the game has taken one more fixed step, and waits out a load that step started: the loading screen covers the stage, so a touch would not reach the game. Files load in real time, during which the game's clock stands still.
 func (p *player) step() {
 	p.t.Helper()
 	for n := p.a.steps; p.a.steps == n; {
 		p.app.Advance(time.Second / 60)
+	}
+	for deadline := time.Now().Add(30 * time.Second); p.a.scenes.Loading(); p.app.Settle() {
+		if time.Now().After(deadline) {
+			p.t.Fatal("the area is still loading after 30 seconds")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

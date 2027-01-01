@@ -77,20 +77,22 @@ func TestPathGuidingFindsDoorGap(t *testing.T) {
 	}
 }
 
-// TestPathGuidingCostsLittleInTheOpen renders an open, directly lit scene, where guiding has little to find: it may take only a small multiple of the time.
+// TestPathGuidingCostsLittleInTheOpen renders an open, directly lit scene, where guiding has little to find: it may take only a small multiple of the time. The two kinds of render take turns, and more of them run while the limit is passed, so that other work on the machine must slow every guided render down to fail it.
 func TestPathGuidingCostsLittleInTheOpen(t *testing.T) {
 	o := CameraRenderOptions{Width: 64, Height: 48, Samples: 32}
-	fastest := func(g *PathGuidingOptions) time.Duration {
-		best := time.Duration(math.MaxInt64)
-		for range 3 {
-			o.PathGuiding = g
-			start := time.Now()
-			renderPaths(t, cornerScene(), cornerCamera(), o)
-			best = min(best, time.Since(start))
-		}
-		return best
+	render := func(g *PathGuidingOptions) time.Duration {
+		o.PathGuiding = g
+		start := time.Now()
+		renderPaths(t, cornerScene(), cornerCamera(), o)
+		return time.Since(start)
 	}
-	plain, guided := fastest(nil), fastest(&PathGuidingOptions{})
+	plain, guided := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for round := range 20 {
+		plain, guided = min(plain, render(nil)), min(guided, render(&PathGuidingOptions{}))
+		if round >= 2 && guided <= 3*plain {
+			break
+		}
+	}
 	t.Logf("guided %v, unguided %v", guided, plain)
 	if guided > 3*plain {
 		t.Errorf("guiding takes %v in an open scene, %v without it", guided, plain)
