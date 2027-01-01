@@ -2,6 +2,6 @@
 version: 1
 files:
   - path: assets/lantern_shrine.glb
-    sha256: 6428a1a5b268564086cf8e9ccd34508f2ff504488e2a68cdd936ec51411817eb
+    sha256: 7fd5177d2e7b3bb20a7629cbc11a86ec2c86a4e12267a35cec5311eb2542a36a
   - path: assets/shrine.scene.yaml
     uid: crssymqft8e92
