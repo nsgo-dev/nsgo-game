@@ -126,6 +126,7 @@ func ProfilerPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 func (e *Editor) newProfilerHost() profiler.Host {
 	return profiler.Host{
 		Notify:            e.notify,
+		Post:              e.Post,
 		Report:            e.report,
 		ReportStatusError: e.reportStatusError,
 		SetStatus:         func(status string) { e.Status = status },

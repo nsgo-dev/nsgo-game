@@ -2,8 +2,10 @@ package profiler
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +27,38 @@ func TestSetOpenBumpsSeqAndNotifiesOnChange(t *testing.T) {
 	s.SetOpen(true)
 	if s.Seq() != seq1 || notified != 1 {
 		t.Fatalf("SetOpen(true) again: Seq %d -> %d, notified %d times, want no change", seq1, s.Seq(), notified)
+	}
+}
+
+// TestBackgroundFetchChangesTheEditorOnlyThroughPost opens the panel on a remote game before any view is mounted: the fetch runs on a goroutine of its own, so it must hand its refresh to Host.Post rather than call Host.Notify beside the goroutine that owns the editor.
+func TestBackgroundFetchChangesTheEditorOnlyThroughPost(t *testing.T) {
+	client := &fakeProfilerClient{fn: func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		if name == mcp.ToolPerfFrameSpans {
+			return json.RawMessage(`{"configured":true,"frame":7}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}}
+	var notified atomic.Int32
+	posted := make(chan func(), 1)
+	s := New(Host{Notify: func() { notified.Add(1) }, Post: func(fn func()) { posted <- fn }})
+	s.Attach(client, false, "test")
+	before := notified.Load()
+	s.SetOpen(true)
+	var refresh func()
+	select {
+	case refresh = <-posted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the background fetch posted no refresh")
+	}
+	if got := notified.Load(); got != before+1 {
+		t.Fatalf("%d notifications before the posted refresh ran, want only SetOpen's own", got-before)
+	}
+	if spans := s.Snapshot().FlameSpans; spans == nil || spans.Frame != 7 {
+		t.Fatalf("FlameSpans = %+v, want the fetched frame 7", spans)
+	}
+	refresh()
+	if got := notified.Load(); got != before+2 {
+		t.Fatalf("%d notifications after the posted refresh ran, want 2", got-before)
 	}
 }
 

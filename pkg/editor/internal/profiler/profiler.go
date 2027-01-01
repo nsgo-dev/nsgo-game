@@ -441,6 +441,8 @@ func (c *bridgeClient) Close() error {
 type Host struct {
 	// Notify refreshes the editor UI after a profiler change; it runs on the UI goroutine.
 	Notify func()
+	// Post runs fn as the editor's owner: on the UI goroutine while a view is mounted, otherwise one at a time with the editor's other background callbacks. Work on the profiler's own goroutines changes the editor only through it.
+	Post func(fn func())
 	// Report shows err in the status bar and the Output panel; nil is ignored.
 	Report func(err error)
 	// ReportStatusError shows msg as an error in the status bar and the Output panel.
@@ -903,7 +905,7 @@ func (s *State) StartPoller() {
 	}
 	stopCh := make(chan struct{})
 	doneCh := make(chan struct{})
-	pollCtx, pollCancel := context.WithCancel(context.Background())
+	pollCtx, pollCancel := context.WithCancel(withBackground(context.Background()))
 	s.pollStop = stopCh
 	s.pollDone = doneCh
 	s.pollCancel = pollCancel
@@ -974,6 +976,23 @@ func (s *State) StopPoller() {
 	}
 }
 
+// backgroundKey marks the context of work that runs on one of the profiler's own goroutines rather than on the one that owns the editor.
+type backgroundKey struct{}
+
+// withBackground returns ctx marked as running off the editor's goroutine, so that notifyFrom posts instead of calling the host directly.
+func withBackground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundKey{}, true)
+}
+
+// notifyFrom refreshes the editor UI after a change made under ctx. A background goroutine always posts: without a mounted view, calling the host directly would race with the goroutine that owns the editor, such as one about to mount a view.
+func (s *State) notifyFrom(ctx context.Context) {
+	if ctx.Value(backgroundKey{}) != nil {
+		s.host.Post(s.host.Notify)
+		return
+	}
+	s.postOrNotify()
+}
+
 func (s *State) postOrNotify() {
 	if s == nil {
 		return
@@ -1017,7 +1036,7 @@ func (s *State) Poll(ctx context.Context) error {
 		}
 		s.mu.Unlock()
 		if !stale {
-			s.postOrNotify()
+			s.notifyFrom(ctx)
 		}
 		return err
 	}
@@ -1032,7 +1051,7 @@ func (s *State) Poll(ctx context.Context) error {
 		}
 		s.mu.Unlock()
 		if !stale {
-			s.postOrNotify()
+			s.notifyFrom(ctx)
 		}
 		return fmt.Errorf("editor: decode %s result: %w", mcp.ToolPerfReadout, err)
 	}
@@ -1130,7 +1149,7 @@ func (s *State) Poll(ctx context.Context) error {
 	s.seq++
 	s.mu.Unlock()
 
-	s.postOrNotify()
+	s.notifyFrom(ctx)
 	return nil
 }
 
@@ -1510,7 +1529,7 @@ func (s *State) Reset(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
-	s.postOrNotify()
+	s.notifyFrom(ctx)
 	return resetErr
 }
 
@@ -1538,7 +1557,7 @@ func (s *State) ResetFromUI() {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(withBackground(context.Background()), 2*time.Second)
 		err := s.Reset(ctx)
 		cancel()
 		if err != nil {
@@ -2053,13 +2072,13 @@ func (s *State) RecordCPUProfile(ctx context.Context, seconds float64) (*mcp.Pro
 	s.metric = MetricProfiles
 	s.seq++
 	s.mu.Unlock()
-	s.postOrNotify()
+	s.notifyFrom(ctx)
 
 	args, err := json.Marshal(struct {
 		Seconds float64 `json:"seconds"`
 	}{Seconds: seconds})
 	if err != nil {
-		s.finishProfileError(gen, token, client, err)
+		s.finishProfileError(ctx, gen, token, client, err)
 		return nil, err
 	}
 
@@ -2070,14 +2089,14 @@ func (s *State) RecordCPUProfile(ctx context.Context, seconds float64) (*mcp.Pro
 		raw, err = client.CallTool(runCtx, mcp.ToolProfileCPU, json.RawMessage(args))
 	}
 	if err != nil {
-		s.finishProfileError(gen, token, client, err)
+		s.finishProfileError(ctx, gen, token, client, err)
 		return nil, err
 	}
 
 	var res mcp.ProfileResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		decErr := fmt.Errorf("editor: decode %s result: %w", mcp.ToolProfileCPU, err)
-		s.finishProfileError(gen, token, client, decErr)
+		s.finishProfileError(ctx, gen, token, client, decErr)
 		return nil, decErr
 	}
 
@@ -2095,11 +2114,11 @@ func (s *State) RecordCPUProfile(ctx context.Context, seconds float64) (*mcp.Pro
 		s.seq++
 	}
 	s.mu.Unlock()
-	s.postOrNotify()
+	s.notifyFrom(ctx)
 	return &res, nil
 }
 
-func (s *State) finishProfileError(gen, token uint64, client Client, err error) {
+func (s *State) finishProfileError(ctx context.Context, gen, token uint64, client Client, err error) {
 	s.mu.Lock()
 	changed := false
 	if s.profileToken == token {
@@ -2118,7 +2137,7 @@ func (s *State) finishProfileError(gen, token uint64, client Client, err error) 
 	}
 	s.mu.Unlock()
 	if changed {
-		s.postOrNotify()
+		s.notifyFrom(ctx)
 	}
 }
 
@@ -2149,10 +2168,10 @@ func (s *State) RecordCPUProfileFromUI() {
 
 	go func() {
 		timeout := time.Duration(seconds*float64(time.Second)) + 10*time.Second
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(withBackground(context.Background()), timeout)
 		res, err := s.RecordCPUProfile(ctx, seconds)
 		cancel()
-		s.postUIAction(func() {
+		s.host.Post(func() {
 			if err != nil {
 				s.mu.Lock()
 				stale := s.generation != gen
@@ -2205,7 +2224,7 @@ func (s *State) CaptureHeapProfile(ctx context.Context) (*mcp.ProfileResult, err
 			s.seq++
 		}
 		s.mu.Unlock()
-		s.postOrNotify()
+		s.notifyFrom(ctx)
 		return nil, err
 	}
 
@@ -2219,7 +2238,7 @@ func (s *State) CaptureHeapProfile(ctx context.Context) (*mcp.ProfileResult, err
 			s.seq++
 		}
 		s.mu.Unlock()
-		s.postOrNotify()
+		s.notifyFrom(ctx)
 		return nil, decErr
 	}
 
@@ -2233,7 +2252,7 @@ func (s *State) CaptureHeapProfile(ctx context.Context) (*mcp.ProfileResult, err
 		s.seq++
 	}
 	s.mu.Unlock()
-	s.postOrNotify()
+	s.notifyFrom(ctx)
 	return &res, nil
 }
 
@@ -2271,10 +2290,10 @@ func (s *State) CaptureHeapProfileFromUI() {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(withBackground(context.Background()), 10*time.Second)
 		res, err := s.CaptureHeapProfile(ctx)
 		cancel()
-		s.postUIAction(func() {
+		s.host.Post(func() {
 			if err != nil {
 				s.host.Report(err)
 				return
@@ -2287,17 +2306,6 @@ func (s *State) CaptureHeapProfileFromUI() {
 			s.host.Notify()
 		})
 	}()
-}
-
-func (s *State) postUIAction(fn func()) {
-	s.mu.Lock()
-	scope := s.scope
-	s.mu.Unlock()
-	if scope != nil && !scope.Disposed() {
-		scope.Post(fn)
-		return
-	}
-	fn()
 }
 
 // SetProfileSort explicitly sets the active sort column and direction for the sampled function table.

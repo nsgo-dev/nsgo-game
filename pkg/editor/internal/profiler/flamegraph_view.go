@@ -168,7 +168,7 @@ func (s *State) refreshActiveTabAsync(metric Metric) {
 			}
 			s.mu.Unlock()
 			if updated {
-				s.postOrNotify()
+				s.notifyFrom(ctx)
 			}
 			return nil
 		})
@@ -199,7 +199,7 @@ func (s *State) refreshActiveTabAsync(metric Metric) {
 			}
 			s.mu.Unlock()
 			if updated {
-				s.postOrNotify()
+				s.notifyFrom(ctx)
 			}
 			return nil
 		})
@@ -235,12 +235,12 @@ func (s *State) SelectFlameFrame(ctx context.Context, frame int) (*mcp.PerfFrame
 	s.mu.Unlock()
 
 	if client == nil {
-		s.postOrNotify()
+		s.notifyFrom(ctx)
 		return nil, ErrNotConnected
 	}
 	res, err := fetchFrameSpans(ctx, client, frame, mode)
 	if err != nil {
-		s.postOrNotify()
+		s.notifyFrom(ctx)
 		return nil, err
 	}
 	s.mu.Lock()
@@ -249,7 +249,7 @@ func (s *State) SelectFlameFrame(ctx context.Context, frame int) (*mcp.PerfFrame
 		s.seq++
 	}
 	s.mu.Unlock()
-	s.postOrNotify()
+	s.notifyFrom(ctx)
 	return res, nil
 }
 
@@ -276,12 +276,12 @@ func (s *State) SelectSpikeFlameFrame(ctx context.Context) (*mcp.PerfFrameSpansR
 	s.mu.Unlock()
 
 	if client == nil {
-		s.postOrNotify()
+		s.notifyFrom(ctx)
 		return nil, ErrNotConnected
 	}
 	res, err := fetchFrameSpans(ctx, client, 0, "spike")
 	if err != nil {
-		s.postOrNotify()
+		s.notifyFrom(ctx)
 		return nil, err
 	}
 	s.mu.Lock()
@@ -293,7 +293,7 @@ func (s *State) SelectSpikeFlameFrame(ctx context.Context) (*mcp.PerfFrameSpansR
 		s.seq++
 	}
 	s.mu.Unlock()
-	s.postOrNotify()
+	s.notifyFrom(ctx)
 	return res, nil
 }
 
@@ -372,7 +372,7 @@ func (s *State) dispatchFlameFetch(fn func(ctx context.Context) error) {
 	if bound, ok := client.(scopeBoundClient); ok {
 		if targetScope := bound.boundScope(); targetScope != nil && !targetScope.Disposed() {
 			targetScope.Post(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				ctx, cancel := context.WithTimeout(withBackground(context.Background()), 2*time.Second)
 				_ = fn(ctx)
 				cancel()
 			})
@@ -386,7 +386,7 @@ func (s *State) dispatchFlameFetch(fn func(ctx context.Context) error) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(withBackground(context.Background()), 2*time.Second)
 		_ = fn(ctx)
 		cancel()
 	}()
