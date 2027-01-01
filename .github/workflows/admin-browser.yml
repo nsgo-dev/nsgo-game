@@ -26,8 +26,7 @@ permissions:
 jobs:
   smoke:
     name: Chromium console smoke test
-    # On a push, NSGO_LINUX_RUNNER (cirun-linux) moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's 20 shared runners; the run ID suffix ties each VM to its job. A manual run stays on the hosted runner.
-    runs-on: ${{ github.event_name == 'push' && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -37,8 +36,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
         with:
-          job: cirun
-          restore: ${{ runner.environment == 'self-hosted' }}
+          job: linux
       - name: Build service daemons
         run: |
           mkdir -p "$RUNNER_TEMP/admin-smoke-bin"

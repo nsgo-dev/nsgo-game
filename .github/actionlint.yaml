@@ -3,3 +3,8 @@ self-hosted-runner:
   labels:
     # GetMac's macOS images (https://getmac.io/docs/runner-images/workflow-labels).
     - getmac-sequoia
+    # Blacksmith's images (https://docs.blacksmith.sh/blacksmith-runners/overview#runner-tags).
+    - blacksmith-2vcpu-ubuntu-2404
+    - blacksmith-4vcpu-ubuntu-2404
+    - blacksmith-8vcpu-ubuntu-2404
+    - blacksmith-6vcpu-macos-15

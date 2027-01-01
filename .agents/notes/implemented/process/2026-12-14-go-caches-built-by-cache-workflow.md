@@ -48,3 +48,7 @@ That pull request's own CI run restored none of them: `main`'s old caches still 
 ## Revision (2026-12-18): Nightly runs after a fresh cache
 
 The daily run first ran at 05:17 Asia/Tokyo, after Nightly, and skipped its rebuild when that UTC day's key already existed. GitHub delays scheduled runs by hours (the runs meant for 20:17 UTC started at 01:26, 09:13, 14:59 and 23:39), so one run often landed on the next UTC day and the following one skipped: on 12-17 Nightly started at 21:58 UTC on a cache built at 01:26 from a main 20 hours older, and its macOS suite recompiled the editor, launcher and game commands until it ran out of its 75 minutes. The key now ends in the run's UTC time, every run rebuilds, and the scheduled run's last job starts Nightly with `gh workflow run`, so Nightly always restores caches built from main minutes before, whatever GitHub's delay. Nightly's start time follows the cache run's instead of a fixed hour, and a push to `main` that changes a `go.sum` and the daily run on the same day both rebuild where one used to skip.
+
+## Revision (2027-01-01): Blacksmith instead of Cirun
+
+The Linux and macOS jobs moved to Blacksmith ([Linux and macOS on Blacksmith](2027-01-01-linux-and-macos-on-blacksmith.md)). The `cirun` cache is now `linux`, restored by every run of Test (Linux), Check and examples (Linux), CodeQL's Go analysis and the admin browser smoke test, without the self-hosted condition. `scope`, `linux` and `macos` live in Blacksmith's cache, outside GitHub's 10 GB, so only the Windows job deletes older caches.

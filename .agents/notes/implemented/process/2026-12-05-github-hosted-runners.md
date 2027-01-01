@@ -8,7 +8,7 @@ Every CI job ran on Depot's runners (`depot-ubuntu-24.04`, `depot-ubuntu-24.04-4
 
 ## Decision
 
-- Every workflow runs on GitHub-hosted runners: `ubuntu-24.04` for both Linux sizes (a public repository's standard Linux runner has four vCPUs, as `depot-ubuntu-24.04-4` had), `macos-15` and `windows-2025`.
+- Every workflow runs on GitHub-hosted runners: `ubuntu-24.04` for both Linux sizes (a public repository's standard Linux runner has four vCPUs, as `depot-ubuntu-24.04-4` had), `macos-15` and `windows-2025`. The Linux and macOS jobs have since moved to Blacksmith ([Linux and macOS on Blacksmith](2027-01-01-linux-and-macos-on-blacksmith.md)).
 - `.github/actionlint.yaml` is removed, as GitHub's labels need no declaration, and so is the `check.yml` step that rejected GitHub-hosted labels, with the `AGENTS.md` rule it enforced.
 - `rerun-lost-runner-jobs.yml` stays and matches any annotation saying a runner "lost communication with the server", which GitHub writes for GitHub-hosted runners as well as self-hosted ones. [CI one job per system](2026-12-06-ci-one-job-per-system.md) has since removed it, as its reruns joined the queue of the shared job pool.
 - The Windows tests that clear `GOCACHEPROG` keep doing so; with no external cache configured it changes nothing ([phone bridge cache](../testing/2026-11-30-windows-phone-bridge-build-cache.md), [agent-eval cache](../testing/2026-11-30-agenteval-windows-test-cache.md)).

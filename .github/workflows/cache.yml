@@ -1,8 +1,8 @@
 name: Cache
 
-# Saves on main the Go caches ci.yml restores (.github/actions/setup-go), which CodeQL, the admin browser smoke test and Nightly's macOS jobs restore too: Classify change scope's, Test (Windows)'s and Test (macOS)'s on GitHub's runners, and the one Test (Linux) and Check and examples (Linux) share on a Cirun VM. A run can read only the caches its own branch or main saved, so no other workflow saves a Go cache: the rest use the setup-go action or actions/setup-go with cache: false. Before this workflow, each of ci.yml's jobs saved its cache from the first run of the day on main, restored the day before's, added to it and saved it again: Go trims only what a build cache has not used in five days, so each cache held five days of main's packages (Check and examples (Linux)'s reached 5.3 GB), the repository's caches passed GitHub's 10 GB and evicted each other, and a pull request often found none.
+# Saves on main the Go caches ci.yml restores (.github/actions/setup-go), which CodeQL, the admin browser smoke test and Nightly's macOS jobs restore too: Classify change scope's, Test (Windows)'s, Test (macOS)'s and the one Test (Linux) and Check and examples (Linux) share, each on the kind of runner its ci.yml job has: the Linux and macOS ones on Blacksmith, whose cache actions save to Blacksmith's own cache, which GitHub's runners do not read. A run can read only the caches its own branch or main saved, so no other workflow saves a Go cache: the rest use the setup-go action or actions/setup-go with cache: false. Before this workflow, each of ci.yml's jobs saved its cache from the first run of the day on main, restored the day before's, added to it and saved it again: Go trims only what a build cache has not used in five days, so each cache held five days of main's packages (Check and examples (Linux)'s reached 5.3 GB), the repository's caches passed GitHub's 10 GB and evicted each other, and a pull request often found none.
 #
-# Each job builds its cache from empty with the compiling its ci.yml job does, without running the tests, then deletes main's older Go caches of its kind of runner, which no run restores once a newer one exists. It runs daily, on main's pushes that change what a cache is keyed on, and by hand. Hosted Linux runs of Test (Linux) and Check and examples (Linux) (fork pull requests, manual runs, the nightly run) get no cache: one would add about 2 GB and push the total back towards the limit.
+# Each job builds its cache from empty with the compiling its ci.yml job does, without running the tests, and the Windows job then deletes main's older Windows caches, which no run restores once a newer one exists, to stay under GitHub's 10 GB (Blacksmith's cache drops the least recently used by itself). It runs daily, on main's pushes that change what a cache is keyed on, and by hand.
 
 on:
   schedule:
@@ -27,12 +27,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
-  hosted:
+  go:
     name: Go (${{ matrix.job }})
     if: github.ref == 'refs/heads/main'
     # NSGO_WINDOWS_RUNNER (cirun-windows) builds the Windows cache on the VM Test (Windows) then runs on, as ci.yml does; unset, the hosted windows-2025.
     runs-on: ${{ matrix.job == 'windows' && vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || matrix.os }}
-    # At most 36 (macOS), 20 (Windows) and 1 (scope) minutes over the last 6 runs.
+    # On GitHub's runners, at most 41 (macOS), 22 (Windows) and 1 (scope) minutes.
     timeout-minutes: ${{ matrix.job == 'macos' && 60 || 45 }}
     permissions:
       contents: read
@@ -42,11 +42,11 @@ jobs:
       matrix:
         include:
           - job: scope
-            os: ubuntu-24.04
+            os: blacksmith-2vcpu-ubuntu-2404
           - job: windows
             os: windows-2025
           - job: macos
-            os: macos-15
+            os: blacksmith-6vcpu-macos-15
     defaults:
       run:
         shell: bash
@@ -84,7 +84,7 @@ jobs:
           cd tools
           go tool nsgo test -run '^$' ./... -- -exec true
       # Nightly's macOS jobs restore this cache too, and test the root and tools modules on macOS: without their test binaries in it, the root suite compiled for most of its run and never finished.
-      # The main packages are built too: their tests run `go build .` (apps/editor, cmd/game, cmd/nsgo-game), a build the test binaries do not cover, and all of them at once on the 3-core runner passed the suite's 25-minute -timeout.
+      # The main packages are built too: their tests run `go build .` (apps/editor, cmd/game, cmd/nsgo-game), a build the test binaries do not cover, and all of them at once on GitHub's 3-core runner passed the suite's 25-minute -timeout.
       - name: Vet iOS and build the macOS test binaries
         if: matrix.job == 'macos'
         run: |
@@ -101,9 +101,9 @@ jobs:
         with:
           path: ${{ steps.go.outputs.path }}
           key: ${{ steps.go.outputs.key }}
-      # Every Go cache on main of this kind of runner but the one just saved: older days, older go.sum files and Go versions, and the hosted Linux caches of Test (Linux) and Check and examples (Linux) that ci.yml saved before this workflow.
+      # Every Windows Go cache on main but the one just saved: older days, older go.sum files and Go versions. GitHub's API does not list the caches saved on Blacksmith.
       - name: Delete main's older Go caches
-        if: steps.save.outcome == 'success'
+        if: matrix.job == 'windows' && steps.save.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PREFIX: ${{ steps.go.outputs.runner-prefix }}
@@ -134,16 +134,12 @@ jobs:
                 curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
               done
 
-  # The Go cache Test (Linux) and Check and examples (Linux) restore on the Cirun VMs (nsgo-dev/.cirun) that run them for this repository's own pull requests and main's pushes. It is built on one of those VMs, as the cache restores only at the paths it was saved from and Go's build cache keys each package by its directory: a VM runs as another user in another work directory than GitHub's runners. This is the one scheduled job that runs on a Cirun VM; every other scheduled or manual job stays on GitHub's runners.
-  # The VM has no gh, so the steps call the REST API with curl and jq.
-  cirun:
-    name: Go (Cirun)
-    if: github.ref == 'refs/heads/main' && vars.NSGO_LINUX_RUNNER != ''
-    runs-on: ${{ format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) }}
+  # The Go cache Test (Linux) and Check and examples (Linux) share. It is built on the machine they run on, as Blacksmith's cache is read only there, the cache restores only at the paths it was saved from and Go's build cache keys each package by its directory.
+  linux:
+    name: Go (linux)
+    if: github.ref == 'refs/heads/main'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: write
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,7 +149,7 @@ jobs:
         id: go
         uses: ./.github/actions/setup-go
         with:
-          job: cirun
+          job: linux
           restore: 'false'
       # -exec true builds every test binary Test (Linux) runs for the root and tools modules, and Check and examples (Linux) for the examples, and runs none of them.
       - name: Build the Linux test binaries
@@ -172,27 +168,11 @@ jobs:
         with:
           path: ${{ steps.go.outputs.path }}
           key: ${{ steps.go.outputs.key }}
-      - name: Delete main's older Cirun Go caches
-        if: steps.save.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREFIX: ${{ steps.go.outputs.runner-prefix }}
-          KEEP: ${{ steps.go.outputs.key }}
-        run: |
-          set -euo pipefail
-          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches"
-          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$api?ref=$GITHUB_REF&key=$PREFIX&per_page=100" \
-            | jq -r --arg keep "$KEEP" '.actions_caches[] | select(.key != $keep) | "\(.id) \(.key)"' \
-            | while read -r id key; do
-                echo "Deleting $key"
-                curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
-              done
 
   # Nightly has no schedule of its own: GitHub delays scheduled runs by hours, so with two schedules Nightly ran on whichever cache was there, up to a day behind main, and its macOS suite recompiled the editor until it ran out of time. Starting it here orders the two whatever the delay.
   nightly:
     name: Start Nightly
-    needs: [hosted, cirun]
+    needs: [go, linux]
     if: ${{ !cancelled() && github.event_name == 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -43,7 +43,7 @@ runs:
       run: |
         New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\go-tmp" | Out-Null
         "GOCACHE=$env:RUNNER_TEMP\go-build", "GOTMPDIR=$env:RUNNER_TEMP\go-tmp" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-    # A self-hosted runner, a Cirun VM (nsgo-dev/.cirun), keeps its caches under a prefix of its own: it runs as another user in another work directory, and Go's build cache keys every package outside GOROOT by its directory, so a cache built on GitHub's runners would miss there even where it restored.
+    # A runner that is not GitHub's (Blacksmith's, or a Cirun VM defined in nsgo-dev/.cirun) keeps its caches under a prefix of its own: its work directory can differ, and Go's build cache keys every package outside GOROOT by its directory, so a cache built on GitHub's runners would miss there even where it restored. On Blacksmith the cache actions also save to Blacksmith's own cache, which other runners do not read, and on its Linux machines GOCACHEPROG serves the build cache from one the whole repository shares, so what the cache here brings a Linux job is mostly the modules.
     - name: Resolve the cache key
       id: key
       shell: bash

@@ -32,7 +32,7 @@ jobs:
   # The commit benchmarks and size budgets compare with: the dispatch input, or the last commit on the branch from at least 24 hours before, or the parent of HEAD when the branch has nothing that old.
   base:
     name: Choose the comparison commit
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.base.outputs.sha }}
@@ -107,7 +107,7 @@ jobs:
           - name: editor rest
             packages: editor
             flags: -skip=^Test([0-9]|[A-S])
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 35
     steps:
       - name: Check out
@@ -192,7 +192,7 @@ jobs:
           esac
           # shellcheck disable=SC2086 # one argument per package
           go tool nsgo test $pkgs -- -race -timeout=25m ${SHARD_FLAGS:+"$SHARD_FLAGS"}
-      # Do not set NSGO_REQUIRE_HARDWARE_GPU=1 on GPU-less ubuntu-24.04 until NSGo supports opt-in Mesa llvmpipe on HardwareRenderer (https://github.com/nsgo-dev/nsgo/issues/5360).
+      # Do not set NSGO_REQUIRE_HARDWARE_GPU=1 on the GPU-less Linux runner until NSGo supports opt-in Mesa llvmpipe on HardwareRenderer (https://github.com/nsgo-dev/nsgo/issues/5360).
       - name: Run 3D backend visual parity suite (OpenGL/EGL)
         if: ${{ !cancelled() && matrix.shard.name == 'scenemodel A-M' }}
         env:
@@ -209,7 +209,7 @@ jobs:
   benchmarks:
     name: Performance baselines
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     # -against runs every benchmark six times, three on each checkout, so the job's length follows the machine: 5 minutes on an AMD EPYC 9R45, 7 to 14 on an EPYC 9R14 or an Intel Xeon 6975P-C, and past 15 on a slow one of those, which cut runs off before they reached ./pkg/physics. The limit only stops a hung run.
     timeout-minutes: 30
     steps:
@@ -223,7 +223,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # This runner label hands out machines whose speed differs by up to 30% for the same commit even with the same processor (AMD EPYC 9R45 96-Core Processor), and by 35-85% across processors, so stored times cannot hold ns/op to 25%. game bench -against runs the benchmarks of the commit this one is based on interleaved with this commit's on the same machine and holds ns/op to those; this line shows which machine a run got.
+      # GitHub's ubuntu-24.04, where this job ran before Blacksmith, hands out machines whose speed differs by up to 30% for the same commit even with the same processor (AMD EPYC 9R45 96-Core Processor), and by 35-85% across processors, so stored times cannot hold ns/op to 25%. game bench -against runs the benchmarks of the commit this one is based on interleaved with this commit's on the same machine and holds ns/op to those; this line shows which machine a run got.
       - name: Show the runner's CPU
         run: |
           grep -m1 'model name' /proc/cpuinfo
@@ -263,7 +263,7 @@ jobs:
   web-size-budget:
     name: WebAssembly size budget
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - name: Check out
@@ -346,7 +346,7 @@ jobs:
   caverun-web-size-budget:
     name: Cave Run WebAssembly size budget
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -409,7 +409,7 @@ jobs:
   tap2d-web-size-budget:
     name: Tap2D WebAssembly size budget
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -472,7 +472,7 @@ jobs:
   caverun-android-size-budget:
     name: Cave Run Android AAB size budget
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     steps:
       - name: Check out
@@ -533,7 +533,7 @@ jobs:
   android-size-budget:
     name: Android AAB size budget
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -595,7 +595,7 @@ jobs:
 
   starburst-web-startup-budget:
     name: Starburst web startup budget
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -639,7 +639,7 @@ jobs:
 
   tap2d-web-startup-budget:
     name: Tap2D web startup budget
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -681,10 +681,10 @@ jobs:
           go run ./tools/startupcheck -budget tools/benchmarks/tap2d-startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
   # One Mac for the whole suite and the tools module on macOS, the iOS IPA size budget and Cave Run's Steam depots; ci.yml's Test (macOS) vets iOS and tests the examples on every change.
-  # The root suite has a Mac of its own: on one 3-core runner beside the tools module's tests, the IPA and the Steam depots, it was still testing when the job's 75 minutes ran out, every night. Most of that was compiling: the test binaries, and the editor and generated projects the tests build with go build, all from a build cache that held only the iOS vet's packages (internal/gamecli passed its 25-minute -timeout and apps/editor's go build took 23 minutes). cache.yml's macOS job now builds these test binaries too.
+  # The root suite has a Mac of its own: on one of GitHub's 3-core runners beside the tools module's tests, the IPA and the Steam depots, it was still testing when the job's 75 minutes ran out, every night. Most of that was compiling: the test binaries, and the editor and generated projects the tests build with go build, all from a build cache that held only the iOS vet's packages (internal/gamecli passed its 25-minute -timeout and apps/editor's go build took 23 minutes). cache.yml's macOS job now builds these test binaries too.
   macos:
     name: macOS suite
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 75
     steps:
       - name: Check out
@@ -696,7 +696,7 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: macos
-      # The editor and game commands' tests each run go build . on the 3-core runner, three at once beside every other test binary, so they are built here first, one after another; with the cache cache.yml has just built from main this costs about nothing, and without it their tests stay inside their 25-minute -timeout.
+      # The editor and game commands' tests each run go build . at once beside every other test binary, so they are built here first, one after another; with the cache cache.yml has just built from main this costs about nothing, and without it their tests stay inside their 25-minute -timeout.
       - name: Build the main packages the tests build
         run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./cmd/game ./cmd/nsgo-game
       # Never pass -short: TestGeneratedProjectCIWorkflowRuns runs the generated project's CI on each OS. Skip TestBackendVisualParity here because the next step runs it strictly with NSGO_REQUIRE_HARDWARE_GPU=1 and NSGO_PARITY_DIFF_DIR.
@@ -726,7 +726,7 @@ jobs:
   macos-tools:
     name: macOS tools module, IPA size budget and Steam depots
     needs: base
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 60
     steps:
       - name: Check out
@@ -809,7 +809,7 @@ jobs:
   # Each leg fuzzes its share of the file loaders one target at a time for 10 s, so every target gets the same run as on a single VM; the legs are balanced by measured step time, and each package stays in one leg so its fuzz binary compiles once. internal/repocheck's TestNightlyFuzzTargets checks that every listed target exists and none is listed twice.
   fuzz:
     name: Fuzz file loaders (${{ matrix.leg }})
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -929,7 +929,7 @@ jobs:
 
   mobile-smoke-ios:
     name: Smoke-run examples (iOS simulator)
-    # GetMac's macOS 15 image, an Apple M4 outside the organization's five shared macOS runners; to go back, use macos-15.
+    # GetMac's macOS 15 image, an Apple M4 outside the organization's five shared macOS runners; to go back, use macos-15. It does not restore the macos cache, which cache.yml saves on Blacksmith.
     runs-on: getmac-sequoia
     timeout-minutes: 30
     steps:
@@ -1233,7 +1233,7 @@ jobs:
 
   web-smoke:
     name: Smoke-run examples (Chromium)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     steps:
       - name: Check out
@@ -1311,7 +1311,7 @@ jobs:
 
   netarena-loadtest:
     name: Load-test NetArena (16 clients over WebSocket and UDP)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - name: Check out

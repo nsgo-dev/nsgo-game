@@ -13,7 +13,7 @@ A pure-Go 2D and 3D game engine and real-time 3D toolkit for NSGo apps (`github.
 ## Working with the user
 
 - Work in a dedicated Git worktree and branch (never the main checkout), use conventional commits, and open one PR per issue.
-- CI shares the organization's 20 concurrent jobs (5 on macOS). Add new checks as steps in `.github/workflows/ci.yml`'s per-OS jobs rather than new jobs or matrix entries.
+- CI's Linux and macOS jobs run on Blacksmith (`blacksmith-*` labels); Windows jobs share the organization's 20 hosted runners. Add new checks as steps in `.github/workflows/ci.yml`'s per-OS jobs rather than new jobs or matrix entries.
 - Put slow or heavy checks (race, fuzzing, benchmarks, size budgets, simulators, emulators, browsers, load tests) in `.github/workflows/nightly.yml`.
 - An explicit request to publish a named release authorizes the release commit, tag, and push; requests to prepare a release or edit documents do not.
 
