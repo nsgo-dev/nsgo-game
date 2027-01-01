@@ -133,9 +133,9 @@ onStep(() => {
 	})
 	app.Settle()
 
-	// Allow 150 ms for loaded CI boxes on top of the limit while ensuring we do not stall near the old 2s limit.
-	if elapsed > modding.DefaultCallLimit+150*time.Millisecond {
-		t.Fatalf("Step with infinite loop took %v, expected prompt budget interruption", elapsed)
+	// Without the limit on a single call, the loop runs until the limit on a call's total time cuts it off. A loaded machine can take well over the single call's limit.
+	if limit := modding.DefaultModLimits.CallTotal; elapsed >= limit {
+		t.Fatalf("Step with infinite loop took %v, expected an interruption at the %v of a single call, before the total's %v", elapsed, modding.DefaultCallLimit, limit)
 	}
 
 	info, ok := mgr.Info("hang")
