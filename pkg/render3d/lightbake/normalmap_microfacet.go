@@ -94,8 +94,15 @@ func (ms *microsurface) escapes(w math3d.Vec3) float32 {
 	return min(1, z/(ap+at))
 }
 
-// paths calls visit for each way the microsurface can send light from l to v after one reflection off wp: the lobes that reflect it (sp or st), the direction wp is lit from (v or vt), the direction wp reflects toward (l, or l mirrored when the light reaches l by way of wt), and the probability of the path's facet choice and escape. A path whose probability is 0 is skipped.
-func (ms *microsurface) paths(l math3d.Vec3, visit func(s *surface, vi, lo math3d.Vec3, p float32)) {
+// microPath is a way the microsurface can send light from l to v after one reflection off wp: the lobes that reflect it (sp or st), the direction wp is lit from (v or vt), the direction wp reflects toward (l, or l mirrored when the light reaches l by way of wt), and the probability of the path's facet choice and escape.
+type microPath struct {
+	s      *surface
+	vi, lo math3d.Vec3
+	p      float32
+}
+
+// paths returns the ways from l to v and how many there are, without those whose probability is 0. They come back in an array, since a function called for each of them would be handed ms's lobes through a func value and so move every microsurface to the heap.
+func (ms *microsurface) paths(l math3d.Vec3) (out [4]microPath, n int) {
 	esc, lt, trapped := ms.exits(l)
 	for i, share := range [2]float32{ms.lambdaP, 1 - ms.lambdaP} {
 		if !(share > 0) {
@@ -106,12 +113,15 @@ func (ms *microsurface) paths(l math3d.Vec3, visit func(s *surface, vi, lo math3
 			s, vi = &ms.st, ms.vt
 		}
 		if esc > 0 {
-			visit(s, vi, l, share*esc)
+			out[n] = microPath{s, vi, l, share * esc}
+			n++
 		}
 		if trapped > 0 {
-			visit(s, vi, lt, share*trapped)
+			out[n] = microPath{s, vi, lt, share * trapped}
+			n++
 		}
 	}
+	return out, n
 }
 
 // exits returns how light from l reaches wp: directly with probability esc, G1(l, wp), and by way of the tangent facet, from lt, with probability trapped (0 when l does not see wt).
@@ -139,21 +149,25 @@ func (ms *microsurface) evalCos(l math3d.Vec3) math3d.Vec3 {
 		d, _ := ms.sp.lobes(ms.nd, ms.v, l)
 		out = d.Scale(c)
 	}
-	ms.paths(l, func(s *surface, vi, lo math3d.Vec3, p float32) {
-		if c := ms.wp.Dot(lo); c > 0 {
-			_, g := s.lobes(ms.wp, vi, lo)
-			out = out.Add(g.Scale(c * p))
+	paths, n := ms.paths(l)
+	for i := range paths[:n] {
+		p := &paths[i]
+		if c := ms.wp.Dot(p.lo); c > 0 {
+			_, g := p.s.lobes(ms.wp, p.vi, p.lo)
+			out = out.Add(g.Scale(c * p.p))
 		}
-	})
+	}
 	return out
 }
 
 // pdf returns the solid-angle density with which sample picks the diffuse lobe and reflects toward l, plus that with which it picks the glossy lobes and they reflect toward l after one reflection off wp.
 func (ms *microsurface) pdf(l math3d.Vec3) float32 {
 	var glossy float32
-	ms.paths(l, func(s *surface, vi, lo math3d.Vec3, p float32) {
-		glossy += p * s.glossyPdf(ms.wp, vi, lo)
-	})
+	paths, n := ms.paths(l)
+	for i := range paths[:n] {
+		p := &paths[i]
+		glossy += p.p * p.s.glossyPdf(ms.wp, p.vi, p.lo)
+	}
 	return ms.pDiffuse*ms.diffuseCos(l)*invPi + (1-ms.pDiffuse)*glossy
 }
 
