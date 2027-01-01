@@ -1,8 +1,8 @@
 name: CI
 
-# The checks every pull request and every push to main runs, one check per system as far as the work allows: Test (Linux) checks the agent notes and stands for three jobs side by side, which run the root module's tests in two parts, and the tools module's tests, the Postgres stores, the TypeScript wire codecs, the input recordings and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
+# The checks every pull request and every push to main runs, one check per system except on Linux: Test (Linux) checks the agent notes and stands for three jobs side by side, which run the root module's tests in two parts, and the tools module's tests, the Postgres stores, the TypeScript wire codecs, the input recordings and every template; Vet (Linux) vets every target but iOS; Check (Linux) checks formatting and generated files and runs staticcheck, nilness, govulncheck and the exported API comparison; Examples (Linux) tests and checks the examples the change can affect and builds what ships from them; Test (Windows) runs the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
 #
-# A check here is a whole system's work, in parts that run side by side where that saves minutes, rather than one test or linter: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md. The Linux and macOS jobs run on Blacksmith's machines (.agents/notes/implemented/process/2027-01-01-linux-and-macos-on-blacksmith.md), which start in seconds and are outside the twenty concurrent jobs (five on macOS) every repository of the organization shares; Test (Windows) takes one of those twenty.
+# A check here is a whole system's work, in parts that run side by side where that saves minutes, rather than one test or linter: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md and, for the three checks that were Check and examples (Linux), .agents/notes/implemented/process/2027-01-02-check-and-examples-split.md. The Linux and macOS jobs run on Blacksmith's machines (.agents/notes/implemented/process/2027-01-01-linux-and-macos-on-blacksmith.md), which start in seconds and are outside the twenty concurrent jobs (five on macOS) every repository of the organization shares; Test (Windows) takes one of those twenty.
 on:
   push:
     branches:
@@ -439,21 +439,42 @@ jobs:
         if: needs.scope.outputs.full != 'true' && github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
 
+  # Every system but iOS, whose builds need cgo against Xcode's SDKs, so Test (macOS) vets iOS. A change to a package most others import compiles the editor and everything else again for each target, which keeps every processor busy throughout: the five targets took 7.6 minutes on 8 vCPUs and 4.0 on 16 (2027-01-01). One command vets them side by side, since one after another they left part of the 16 idle and took 5.3. The game has no architecture-specific files, so a pull request vets one architecture per system (arm64 for macOS and Android, x64 for Windows and Linux, so both architectures are compiled); pushes to main and the nightly run vet both of each.
+  vet:
+    name: Vet (Linux)
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 60
+    env:
+      VET_TARGETS: ${{ github.event_name == 'pull_request' && 'macos_arm64,windows_x64,linux_x64,android,web' || 'macos,windows,linux,android,web' }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Go cache Test (Linux) restores.
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+        with:
+          job: linux
+      - name: Build and vet every target but iOS
+        run: |
+          set -euo pipefail
+          go tool nsgo check -target "$VET_TARGETS"
+          df -h / && df -i /
+
   # Each work step runs unless the run is cancelled, so one failing check does not hide the others, and the job still fails when any of them fails.
   check:
-    name: Check and examples (Linux)
+    name: Check (Linux)
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    # On GitHub's 4-vCPU runner pull requests took 74 to 119 minutes from 2026-12-26 to 12-27, one more and three pushes to main ran out of 120, and a nightly run ran out of 150 on 12-24. Each step's slowest run adds up to about 155 minutes. A Go cache would not save the longest step, which vets each target from an empty one.
-    timeout-minutes: 180
+    timeout-minutes: 45
     permissions:
       contents: read
       issues: write
       pull-requests: write
-    # The targets vetted, here and for the selected examples. The game has no architecture-specific files, so a pull request vets one architecture per system (arm64 for macOS and Android, x64 for Windows and Linux, so both architectures are compiled), about half the vetting time; pushes to main and the nightly run vet both architectures of each.
-    env:
-      VET_TARGETS: ${{ github.event_name == 'pull_request' && 'macos_arm64 windows_x64 linux_x64 android web' || 'macos windows linux android web' }}
     steps:
       # The API comparison needs the base commit and the release tags.
       - name: Check out
@@ -485,20 +506,6 @@ jobs:
           go run ./cmd/game wire -lang ts -in pkg/online/netplay/wire -out pkg/online/netplay/wire/ts -check
           # Package console embeds the web build of pkg/online/admin/console/internal/web; this fails when dist.inputs, what the committed build was made from, differs from the sources.
           go run ./pkg/online/admin/console/internal/consolebuild -check
-      # Every system but iOS is vetted here (VET_TARGETS, above), one GOOS after another; iOS builds need cgo against Xcode's SDKs, so Test (macOS) vets iOS. Vetting all five targets with one build cache once ran the filesystem out of inodes, the cache's many small files, so each target gets a build cache of its own that is removed after it.
-      - name: Build and vet every target but iOS
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          failed=0
-          for target in $VET_TARGETS; do
-            echo "::group::$target"
-            GOCACHE="$RUNNER_TEMP/vet-cache-$target" go tool nsgo check -target "$target" || { echo "::error::go tool nsgo check -target $target failed"; failed=1; }
-            rm -rf "$RUNNER_TEMP/vet-cache-$target"
-            echo "::endgroup::"
-          done
-          df -h / && df -i /
-          exit "$failed"
       # Pinned staticcheck (with the repository root's staticcheck.conf), nilness and govulncheck over the root and tools modules, run with go run or installed outside the module so go.mod does not change; vulncheck.yml repeats govulncheck weekly. nilness runs as go vet's tool, one package per process from export data: run on its own it holds the syntax of every package at once, which for the root module peaked near 19 GB and took the 16 GB runner down ("lost communication with the server").
       - name: Run staticcheck, nilness and govulncheck on the root and tools modules
         if: ${{ !cancelled() }}
@@ -590,9 +597,27 @@ jobs:
         if: ${{ !cancelled() && steps.compare.outputs.breaking == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: echo "Incompatible API changes detected on a fork pull request; apply the \`breaking\` label manually." >> "$GITHUB_STEP_SUMMARY"
 
-      # The examples the change can affect, as scope selected them: each one's tests, and its build and vet for every target but iOS.
+  # The examples the change can affect, as scope selected them: each one's tests, its build and vet for the targets Vet (Linux) vets, and the releases, mod kit and web builds made from them. As in Check (Linux), each work step runs unless the run is cancelled.
+  examples:
+    name: Examples (Linux)
+    needs: scope
+    if: needs.scope.outputs.full == 'true' && needs.scope.outputs.examples != '[]'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 60
+    env:
+      VET_TARGETS: ${{ github.event_name == 'pull_request' && 'macos_arm64,windows_x64,linux_x64,android,web' || 'macos,windows,linux,android,web' }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Go cache Test (Linux) restores.
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+        with:
+          job: linux
       - name: Test and check the selected examples
-        if: ${{ !cancelled() && needs.scope.outputs.examples != '[]' }}
+        if: ${{ !cancelled() }}
         env:
           EXAMPLES: ${{ needs.scope.outputs.examples }}
         run: |
@@ -604,7 +629,7 @@ jobs:
             (
               cd "examples/$example" &&
                 go tool nsgo test ./... &&
-                go tool nsgo check -target "${VET_TARGETS// /,}"
+                go tool nsgo check -target "$VET_TARGETS"
             ) || { echo "::error::examples/$example failed"; failed=1; }
             echo "::endgroup::"
           done
@@ -615,7 +640,7 @@ jobs:
         run: go tool nsgo publish -store all -dry-run
       # Checks every example: Cave Run is selected whenever the game command changes, so this runs whenever an example's data or the checker can have changed.
       - name: Check the examples' scenes, maps and atlases
-        if: ${{ !cancelled() && needs.scope.outputs.examples != '[]' }}
+        if: ${{ !cancelled() }}
         run: go run ./cmd/game check examples
       # Built through game release, so that its go -C <dir> tool nsgo build runs against a real game module.
       - name: Build Cave Run's web bundle with game release

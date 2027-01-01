@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+The job layout below is superseded in part by [Check and examples (Linux) split in three](2027-01-02-check-and-examples-split.md): `check` is now `Vet (Linux)`, `Check (Linux)` and `Examples (Linux)`.
+
 nsgo-dev is a GitHub Free organization: every repository shares twenty concurrent jobs, five of them on macOS. Minutes cost nothing (public repositories on standard GitHub-hosted runners), but concurrency does. After CI moved from Depot to GitHub-hosted runners on 2026-12-05 ([GitHub-hosted runners](2026-12-05-github-hosted-runners.md)), no Check, Test, Quality or Examples run of a pull request completed for a day: on 2026-12-06 there were 177 queued or running runs holding 1,684 queued jobs, the median queued job about 280 minutes old.
 
 Each pull request opened about a hundred jobs, counted from the workflows and from the jobs API (the Depot-era samples are fifteen successful and fifteen failed pull request runs per workflow, ending 2026-12-04; minutes are each job's started-to-completed time, rounded up per job):

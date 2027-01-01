@@ -1,6 +1,6 @@
 name: Cache
 
-# Saves on main the Go caches ci.yml restores (.github/actions/setup-go), which CodeQL, the admin browser smoke test and Nightly's macOS jobs restore too: Classify change scope's, Test (Windows)'s, Test (macOS)'s and the one Test (Linux) and Check and examples (Linux) share, each on the kind of runner its ci.yml job has: the Linux and macOS ones on Blacksmith, whose cache actions save to Blacksmith's own cache, which GitHub's runners do not read. A run can read only the caches its own branch or main saved, so no other workflow saves a Go cache: the rest use the setup-go action or actions/setup-go with cache: false. Before this workflow, each of ci.yml's jobs saved its cache from the first run of the day on main, restored the day before's, added to it and saved it again: Go trims only what a build cache has not used in five days, so each cache held five days of main's packages (Check and examples (Linux)'s reached 5.3 GB), the repository's caches passed GitHub's 10 GB and evicted each other, and a pull request often found none.
+# Saves on main the Go caches ci.yml restores (.github/actions/setup-go), which CodeQL, the admin browser smoke test and Nightly's macOS jobs restore too: Classify change scope's, Test (Windows)'s, Test (macOS)'s and the one ci.yml's other Linux jobs share, each on the kind of runner its ci.yml job has: the Linux and macOS ones on Blacksmith, whose cache actions save to Blacksmith's own cache, which GitHub's runners do not read. A run can read only the caches its own branch or main saved, so no other workflow saves a Go cache: the rest use the setup-go action or actions/setup-go with cache: false. Before this workflow, each of ci.yml's jobs saved its cache from the first run of the day on main, restored the day before's, added to it and saved it again: Go trims only what a build cache has not used in five days, so each cache held five days of main's packages (Check and examples (Linux)'s reached 5.3 GB), the repository's caches passed GitHub's 10 GB and evicted each other, and a pull request often found none.
 #
 # Each job builds its cache from empty with the compiling its ci.yml job does, without running the tests, and the Windows job then deletes main's older Windows caches, which no run restores once a newer one exists, to stay under GitHub's 10 GB (Blacksmith's cache drops the least recently used by itself). It runs daily, on main's pushes that change what a cache is keyed on, and by hand.
 
@@ -136,7 +136,7 @@ jobs:
                 curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
               done
 
-  # The Go cache Test (Linux) and Check and examples (Linux) share. It is built on the machine they run on, as Blacksmith's cache is read only there, the cache restores only at the paths it was saved from and Go's build cache keys each package by its directory.
+  # The Go cache Test (Linux), Vet (Linux), Check (Linux) and Examples (Linux) share. It is built on the machine they run on, as Blacksmith's cache is read only there, the cache restores only at the paths it was saved from and Go's build cache keys each package by its directory.
   linux:
     name: Go (linux)
     if: github.ref == 'refs/heads/main'
@@ -153,7 +153,7 @@ jobs:
         with:
           job: linux
           restore: 'false'
-      # -exec true builds every test binary Test (Linux) runs for the root and tools modules, and Check and examples (Linux) for the examples, and runs none of them.
+      # -exec true builds every test binary Test (Linux) runs for the root and tools modules, and Examples (Linux) for the examples, and runs none of them.
       - name: Build the Linux test binaries
         run: |
           set -euo pipefail

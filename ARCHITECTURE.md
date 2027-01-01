@@ -52,5 +52,5 @@ NSGo Game (`github.com/nsgo-dev/nsgo-game`) is a pure-Go 2D and 3D game engine a
 
 - **Module checks and tests**: Run `go tool nsgo check` and `go tool nsgo test ./...` from the repository root (never `go vet` or `go test` directly), plus `cd tools && go tool nsgo test ./...` for contributor tools.
 - **Repository contracts**: `internal/repocheck` verifies package catalogs, stdlib naming, YAML format docs and JSON schemas, API stability tables, CLI docs, module zip size budgets, and privacy scans.
-- **CI lanes**: `.github/workflows/ci.yml` classifies changes via `internal/ciscope` into a light lane (docs-only changes running `internal/repocheck` and doc-reading tests) or full per-OS jobs (`Linux`, `Windows`, `macOS`) with affected examples.
+- **CI lanes**: `.github/workflows/ci.yml` classifies changes via `internal/ciscope` into a light lane (docs-only changes running `internal/repocheck` and doc-reading tests) or the full jobs (`Linux`, `Windows`, `macOS`) with affected examples.
 - **Nightly checks**: `.github/workflows/nightly.yml` runs race detection, fuzzing, benchmarks, size/startup budgets, iOS/Android/browser smoke tests, and load tests.

@@ -25,7 +25,7 @@ Test (Linux) ran out of its 90 minutes. Its commands' tests compiled the same pa
 - The modding tests' scripts run long enough to measure on Windows, with the step budget of the interrupted one raised to 50 ms to keep its sibling well inside it. The two reload tests give a call 500 ms, as the other script host tests do, and log what faults a script.
 - On Windows, `setup-go` puts the build cache and Go's work directory in `RUNNER_TEMP`, on the checkout's drive, and Test (Windows) prints each drive's free space before and after its tests.
 - Test (Linux) builds the commands before its tests and may take 150 minutes, `internal/gamecli` 60 and the tools module's packages 20.
-- Check and examples (Linux) may take 180 minutes for every event; the slowest run of each step adds up to about 155.
+- Check and examples (Linux) may take 180 minutes for every event; the slowest run of each step adds up to about 155. It is now [three jobs](../process/2027-01-02-check-and-examples-split.md) with limits of their own.
 
 ## Alternatives considered
 
