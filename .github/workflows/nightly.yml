@@ -57,7 +57,7 @@ jobs:
           git log -1 --format='Comparing with %H %cI %s' "$base" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "sha=$base" >> "$GITHUB_OUTPUT"
 
-  # pkg/editor's tests run one at a time and take about 40 minutes under -race, and pkg/scenemodel's about 50 (its later tests never ran before the job's timeout), so each of those test binaries is split by test name across shards: each shard is one test binary that must finish inside go test's -timeout, which nsgo test forwards after --. The last shard of each skips what the others run, so a test whose name fits no range still runs.
+  # pkg/editor's tests run one at a time and take about 40 minutes under -race, pkg/scenemodel's about 50 (its later tests never ran before the job's timeout), and pkg/render3d/lightbake's 28 even on Blacksmith, half of them in the ray query tests, so each of those test binaries is split by test name across shards: each shard is one test binary that must finish inside go test's -timeout, which nsgo test forwards after --. The last shard of each skips what the others run, so a test whose name fits no range still runs.
   race-linux:
     name: Race detector (Linux, ${{ matrix.shard.name }})
     strategy:
@@ -89,6 +89,12 @@ jobs:
           - name: scenemodel rest
             packages: scenemodel
             flags: -skip=^Test([0-9]|[A-R])
+          - name: lightbake R
+            packages: lightbake
+            flags: -run=^TestR
+          - name: lightbake rest
+            packages: lightbake
+            flags: -skip=^TestR
           - name: editor A-C
             packages: editor
             flags: -run=^Test([0-9]|[A-C])
@@ -149,42 +155,46 @@ jobs:
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
           SHARD_INDEX: ${{ matrix.shard.index }}
           SHARD_FLAGS: ${{ matrix.shard.flags }}
-          # Seconds the slowest packages spent in their tests under -race in the nightly run of 2026-12-15 (or the last run that finished them), with up to three other packages testing beside them. Every package not listed counts as 5. A package whose race tests grow past about 100 seconds belongs here, or its shard can outgrow the job's timeout.
+          # Seconds the slowest packages spent in their tests under -race on Blacksmith on 2027-01-01, with up to three other packages testing beside them. Every package not listed counts as 5. A package whose race tests grow past about 40 seconds belongs here, or its shard can outgrow the job's timeout.
           PACKAGE_SECONDS: |
-            internal/gamecli 1390
-            internal/repocheck 650
-            pkg/render3d/lightbake 630
-            pkg/cutscene 530
-            pkg/render3d 480
-            cmd/game 440
-            pkg/editor/editormcp 410
-            pkg/pixelfx/moves 400
-            pkg/pixelfx/weather 370
-            pkg/pixelfx/explosions 350
-            apps/editor 340
-            internal/releaseplan 330
-            cmd/nsgo-game 310
-            pkg/pixelfx/scifi 240
-            pkg/pixelfx/nature 220
-            internal/apiref 190
-            pkg/pixelfx/melee 190
-            pkg/pixelfx/shadow 160
-            pkg/rts 160
-            pkg/pixelfx/lightning 150
-            pkg/pixelfx/water 150
-            pkg/tooling/assetcheck 130
-            pkg/pixelfx/status 110
-            pkg/pixelfx/transitions 110
-            pkg/physics 100
+            internal/gamecli 580
+            internal/repocheck 550
+            pkg/render3d 540
+            pkg/pixelfx/moves 200
+            pkg/fluid3d/gpufluid 190
+            pkg/editor/editormcp 100
+            pkg/physics3d/gpuxpbd 100
+            pkg/pixelfx/scifi 90
+            pkg/gltf 90
+            pkg/physics3d 80
+            pkg/pixelfx/nature 80
+            cmd/game 80
+            cmd/nsgo-game 80
+            apps/editor 75
+            pkg/cutscene 70
+            pkg/online/admin/console 65
+            pkg/fluid3d 60
+            pkg/pixelfx/water 60
+            pkg/pixelfx/ui 60
+            pkg/physics 55
+            pkg/pixelfx/shadow 50
+            pkg/pixelfx/status 45
+            pkg/pixelfx/spawn 45
+            internal/releaseplan 45
+            pkg/rts 45
+            pkg/tooling/assetcheck 40
+            pkg/voxel 40
+            pkg/pixelfx/transitions 40
         run: |
           set -euo pipefail
           case "$SHARD_PACKAGES" in
             editor) pkgs=./pkg/editor ;;
             scenemodel) pkgs=./pkg/scenemodel ;;
+            lightbake) pkgs=./pkg/render3d/lightbake ;;
             *)
               # Every other package, dealt into four shards by the seconds above, slowest first, each to the shard with the fewest so far; every shard computes the same deal. Dealt round-robin by go list's order instead, the slow packages bunched up: two of three shards ran past 35 minutes every night.
               pkgs=$(go list ./... \
-                | grep -vx -e 'github.com/nsgo-dev/nsgo-game/pkg/editor' -e 'github.com/nsgo-dev/nsgo-game/pkg/scenemodel' \
+                | grep -vx -e 'github.com/nsgo-dev/nsgo-game/pkg/editor' -e 'github.com/nsgo-dev/nsgo-game/pkg/scenemodel' -e 'github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake' \
                 | awk 'BEGIN { n = split(ENVIRON["PACKAGE_SECONDS"], line, "\n"); for (k = 1; k <= n; k++) if (split(line[k], f, " ") == 2) w["github.com/nsgo-dev/nsgo-game/" f[1]] = f[2] } { print (($0 in w) ? w[$0] : 5), NR, $0 }' \
                 | sort -k1,1nr -k2,2n \
                 | awk -v i="$SHARD_INDEX" -v n=4 'BEGIN { for (s = 1; s <= n; s++) load[s] = 0 } { best = 1; for (s = 2; s <= n; s++) if (load[s] < load[best]) best = s; load[best] += $1; if (best == i) print $3 }')
