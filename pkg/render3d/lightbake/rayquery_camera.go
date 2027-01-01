@@ -34,7 +34,7 @@ const (
 	// rqMaxCameraTexturePixels is 512 MiB of RGBA8. The camera reads every map of a material, where a bake reads two.
 	rqMaxCameraTexturePixels = 1 << 27
 
-	rqCamWorkVec4s = 12
+	rqCamWorkVec4s = 14
 
 	// rqCamGuideVec4s is the vec4s of a pixel's film that PassDenoise fills: diffuse light and its squared luminance, diffuse color and hits, the color of the rest and the squared luminance of its light, normal and distance.
 	rqCamGuideVec4s = 4
@@ -238,10 +238,6 @@ func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens
 		return "no geometry"
 	case opts.Passes&^PassDenoise != 0 || len(opts.lightGroups()) > 0:
 		return "camera passes or light groups"
-	case opts.Sampler == CameraSamplerSobol:
-		return "Sobol sampler"
-	case rt.environment != nil:
-		return "environment sampling"
 	case rt.guide != nil:
 		return "path guiding"
 	case rt.fog != nil:
@@ -264,8 +260,8 @@ func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens
 		return "random-walk subsurface"
 	case rt.vis != nil && (rt.vis.film || rt.vis.with != nil):
 		return "holdout or shadow catcher"
-	case rt.paths != nil:
-		return "custom light path settings"
+	case rt.paths != nil && (rt.paths.limited || rt.paths.noReflective || rt.paths.noRefractive):
+		return "bounce limits by kind or caustic switches"
 	case rt.links != nil:
 		return "light linking"
 	case rt.bvh.curves != nil:
@@ -343,7 +339,14 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 	lastErr func() error,
 ) (bool, error) {
 	pixels := len(out.Pix)
-	f := rqCameraFeatures{adaptive: opts.AdaptiveError > 0, planned: opts.AdaptiveError <= 0 && opts.SamplePlan != nil, guides: opts.Passes&PassDenoise != 0, shadowView: rt.bvh.shadowFlagged, rayFlags: rt.vis != nil, strays: rt.vis != nil && rt.vis.strays, lens: lens != nil && lens.enabled}
+	f := rqCameraFeatures{adaptive: opts.AdaptiveError > 0, planned: opts.AdaptiveError <= 0 && opts.SamplePlan != nil, guides: opts.Passes&PassDenoise != 0, shadowView: rt.bvh.shadowFlagged, rayFlags: rt.vis != nil, strays: rt.vis != nil && rt.vis.strays, lens: lens != nil && lens.enabled, sobol: opts.Sampler == CameraSamplerSobol}
+	if e := rt.environment; e != nil {
+		f.sky, f.portals = true, len(e.portals) > 0
+		f.splitSky = rt.vis != nil && rt.vis.partial&reflectedRays != 0
+	}
+	if p := rt.paths; p != nil {
+		f.clamps, f.filter = p.clampDirect > 0 || p.clampIndirect > 0, p.filterGlossy > 0
+	}
 	stride := f.filmStride()
 	if pixels > rqMaxWorkItems(dev, 0, uint64(stride)) {
 		return false, nil
@@ -503,6 +506,12 @@ func (rt *rayTracer) cameraWork(inv math3d.Mat4, opts CameraRenderOptions, lens 
 			lens.dx.X, lens.dx.Y, lens.dx.Z, float32(p.rotation),
 			lens.dy.X, lens.dy.Y, lens.dy.Z, float32(p.apothem),
 			float32(p.half))
+	}
+	e := sc.environment
+	w.u32(12, e.size, e.rows, e.portals, e.numPortals)
+	if p := rt.paths; p != nil {
+		// The shader compares with the clamps, which may be infinite.
+		w.f32(13, min(p.clampDirect, math.MaxFloat32), min(p.clampIndirect, math.MaxFloat32), p.filterGlossy)
 	}
 	return w
 }

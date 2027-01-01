@@ -115,6 +115,7 @@ func TestDenoiseGuidesOnRayQuery(t *testing.T) {
 		{"unlit", Material{BaseColor: gold, Unlit: true}, nil},
 		{"direct", Material{BaseColor: gold, Roughness: 0.4}, func(o *CameraRenderOptions) { o.DirectOnly = true }},
 		{"adaptive", Material{BaseColor: gold, Roughness: 0.4}, func(o *CameraRenderOptions) { o.Samples, o.AdaptiveError = 32, 0.2 }},
+		{"sampled sky", Material{BaseColor: gold, Roughness: 0.3}, func(o *CameraRenderOptions) { o.EnvironmentSampling, o.Sampler = true, CameraSamplerSobol }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			scene := cameraParityScene(t, c.m)

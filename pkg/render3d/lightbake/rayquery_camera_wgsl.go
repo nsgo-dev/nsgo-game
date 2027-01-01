@@ -21,6 +21,12 @@ type rqCameraFeatures struct {
 	adaptive   bool
 	planned    bool // every pixel has a sample count of its own
 	guides     bool // the film also holds what PassDenoise records
+	sobol      bool // the paths draw from the Sobol sequence
+	sky        bool // light sampling also looks for the sky
+	portals    bool // through portals
+	splitSky   bool // and sees it past other objects from diffuse lobes than from glossy ones
+	clamps     bool // ClampDirect or ClampIndirect
+	filter     bool // FilterGlossy
 }
 
 // filmStride is the bytes a pixel takes in the film: its sum, what adaptive sampling keeps, and the guides last.
@@ -38,13 +44,19 @@ func (f rqCameraFeatures) filmStride() int {
 // cameraFullWGSL returns the camera shader with f's parts.
 func (f rqCameraFeatures) wgsl() string {
 	var b strings.Builder
-	b.WriteString(rqCommonWGSL)
+	if f.sobol {
+		b.WriteString(strings.Replace(rqCommonWGSL, rqRandomWGSL, rqSobolRandomWGSL, 1))
+	} else {
+		b.WriteString(rqCommonWGSL)
+		b.WriteString(rqIndependentRandomWGSL)
+	}
 	for _, c := range [...]struct {
 		name string
 		on   bool
 	}{
 		{"LAYERED", f.layered}, {"NORMAL_MAPS", f.normalMaps}, {"TRIPLANAR", f.triplanar}, {"GLASS", f.glass}, {"ALPHA", f.alphaTest},
 		{"SHADOW_VIEW", f.shadowView}, {"RAY_FLAGS", f.rayFlags}, {"STRAYS", f.strays}, {"LENS", f.lens}, {"ADAPTIVE", f.adaptive}, {"PLANNED", f.planned}, {"GUIDES", f.guides},
+		{"ENVIRONMENT", f.sky}, {"PORTALS", f.portals}, {"SPLIT_SKY", f.splitSky}, {"CLAMPS", f.clamps}, {"FILTER_GLOSSY", f.filter},
 	} {
 		fmt.Fprintf(&b, "const CAM_%s: bool = %t;\n", c.name, c.on)
 	}
@@ -54,6 +66,13 @@ func (f rqCameraFeatures) wgsl() string {
 	}{{"CAMERA", rqMaskPrimary}, {"SHADOW", rqMaskShadow}, {"DIFFUSE", rqMaskDiffuse}, {"GLOSSY", rqMaskGlossy}, {"TRANSMISSION", rqMaskTransmission}, {"STRAY", rqMaskStray}} {
 		fmt.Fprintf(&b, "const CAM_MASK_%s: u32 = %du;\n", m.name, m.bits)
 	}
+	for _, set := range [...]struct {
+		name string
+		set  sampleSet
+	}{{"PIXEL", setPixel}, {"LENS", setLens}, {"BSDF", setBSDF}, {"FRESNEL", setFresnel}, {"GLOSSY", setGlossy}, {"EMISSIVE", setEmissive}, {"LIGHT", setLight}, {"ENVIRONMENT", setEnvironment}} {
+		fmt.Fprintf(&b, "const CAM_SET_%s: u32 = %du;\n", set.name, uint32(set.set))
+	}
+	fmt.Fprintf(&b, "const CAM_SOBOL_VERTICES: u32 = %du;\n", sobolVertices)
 	fmt.Fprintf(&b, "const CAM_MATERIAL_VEC4S: u32 = %du;\n", rqCamMaterialVec4s)
 	fmt.Fprintf(&b, "const CAM_FILM_VEC4S: u32 = %du;\n", f.filmStride()/16)
 	fmt.Fprintf(&b, "const CAM_GUIDE_VEC4S: u32 = %du;\n", rqCamGuideVec4s)
@@ -64,6 +83,8 @@ func (f rqCameraFeatures) wgsl() string {
 	b.WriteString(render3d.PBRReflectWGSL)
 	b.WriteString(render3d.MaterialBRDFWGSL)
 	b.WriteString(render3d.SpecularLayerWGSL)
+	b.WriteString(rqCameraEnvironmentWGSL)
+	b.WriteString(rqCameraPathsWGSL)
 	b.WriteString(rqCameraFullBodyWGSL)
 	return b.String()
 }
@@ -75,6 +96,8 @@ const CAM_WORK_IMAGE: u32 = 4u;  // width, height, sky background scale, 1 / tot
 const CAM_WORK_TILE: u32 = 5u;   // bits: x, y, width, height
 const CAM_WORK_SLICE: u32 = 6u;  // bits: first sample, samples to take, first vec4 of the materials' records, unused; the last one is the adaptive error
 const CAM_WORK_LENS: u32 = 7u;   // eye, focus; forward, sides; dx, rotation; dy, apothem; half side
+const CAM_WORK_ENVIRONMENT: u32 = 12u; // bits: the size of the sky's grid, and in sky_cube the first vec4 of its rows and of the portals, the number of portals
+const CAM_WORK_PATHS: u32 = 13u; // ClampDirect, ClampIndirect, FilterGlossy
 
 fn cam_power_heuristic(pa: f32, pb: f32) -> f32 {
 	let a2 = pa * pa;
@@ -350,6 +373,7 @@ struct CamVertex {
 
 	shown_diffuse: vec3<f32>,  // the diffuse, sheen and subsurface part of what cam_eval_cos returned last
 	direct_diffuse: vec3<f32>, // the same part of what cam_direct_light returned
+	sky_share: vec3<f32>,      // the same part of what cam_environment_light returned, as a share of it
 }
 
 fn cam_ggx_alpha(roughness: f32) -> f32 {
@@ -586,6 +610,9 @@ fn cam_shade(s: ptr<function, CamVertex>, tri: RQTri, bary: vec2<f32>, dir: vec3
 	}
 	metallic = clamp(metallic, 0.0, 1.0);
 	roughness = clamp(roughness, 0.0, 1.0);
+	if (CAM_FILTER_GLOSSY) {
+		roughness = max(roughness, sqrt(cam_alpha_floor));
+	}
 	(*s).metallic = metallic;
 	(*s).roughness = roughness;
 	(*s).alpha = cam_ggx_alpha(roughness);
@@ -602,7 +629,10 @@ fn cam_shade(s: ptr<function, CamVertex>, tri: RQTri, bary: vec2<f32>, dir: vec3
 		if (cam_map_present(em + CAM_MAP_TRANSMISSION)) {
 			(*s).trans = clamp((*s).trans * cam_map(em + CAM_MAP_TRANSMISSION, &uv, false).x, 0.0, 1.0);
 		}
-		let coat = bitcast<vec4<f32>>(materials_aux[em + 1u]);
+		var coat = bitcast<vec4<f32>>(materials_aux[em + 1u]);
+		if (CAM_FILTER_GLOSSY) {
+			coat.y = max(coat.y, sqrt(cam_alpha_floor));
+		}
 		(*s).coat = coat.x;
 		(*s).coat_roughness = coat.y;
 		(*s).coat_alpha = cam_ggx_alpha(coat.y);
@@ -965,7 +995,7 @@ fn cam_micro_eval(s: ptr<function, CamVertex>, l: vec3<f32>, whole: bool, rng: p
 	if (c > 0.0 && cam_over(s, l)) {
 		sum = cam_lobes(s, (*s).nd, (*s).v, l).diffuse * c;
 	}
-	if (CAM_GUIDES) {
+	if (CAM_GUIDES || CAM_SPLIT_SKY) {
 		(*s).shown_diffuse = sum;
 	}
 	let e = cam_exits(s, l);
@@ -1208,6 +1238,7 @@ fn cam_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> CamScatt
 	let p = (*s).pr;
 	let n = (*s).n;
 	let v = (*s).v;
+	cam_open(CAM_SET_BSDF, 3u);
 	let u0 = rng_f32(rng);
 	let u1 = rng_f32(rng);
 	let u2 = rng_f32(rng);
@@ -1262,6 +1293,7 @@ fn cam_sample_sub(n: vec3<f32>, wrap: f32, u1: f32, u2: f32) -> vec3<f32> {
 fn cam_micro_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> CamScatter {
 	var r: CamScatter;
 	let fn_v = (*s).fn_v;
+	cam_open(CAM_SET_BSDF, 3u);
 	if (rng_f32(rng) < (*s).p_diffuse) {
 		let u1 = rng_f32(rng);
 		let u2 = rng_f32(rng);
@@ -1281,6 +1313,7 @@ fn cam_micro_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> Ca
 		vi = (*s).vt;
 		p = (*s).pt;
 	}
+	cam_open(CAM_SET_GLOSSY, 3u);
 	var w = vec3<f32>(1.0 / (1.0 - (*s).p_diffuse));
 	for (var i = 0u; i < 16u; i = i + 1u) {
 		let step = cam_facet_step(s, p, vi, rng);
@@ -1340,6 +1373,7 @@ fn cam_leave_solid(em: u32, uv: ptr<function, CamUV>, n: vec3<f32>, fn_v: vec3<f
 	var r: CamScatter;
 	let ior_raw = bitcast<f32>(materials_aux[em].y);
 	let ior = cam_effective_ior(ior_raw);
+	cam_open(CAM_SET_BSDF, 2u);
 	let u1 = rng_f32(rng);
 	let u2 = rng_f32(rng);
 	let h = cam_visible_normal_iso(n, v, alpha, u1, u2);
@@ -1371,6 +1405,7 @@ fn cam_leave_solid(em: u32, uv: ptr<function, CamUV>, n: vec3<f32>, fn_v: vec3<f
 			r.weight = refl / reflects;
 		}
 	}
+	cam_open(CAM_SET_FRESNEL, 1u);
 	if (rng_f32(rng) < reflects) {
 		r.dir = safe_norm(h * (2.0 * cos_i) - v, n);
 		r.ok = dot(r.dir, fn_v) > 0.0;
@@ -1551,6 +1586,7 @@ fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng:
 		if (kind == 0u) {
 			to_light = -l.dir_intensity.xyz;
 			if (l.spot_area.z > 0.0) {
+				cam_open(CAM_SET_LIGHT + i, 2u);
 				let u1 = rng_f32(rng);
 				let u2 = rng_f32(rng);
 				let axis = to_light;
@@ -1563,6 +1599,7 @@ fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng:
 			}
 		} else if (kind == 3u || l.spot_area.w > 0.0) {
 			var g: ShapedSample;
+			cam_open(CAM_SET_LIGHT + i, 2u);
 			if (kind != 3u) {
 				g = sample_sphere_light(l, pos, rng);
 			} else if (l.cookie_meta.z > 0.0) {
@@ -1610,6 +1647,7 @@ fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng:
 	if (em_count == 0u) {
 		return total;
 	}
+	cam_open(CAM_SET_EMISSIVE, 3u);
 	let u = rng_f32(rng);
 	var lo = 0u;
 	var hi = em_count - 1u;
@@ -1709,6 +1747,7 @@ fn cam_lens(orig: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, rng: 
 	let dx = work[CAM_WORK_LENS + 2u];
 	let dy = work[CAM_WORK_LENS + 3u];
 	let dist = (eye.w - dot(*orig - eye.xyz, fwd.xyz)) / dot(*dir, fwd.xyz);
+	cam_open(CAM_SET_LENS, 2u);
 	let radius = sqrt(rng_f32(rng));
 	let t = rng_f32(rng);
 	var rim = vec2<f32>(cos(2.0 * RQ_PI * t), sin(2.0 * RQ_PI * t));
@@ -1794,6 +1833,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var diffused = false;
 	var seen = CAM_MASK_CAMERA; // what the path's current ray sees
 	var depth = 0u;
+	var vertex = vec3<f32>(0.0); // the surface the ray comes from, as light sampling saw it
 	loop {
 		if (!alive) {
 			if (started) {
@@ -1832,6 +1872,8 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			}
 			started = true;
 			rng = rng_init(params.extra.z, pixel, s);
+			cam_sobol_start(params.extra.z, pixel, s);
+			cam_open(CAM_SET_PIXEL, 2u);
 			let jx = rng_f32(&rng);
 			let jy = rng_f32(&rng);
 			let ndc = vec2<f32>(2.0 * (f32(px) + jx) / fw - 1.0, 1.0 - 2.0 * (f32(py) + jy) / fh);
@@ -1848,6 +1890,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			depth = 0u;
 			start = 0.0;
 			alive = true;
+			cam_filter_start();
 			if (CAM_GUIDES) {
 				guided = false;
 				through = vec3<f32>(1.0);
@@ -1858,6 +1901,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 		// The path ends here unless it scatters below.
 		alive = false;
+		cam_vertex(depth + 1u);
 		let h = cam_trace(orig, dir, start, 1e20, seen);
 		let hit = h.kind != RAY_QUERY_INTERSECTION_NONE;
 		var emitters_found = false;
@@ -1881,10 +1925,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			} else {
 				c = cam_lights_along(orig, dir, select(1e20, h.t, hit), bsdf_pdf);
 			}
-			c = throughput * c;
-			if (diffused) {
-				c = clamp_rad(c, RQ_MAX_INDIRECT_CLAMP);
-			}
+			c = cam_limit(throughput * c, depth > 1u, diffused);
 			radiance = radiance + c;
 			if (CAM_GUIDES && guided) {
 				lit_diffuse = lit_diffuse + c * guide_share;
@@ -1895,11 +1936,14 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 				g_specular = g_specular + vec4<f32>(through, 0.0);
 			}
 			if (depth == 0u) {
-				radiance = cam_eval_sky_bg(dir);
+				radiance = cam_limit(cam_eval_sky_bg(dir), false, false);
 			} else {
 				var c = throughput * eval_sky(dir);
-				if (diffused) {
-					c = clamp_rad(c, RQ_MAX_INDIRECT_CLAMP);
+				if (CAM_ENVIRONMENT) {
+					// Light sampling at the first surface is not clamped, so its other half must not be either.
+					c = cam_limit(c * cam_environment_weight(vertex, dir, bsdf_pdf), depth > 1u, diffused && depth > 1u);
+				} else {
+					c = cam_limit(c, depth > 1u, diffused);
 				}
 				radiance = radiance + c;
 				if (CAM_GUIDES && guided) {
@@ -1926,10 +1970,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		}
 		vx.edge = rq_edge(tri, pos, h.barycentrics, vx.n, vx.fn_v);
 		if (!emitters_found && (materials_aux[tri.meta.y * 6u + 3u].w & 8u) == 0u) {
-			var c = throughput * cam_hit_emission(tri, h.barycentrics, dir, h.t, bsdf_pdf);
-			if (diffused) {
-				c = clamp_rad(c, RQ_MAX_INDIRECT_CLAMP);
-			}
+			let c = cam_limit(throughput * cam_hit_emission(tri, h.barycentrics, dir, h.t, bsdf_pdf), depth > 1u, diffused);
 			radiance = radiance + c;
 			if (CAM_GUIDES) {
 				if (guided) {
@@ -1956,9 +1997,16 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 				continue;
 			}
 			var uv = cam_uv(tri, h.barycentrics);
-			let r = cam_leave_solid(em, &uv, vx.n, vx.fn_v, vx.v, cam_ggx_alpha(bitcast<vec4<f32>>(materials_aux[tri.meta.y * 6u + 5u]).x), &rng);
+			var alpha = cam_ggx_alpha(bitcast<vec4<f32>>(materials_aux[tri.meta.y * 6u + 5u]).x);
+			if (CAM_FILTER_GLOSSY) {
+				alpha = max(alpha, cam_alpha_floor);
+			}
+			let r = cam_leave_solid(em, &uv, vx.n, vx.fn_v, vx.v, alpha, &rng);
 			if (!r.ok) {
 				continue;
+			}
+			if (CAM_FILTER_GLOSSY) {
+				cam_filter(cam_leave_solid_pdf(vx.n, vx.v, r.dir, alpha, cam_effective_ior(bitcast<f32>(materials_aux[em].y))));
 			}
 			throughput = throughput * r.weight;
 			orig = cam_leave(&vx, pos, r.dir);
@@ -1975,7 +2023,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		cam_shade(&vx, tri, h.barycentrics, dir);
 		if (vx.unlit) {
 			if (!diffused) {
-				radiance = radiance + throughput * (vx.base + cam_emission(tri, h.barycentrics));
+				radiance = radiance + cam_limit(throughput * (vx.base + cam_emission(tri, h.barycentrics)), depth > 1u, false);
 			}
 			if (CAM_GUIDES && !guided) {
 				g_albedo.w = g_albedo.w + 1.0;
@@ -1986,11 +2034,17 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		}
 		let at_end = depth >= max_bounces;
 		let direct = cam_direct_light(pos, &vx, !at_end, &rng);
-		var c = throughput * direct;
-		if (diffused) {
-			c = clamp_rad(c, RQ_MAX_INDIRECT_CLAMP);
-		}
+		let c = cam_limit(throughput * direct, depth > 0u, diffused);
 		radiance = radiance + c;
+		if (CAM_ENVIRONMENT && (!at_end || (direct_only && sky_lights))) {
+			let sky = cam_environment_light(pos, &vx, at_end, &rng);
+			let c_sky = cam_limit(throughput * sky, depth > 0u, diffused);
+			radiance = radiance + c_sky;
+			vertex = pos;
+			if (CAM_GUIDES) {
+				lit_diffuse = lit_diffuse + c_sky * select(vx.sky_share, guide_share, guided);
+			}
+		}
 		var smooth_here = false;
 		if (CAM_GUIDES) {
 			if (guided) {
@@ -2044,8 +2098,10 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			// DirectOnly still gathers the sky along one direction, if it escapes.
 			if (!cam_occluded(orig, next.dir, start, 1e20, select(CAM_MASK_SHADOW, cam_ray_mask(next.diffuse, next.dir, facing), CAM_RAY_FLAGS))) {
 				var c = throughput * eval_sky(next.dir);
-				if (diffused || next.diffuse) {
-					c = clamp_rad(c, RQ_MAX_INDIRECT_CLAMP);
+				if (CAM_ENVIRONMENT) {
+					c = cam_limit(c * cam_environment_weight(pos, next.dir, next.pdf), depth > 0u, diffused);
+				} else {
+					c = cam_limit(c, depth > 0u, diffused || next.diffuse);
 				}
 				radiance = radiance + c;
 				if (CAM_GUIDES) {
@@ -2061,6 +2117,9 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		dir = next.dir;
 		if (CAM_RAY_FLAGS) {
 			seen = cam_ray_mask(next.diffuse, dir, facing);
+		}
+		if (CAM_FILTER_GLOSSY) {
+			cam_filter(cam_scatter_pdf(&vx, dir, facing, next.pdf));
 		}
 		bsdf_pdf = next.pdf;
 		depth = depth + 1u;

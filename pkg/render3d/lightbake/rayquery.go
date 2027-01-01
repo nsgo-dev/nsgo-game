@@ -391,6 +391,7 @@ type rqScene struct {
 	invTotalEmissiveFlux float32
 	hasAlphaMasks        bool // some triangle lets rays through where its material says so
 	skyCubeSize          uint32
+	environment          rqEnvironment
 
 	// camera is what the materials need of the camera shader and cameraMaterials the vec4 of matAuxBuf their records start at, both of rqSceneCameraFull only.
 	camera          rqCameraFeatures
@@ -943,6 +944,9 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 	// Upload sky HDR cubemap (if present).
 	skyBytes, skySz := packRQSkyCubemap(rt.sky)
 	sc.skyCubeSize = skySz
+	if mode == rqSceneCameraFull {
+		skyBytes, sc.environment = packRQEnvironment(skyBytes, rt.environment)
+	}
 	sc.skyCubeBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
 		Label: "lightbake.rq.skycube",
 		Usage: gpu.UsageStorage,
@@ -1269,6 +1273,12 @@ func rqReadBuffer(dev *gpu.Device, wait func(), lastErr func() error, buf *gpu.B
 
 // --- Shared Portable WGSL RayQuery Path-Tracing Core ---
 
+// rqRandomWGSL draws a uniform number in [0, 1), and is the part of rqCommonWGSL the camera shader replaces to draw from a Sobol sequence.
+const rqRandomWGSL = `fn rng_f32(state: ptr<function, u32>) -> f32 {
+	return f32(rng_next(state) >> 8u) * (1.0 / 16777216.0);
+}
+`
+
 const rqCommonWGSL = `enable wgpu_ray_query;
 
 const RQ_PI: f32 = 3.141592653589793;
@@ -1392,10 +1402,7 @@ fn rng_next(state: ptr<function, u32>) -> u32 {
 	return (word >> 22u) ^ word;
 }
 
-fn rng_f32(state: ptr<function, u32>) -> f32 {
-	return f32(rng_next(state) >> 8u) * (1.0 / 16777216.0);
-}
-
+` + rqRandomWGSL + `
 fn wrap_texel_idx(idx_f: f32, n_u: u32, mode: u32) -> u32 {
 	let n_f = f32(n_u);
 	if (mode == 1u) {
@@ -1809,11 +1816,8 @@ fn trace_occluded(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> 
 	return h.kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
-fn sample_sky_cube(dir: vec3<f32>) -> vec3<f32> {
-	let sz = u32(params.ambient.w);
-	if (sz == 0u) {
-		return vec3<f32>(0.0);
-	}
+// sky_cube_at returns the cube face dir points at and the place on it, both coordinates in [0, 1), and 0 as the last value for no direction at all.
+fn sky_cube_at(dir: vec3<f32>) -> vec4<f32> {
 	let ax = abs(dir.x);
 	let ay = abs(dir.y);
 	let az = abs(dir.z);
@@ -1844,13 +1848,20 @@ fn sample_sky_cube(dir: vec3<f32>) -> vec3<f32> {
 		}
 	}
 	if (ma < 1e-8) {
+		return vec4<f32>(0.0);
+	}
+	return vec4<f32>(f32(face), clamp(0.5 * (sc / ma) + 0.5, 0.0, 0.999999), clamp(0.5 * (tc / ma) + 0.5, 0.0, 0.999999), 1.0);
+}
+
+fn sample_sky_cube(dir: vec3<f32>) -> vec3<f32> {
+	let sz = u32(params.ambient.w);
+	let at = sky_cube_at(dir);
+	if (sz == 0u || at.w == 0.0) {
 		return vec3<f32>(0.0);
 	}
-	let u = clamp(0.5 * (sc / ma) + 0.5, 0.0, 0.999999);
-	let v = clamp(0.5 * (tc / ma) + 0.5, 0.0, 0.999999);
-	let px = min(u32(u * f32(sz)), sz - 1u);
-	let py = min(u32(v * f32(sz)), sz - 1u);
-	return sky_cube[(face * sz + py) * sz + px].xyz;
+	let px = min(u32(at.y * f32(sz)), sz - 1u);
+	let py = min(u32(at.z * f32(sz)), sz - 1u);
+	return sky_cube[(u32(at.x) * sz + py) * sz + px].xyz;
 }
 
 fn eval_sky(dir: vec3<f32>) -> vec3<f32> {

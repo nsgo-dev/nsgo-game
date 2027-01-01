@@ -1659,16 +1659,16 @@ func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
 		}
 	})
 
-	// 3. CameraSamplerSobol must route to wavefront fallback to preserve exact Sobol stratification.
-	t.Run("sobol_sampler_routes_to_wavefront", func(t *testing.T) {
+	// 3. A render that records a pass must route to the wavefront fallback, which keeps the exact Sobol stratification of the CPU.
+	t.Run("recorded_pass_routes_to_wavefront", func(t *testing.T) {
 		sobolOpts := baseOpts
 		sobolOpts.Samples = 4
-		sobolOpts.Sampler = CameraSamplerSobol
+		sobolOpts.Sampler, sobolOpts.Passes = CameraSamplerSobol, PassDepth
 		if rt.canUseFullRayQueryCamera(sobolOpts, nil) {
-			t.Fatal("expected CameraSamplerSobol to fall back to wavefront path")
+			t.Fatal("expected a recorded pass to fall back to wavefront path")
 		}
 		if reason := rt.rayQueryCameraFallbackReason(sobolOpts, nil); reason == "" {
-			t.Fatal("expected non-empty fallback reason for CameraSamplerSobol")
+			t.Fatal("expected non-empty fallback reason for a recorded pass")
 		}
 		cpuImg, err := renderSceneCamera(scene, cam, sobolOpts)
 		if err != nil {

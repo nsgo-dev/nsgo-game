@@ -688,7 +688,7 @@ func deviceMayTraceAlone(scene *Scene, opts *CameraRenderOptions) bool {
 	if _, _, _, ok := opts.rayQueryDevice(); !ok {
 		return false
 	}
-	if opts.Caustics != nil || opts.PathGuiding != nil || opts.EnvironmentSampling || opts.Hair != nil || opts.Volumes != nil || opts.Passes&^PassDenoise != 0 || opts.LightGroups != nil || scene.motion != nil {
+	if opts.Caustics != nil || opts.PathGuiding != nil || opts.Hair != nil || opts.Volumes != nil || opts.Passes&^PassDenoise != 0 || opts.LightGroups != nil || scene.motion != nil {
 		return false
 	}
 	for i := range scene.Meshes {

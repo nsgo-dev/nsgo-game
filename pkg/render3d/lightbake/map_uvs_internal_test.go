@@ -273,7 +273,7 @@ func TestAlphaMaskAtItsUVs(t *testing.T) {
 	}
 	full, wavefront := opts, opts
 	full.GPUDevice, full.GPUWaiter = sr.Device(), sr
-	wavefront.GPUDevice, wavefront.GPUWaiter, wavefront.Sampler = sr.Device(), sr, CameraSamplerSobol
+	wavefront.GPUDevice, wavefront.GPUWaiter, wavefront.Passes = sr.Device(), sr, PassDepth
 	devices := map[string]CameraRenderOptions{"RayQuery": full, "RayQuery wavefront": wavefront}
 	if hw, err := gpu.NewHardwareRenderer(8, 8, gpu.FormatUndefined); err == nil {
 		defer hw.Close()

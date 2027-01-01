@@ -180,6 +180,7 @@ func TestRayQueryCameraLights(t *testing.T) {
 // TestRayQueryCameraOptions holds the ways a camera takes its samples, and the scene a shadow ray sees, to the CPU tracer.
 func TestRayQueryCameraOptions(t *testing.T) {
 	devices := parityDevices(t)
+	softSun := func(s *Scene) { s.Sky = softSunSky() }
 	m := Material{BaseColor: math3d.Vec3{X: 0.9, Y: 0.8, Z: 0.7}, Roughness: 0.4}
 	for _, c := range []struct {
 		name  string
@@ -194,6 +195,36 @@ func TestRayQueryCameraOptions(t *testing.T) {
 			o.Aperture = CameraAperture{Blades: 5, BladeRotation: 0.3, Ratio: 1.5}
 		}, nil},
 		{"direct_only", func(o *CameraRenderOptions) { o.DirectOnly = true }, nil},
+		{"sobol", func(o *CameraRenderOptions) { o.Sampler = CameraSamplerSobol }, nil},
+		{"environment_gradient", func(o *CameraRenderOptions) { o.EnvironmentSampling = true }, nil},
+		{"environment", func(o *CameraRenderOptions) { o.EnvironmentSampling = true }, softSun},
+		{"environment_direct_only", func(o *CameraRenderOptions) { o.EnvironmentSampling, o.DirectOnly = true, true }, softSun},
+		{"environment_past_shadow_flags", func(o *CameraRenderOptions) { o.EnvironmentSampling = true }, func(s *Scene) {
+			softSun(s)
+			s.Meshes[2].Material.shadow = render3d.ShadowOff
+			s.Meshes[1].rays.Hidden = scenemodel.RayCamera
+		}},
+		{"environment_hidden_from_glossy_rays", func(o *CameraRenderOptions) { o.EnvironmentSampling = true }, func(s *Scene) {
+			softSun(s)
+			s.Meshes[1].rays.Hidden, s.Meshes[2].rays.Hidden = scenemodel.RayGlossy, scenemodel.RayDiffuse
+		}},
+		{"environment_portal", func(o *CameraRenderOptions) { o.EnvironmentSampling = true }, func(s *Scene) {
+			softSun(s)
+			s.Lights = append(s.Lights, StaticLight{Kind: LightArea, Portal: true, Position: math3d.Vec3{X: 0.4, Y: 1.2, Z: 2.2}, Direction: math3d.Vec3{Z: -1}, Right: math3d.Vec3{X: 1}, Width: 2, Height: 1.6})
+		}},
+		{"environment_portal_of_an_even_sky", func(o *CameraRenderOptions) { o.EnvironmentSampling = true }, func(s *Scene) {
+			s.Sky = Sky{Enabled: true, SolidColor: math3d.Vec3{X: 0.6, Y: 0.7, Z: 0.8}}
+			s.Lights = append(s.Lights, StaticLight{Kind: LightArea, Portal: true, Shape: render3d.AreaShapeDisk, Position: math3d.Vec3{Y: 2.6}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1}, Width: 2, Height: 1.6})
+		}},
+		{"clamps", func(o *CameraRenderOptions) { o.ClampDirect, o.ClampIndirect = 0.5, 0.2 }, nil},
+		{"clamp_of_the_sky", func(o *CameraRenderOptions) { o.ClampDirect, o.EnvironmentSampling = 0.4, true }, softSun},
+		{"filter_glossy", func(o *CameraRenderOptions) { o.FilterGlossy = 2 }, func(s *Scene) {
+			s.Meshes[1].Material.Metallic, s.Meshes[1].Material.Roughness = 1, 0.1
+			s.Meshes[2].Material.Transmission, s.Meshes[2].Material.Clearcoat, s.Meshes[2].Material.Roughness = 0.6, 0.5, 0.05
+		}},
+		{"together", func(o *CameraRenderOptions) {
+			o.Sampler, o.EnvironmentSampling, o.FilterGlossy, o.ClampIndirect, o.AdaptiveError = CameraSamplerSobol, true, 1, 3, 0.05
+		}, softSun},
 		{"adaptive", func(o *CameraRenderOptions) { o.AdaptiveError = 0.05 }, nil},
 		{"back_faces", func(o *CameraRenderOptions) { o.IgnoreCulling = true }, func(s *Scene) {
 			s.Meshes[1].World = s.Meshes[1].World.Mul(math3d.RotateY(math.Pi))
@@ -225,6 +256,44 @@ func TestRayQueryCameraOptions(t *testing.T) {
 			}
 			checkCameraParity(t, scene, devices, c.edit)
 		})
+	}
+}
+
+// TestRayQueryCameraNoise holds the noise of a sunlit scene on a device to the CPU's with the same settings, and checks that the Sobol sampler and light sampling of the sky lower it there as they do on the CPU.
+func TestRayQueryCameraNoise(t *testing.T) {
+	scene := cameraParityScene(t, Material{BaseColor: math3d.Vec3{X: 0.9, Y: 0.8, Z: 0.7}, Roughness: 0.3})
+	scene.Sky, scene.Lights = softSunSky(), scene.Lights[2:]
+	noise := func(use func(*CameraRenderOptions), sampler CameraSampler, sky bool) float64 {
+		t.Helper()
+		var pair [2]*CameraImage
+		for i := range pair {
+			o := CameraRenderOptions{Width: 20, Height: 15, Samples: 32, Bounces: 3, Seed: uint64(5 + 100*i), Sampler: sampler, EnvironmentSampling: sky}
+			if use != nil {
+				use(&o)
+			}
+			img, err := renderSceneCamera(scene, cameraParityCamera(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pair[i] = img
+		}
+		var sum float64
+		for i, a := range pair[0].Pix {
+			d := float64(min(a.Y, 1) - min(pair[1].Pix[i].Y, 1))
+			sum += d * d
+		}
+		return math.Sqrt(sum / float64(2*len(pair[0].Pix)))
+	}
+	cpu := noise(nil, CameraSamplerSobol, true)
+	for name, use := range parityDevices(t) {
+		plain, sobol, both := noise(use, CameraSamplerIndependent, false), noise(use, CameraSamplerSobol, false), noise(use, CameraSamplerSobol, true)
+		t.Logf("%s: noise %.5f, %.5f with the Sobol sampler, %.5f with the sky as a light too, %.5f on the CPU", name, plain, sobol, both, cpu)
+		if !(sobol <= 0.95*plain) || !(both <= 0.85*sobol) {
+			t.Errorf("%s: the settings lower the noise too little", name)
+		}
+		if !(both <= 1.15*cpu) {
+			t.Errorf("%s: noise %.5f, on the CPU %.5f", name, both, cpu)
+		}
 	}
 }
 
