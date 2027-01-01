@@ -1,8 +1,8 @@
 name: CI
 
-# The checks every pull request and every push to main runs, one job per system as far as the work allows: Test (Linux) runs the root and tools modules' tests, the Postgres stores, the TypeScript wire codecs, the input recordings, the agent notes and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
+# The checks every pull request and every push to main runs, one check per system as far as the work allows: Test (Linux) checks the agent notes and stands for three jobs side by side, which run the root module's tests in two parts, and the tools module's tests, the Postgres stores, the TypeScript wire codecs, the input recordings and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
 #
-# A job here is a whole system's work rather than one check: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md. The Linux and macOS jobs run on Blacksmith's machines (.agents/notes/implemented/process/2027-01-01-linux-and-macos-on-blacksmith.md), which start in seconds and are outside the twenty concurrent jobs (five on macOS) every repository of the organization shares; Test (Windows) takes one of those twenty.
+# A check here is a whole system's work, in parts that run side by side where that saves minutes, rather than one test or linter: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md. The Linux and macOS jobs run on Blacksmith's machines (.agents/notes/implemented/process/2027-01-01-linux-and-macos-on-blacksmith.md), which start in seconds and are outside the twenty concurrent jobs (five on macOS) every repository of the organization shares; Test (Windows) takes one of those twenty.
 on:
   push:
     branches:
@@ -93,12 +93,103 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Test (Windows) builds the tests of $WINDOWS (tools: $WINDOWS_TOOLS) and runs those of $windows_run (tools: $windows_tools_run); main tests every package. Set the repository variable NSGO_PR_FULL_DESKTOP_TESTS=true to run them all here." >> "$GITHUB_STEP_SUMMARY"
 
-  linux:
-    name: Test (Linux)
+  # Test (Linux) as one job took 22 to 26 minutes (2027-01-01), and its parts side by side took 7 once the slowest tests also ran their cases side by side (#5329, .agents/notes/implemented/process/2027-01-02-test-linux-in-parts.md). The root module's tests run in two parts: the packages that render 3D scenes, and every other one, so a new package is always in one of them. pkg/render3d/lightbake and pkg/scenemodel run most of their tests one at a time for 4 to 7 minutes, whatever runs beside them.
+  linux-packages:
+    name: Test (Linux, ${{ matrix.part }})
     needs: scope
+    if: needs.scope.outputs.full == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    # On GitHub's 4-vCPU runner, with no Go cache, the root module's tests took 62 to 89 minutes over five runs (2026-12-26 and 12-27), and the rest of the job 19 to 24.
-    timeout-minutes: 150
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [3D rendering, other packages]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+        with:
+          job: linux
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      # The game command's completion tests drive each shell it writes a script for, and fish is the one the runners lack. NSGo renders windowless canvas shaders through libepoxy, which the runners have, on EGL and OpenGL, which they lack: libepoxy aborts the test process when it cannot open libEGL.so.1, so Mesa's EGL and llvmpipe are installed too (https://github.com/nsgo-dev/nsgo/issues/3659). The packages are kept between runs, keyed on the package list, so a run installs them without apt-get update; a runner image whose packages moved on falls back to apt.
+      - name: Restore the apt packages
+        id: apt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-debs
+          key: apt-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-fish-mesa-egl
+      - name: Install fish and Mesa's EGL
+        run: |
+          set -euo pipefail
+          debs="$HOME/.cache/apt-debs"
+          if compgen -G "$debs/*.deb" >/dev/null && sudo apt-get install -y --no-install-recommends "$debs"/*.deb; then
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=true fish libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri
+          mkdir -p "$debs"
+          rm -f "$debs"/*.deb
+          cp /var/cache/apt/archives/*.deb "$debs"/
+      - name: Save the apt packages
+        if: steps.apt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-debs
+          key: ${{ steps.apt.outputs.cache-primary-key }}
+      - name: Restore pinned actionlint
+        id: actionlint
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/actionlint
+          key: actionlint-${{ runner.os }}-${{ runner.arch }}-v1.7.12
+      - name: Install pinned actionlint
+        env:
+          ACTIONLINT_VERSION: v1.7.12
+        run: |
+          [ -x "$HOME/.cache/actionlint/actionlint" ] || GOBIN="$HOME/.cache/actionlint" go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
+          echo "$HOME/.cache/actionlint" >> "$GITHUB_PATH"
+      - name: Save pinned actionlint
+        if: steps.actionlint.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/actionlint
+          key: ${{ steps.actionlint.outputs.cache-primary-key }}
+      # The editor and game commands' tests each run go build . at once, and with an empty build cache would compile the same packages several times over while internal/gamecli, which builds a project's editor beside them, waits inside its -timeout. They are built once here first.
+      - name: Build the main packages the tests build
+        if: matrix.part == 'other packages'
+        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./cmd/game ./cmd/nsgo-game
+      # Never pass -short here: TestGeneratedProjectCIWorkflowRuns, which runs the generated project's CI, runs only in this step. internal/gamecli builds and tests a project from every template and pkg/render3d/lightbake renders hundreds of scenes, which takes them near go test's default 10-minute package timeout. REQUIRE_BUN_E2E makes the Go ServerWorld to TypeScript decoder test fail rather than skip without Bun.
+      - name: Test
+        env:
+          PART: ${{ matrix.part }}
+          GAME_CHECK_ISSUE_LINKS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUIRE_ACTIONLINT: "1"
+          REQUIRE_BUN_E2E: "1"
+        run: |
+          set -euo pipefail
+          all=$(go list ./... | sed 's|^github.com/nsgo-dev/nsgo-game|.|')
+          rendering='^\./pkg/(render3d|scenemodel)(/|$)'
+          case "$PART" in
+            "3D rendering") mapfile -t packages < <(grep -E "$rendering" <<<"$all") ;;
+            *) mapfile -t packages < <(grep -vE "$rendering" <<<"$all") ;;
+          esac
+          echo "Testing ${#packages[@]} packages"
+          go tool nsgo test "${packages[@]}" -- -timeout=40m
+
+  # The tools module and everything else Test (Linux) runs beside the root module's tests.
+  linux-tools:
+    name: Test (Linux, tools and templates)
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
     # The Postgres stores' tests skip without a database, so the job gives them one.
     services:
       postgres:
@@ -113,32 +204,27 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      # Two commits deep, so the light lane's whitespace check can diff the pull request's merge commit against its first parent, the base branch it merges into.
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
-      # This job and Check and examples (Linux) restore the one Go cache cache.yml builds for both.
+      # Every Linux job after the scope job restores the one Go cache cache.yml builds for them.
       - name: Set up Go
         uses: ./.github/actions/setup-go
         with:
           job: linux
-      # The note scripts are TypeScript using only Node's built-in modules, and the wire codecs' tests are Bun tests, so Bun runs both without installing the website's dependencies.
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
       # The game command's completion tests drive each shell it writes a script for, and fish is the one the runners lack. NSGo renders windowless canvas shaders through libepoxy, which the runners have, on EGL and OpenGL, which they lack: libepoxy aborts the test process when it cannot open libEGL.so.1, so Mesa's EGL and llvmpipe are installed too (https://github.com/nsgo-dev/nsgo/issues/3659). The packages are kept between runs, keyed on the package list, so a run installs them without apt-get update; a runner image whose packages moved on falls back to apt.
       - name: Restore the apt packages
-        if: needs.scope.outputs.full == 'true'
         id: apt
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/apt-debs
           key: apt-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-fish-mesa-egl
       - name: Install fish and Mesa's EGL
-        if: needs.scope.outputs.full == 'true'
         run: |
           set -euo pipefail
           debs="$HOME/.cache/apt-debs"
@@ -151,52 +237,19 @@ jobs:
           rm -f "$debs"/*.deb
           cp /var/cache/apt/archives/*.deb "$debs"/
       - name: Save the apt packages
-        if: needs.scope.outputs.full == 'true' && steps.apt.outputs.cache-hit != 'true'
+        if: steps.apt.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/apt-debs
           key: ${{ steps.apt.outputs.cache-primary-key }}
-      - name: Restore pinned actionlint
-        if: needs.scope.outputs.full == 'true'
-        id: actionlint
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/actionlint
-          key: actionlint-${{ runner.os }}-${{ runner.arch }}-v1.7.12
-      - name: Install pinned actionlint
-        if: needs.scope.outputs.full == 'true'
-        env:
-          ACTIONLINT_VERSION: v1.7.12
-        run: |
-          [ -x "$HOME/.cache/actionlint/actionlint" ] || GOBIN="$HOME/.cache/actionlint" go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
-          echo "$HOME/.cache/actionlint" >> "$GITHUB_PATH"
-      - name: Save pinned actionlint
-        if: needs.scope.outputs.full == 'true' && steps.actionlint.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/actionlint
-          key: ${{ steps.actionlint.outputs.cache-primary-key }}
-      # The editor and game commands' tests each run go build . at once, and with an empty build cache would compile the same packages several times over while internal/gamecli, which builds a project's editor beside them, waits inside its -timeout. They are built once here first.
-      - name: Build the main packages the tests build
-        if: needs.scope.outputs.full == 'true'
-        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./cmd/game ./cmd/nsgo-game
-      # Never pass -short here: TestGeneratedProjectCIWorkflowRuns, which runs the generated project's CI, runs only in this step. internal/gamecli builds and tests a project from every template, which takes it past go test's default 10-minute package timeout; the package alone has needed 28 to over 40 minutes, so it gets 60 within the job's 150. REQUIRE_BUN_E2E makes the Go ServerWorld to TypeScript decoder test fail rather than skip without Bun.
-      - name: Test
-        if: needs.scope.outputs.full == 'true'
-        env:
-          GAME_CHECK_ISSUE_LINKS: "1"
-          GITHUB_TOKEN: ${{ github.token }}
-          REQUIRE_ACTIONLINT: "1"
-          REQUIRE_BUN_E2E: "1"
-        run: go tool nsgo test ./... -- -timeout=60m
       # The tools module (changelog, agenteval, gameschema, gameapi) is its own module, which ./... from the root does not reach; go tool nsgo test takes one directory, so it tests the module root. gameschema alone takes 7 to 10 minutes, go test's default timeout.
       - name: Test the tools module
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         working-directory: tools
         run: go tool nsgo test ./... -- -timeout=20m
       # Each store's tests run on their own against the one database, as the stores share table names.
       - name: Test the Postgres stores
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         env:
           DSN: postgres://postgres:accounts-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: |
@@ -208,62 +261,68 @@ jobs:
           SOCIAL_POSTGRES_DSN="$DSN" go tool nsgo test ./pkg/online/social/pgstore/...
           WECHATPAY_POSTGRES_DSN="$DSN" go tool nsgo test ./pkg/online/storeverify/wechatpay/pgstore/...
       - name: Test the TypeScript wire codecs against the shared golden vectors
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         run: bun test pkg/online/netplay/wire/testdata/ts examples/ts-replication-client
       # pkg/online/httpfetch's fetch transport and pkg/assets/remote's fetch-based downloads build only for js/wasm, so their tests run here against Node's fetch, Response and AbortController. go test runs in a minimal environment because the wasm runtime refuses a command line and environment past its size limit.
       - name: Test the browser fetch transports under WebAssembly
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           env -i PATH="$PATH" HOME="$HOME" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" GOOS=js GOARCH=wasm \
             go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./pkg/online/httpfetch ./pkg/assets/remote ./pkg/assets/internal/remotecore
       - name: Play the input recordings headless
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         run: go tool game replay ./pkg/replay
       # One game per template game new offers, from the template directories on disk: starter in template/template and every other template in template/<name>/template, which TestTemplatesMatchTemplateModules keeps the same as the registry in internal/gamecli/templates.go. A game made with nsgo init -template builds against the game module version go.mod.tmpl pins, not this checkout; a template that declares a gallery cover (store/capture.yaml) fails when this checkout's game no longer draws the committed cover, beyond capturetest.GalleryTolerance; a template that ships playtest.yaml plays it twice and requires the same report.
       - name: Test a game made from each template against its pinned modules
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         env:
           GOLDEN_DIFF_DIR: ${{ runner.temp }}/gallery-drift
         run: |
           set -euo pipefail
-          game_bin="$RUNNER_TEMP/game"
+          export game_bin="$RUNNER_TEMP/game" logs="$RUNNER_TEMP/template-logs"
           go build -o "$game_bin" ./cmd/game
-          failed=0
-          for dir in template/template template/*/template; do
-            [ -d "$dir" ] || continue
+          mkdir -p "$logs"
+          # shellcheck disable=SC2329 # xargs runs it
+          test_template() {
+            dir=$1
             name="${dir#template/}"
             name="${name%/template}"
-            [ "$name" = template ] && name=starter
+            [ "$name" != template ] || name=starter
+            exec >"$logs/$name.log" 2>&1
+            go tool nsgo test "./$dir" -- -tags gallery -run '^TestGalleryCover$' -count=1
+            game="$RUNNER_TEMP/${name}game"
+            cp -R "$dir" "$game"
+            sed "s|{{.Module}}|example.com/${name}game|" "$game/go.mod.tmpl" > "$game/go.mod"
+            rm "$game/go.mod.tmpl"
+            cd "$game"
+            GOWORK=off go tool nsgo test ./...
+            if [ -f playtest.yaml ]; then
+              GOWORK=off "$game_bin" playtest -out "$RUNNER_TEMP/$name-playtest-1.report.yaml" -recordings "$RUNNER_TEMP/$name-playtest-recordings"
+              GOWORK=off "$game_bin" playtest -out "$RUNNER_TEMP/$name-playtest-2.report.yaml" -recordings "$RUNNER_TEMP/$name-playtest-recordings"
+              diff -u "$RUNNER_TEMP/$name-playtest-1.report.yaml" "$RUNNER_TEMP/$name-playtest-2.report.yaml"
+            fi
+            touch "$logs/$name.passed"
+          }
+          export -f test_template
+          # Four templates at a time, as each mostly waits on commands that use one processor. Each runs in a shell of its own with errexit on, and passed only if it reached its last line.
+          printf '%s\n' template/template template/*/template | xargs -P 4 -I{} bash -c 'set -euo pipefail; test_template "$1"' _ {} || true
+          failed=0
+          for dir in template/template template/*/template; do
+            name="${dir#template/}"
+            name="${name%/template}"
+            [ "$name" != template ] || name=starter
             echo "::group::$name"
-            # A subshell tested by if, !, && or || runs with errexit off whatever it sets, so it runs as a plain command with errexit lifted around it.
-            set +e
-            (
-              set -euo pipefail
-              go tool nsgo test "./$dir" -- -tags gallery -run '^TestGalleryCover$' -count=1
-              game="$RUNNER_TEMP/${name}game"
-              cp -R "$dir" "$game"
-              sed "s|{{.Module}}|example.com/${name}game|" "$game/go.mod.tmpl" > "$game/go.mod"
-              rm "$game/go.mod.tmpl"
-              cd "$game"
-              GOWORK=off go tool nsgo test ./...
-              if [ -f playtest.yaml ]; then
-                GOWORK=off "$game_bin" playtest -out "$RUNNER_TEMP/$name-playtest-1.report.yaml" -recordings "$RUNNER_TEMP/$name-playtest-recordings"
-                GOWORK=off "$game_bin" playtest -out "$RUNNER_TEMP/$name-playtest-2.report.yaml" -recordings "$RUNNER_TEMP/$name-playtest-recordings"
-                diff -u "$RUNNER_TEMP/$name-playtest-1.report.yaml" "$RUNNER_TEMP/$name-playtest-2.report.yaml"
-              fi
-            )
-            status=$?
-            set -e
-            if [ "$status" -ne 0 ]; then
+            cat "$logs/$name.log" || true
+            echo "::endgroup::"
+            if [ ! -f "$logs/$name.passed" ]; then
               echo "::error::the $name template failed"
               failed=1
             fi
-            echo "::endgroup::"
           done
           exit "$failed"
       - name: Upload the drifted gallery covers
-        if: failure() && needs.scope.outputs.full == 'true'
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gallery-drift
@@ -271,13 +330,13 @@ jobs:
           if-no-files-found: ignore
       # Every template pins the same NSGo version as the root module, so the root go.mod keys the downloads.
       - name: Make NSGo's pinned downloads ready
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         uses: ./.github/actions/nsgo-downloads
         with:
           files: appimage-runtime
       # A template with serve.go is its own server (-serve), so it is also built for Linux desktop and WebAssembly, where serve_js.go stands in.
       - name: Build the templates that serve themselves for Linux and the web
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           for dir in template/*/template; do
@@ -296,7 +355,7 @@ jobs:
           done
       # Online peers stay in sync only while every architecture computes versus2d's simulation bit for bit, so its determinism tests and golden checksum trace also run under WebAssembly here and on arm64 in Test (macOS). nsgo test builds its own tool with the environment's GOOS, so the wasm run goes through go test and Node, which the runner provides, in a minimal environment as above. It runs go mod tidy first, as game new and nsgo test do, because changelog bump repins go.mod.tmpl to a release before its tag exists, so the committed go.sum lags the pin until it is refreshed.
       - name: Check versus2d's simulation under WebAssembly
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        if: ${{ !cancelled() }}
         env:
           GOWORK: "off"
           TESTS: TestGoldenChecksumTrace|TestSimulationIsDeterministic|TestSaveLoadRewindsExactly|TestKnockedOutFighterMovesThroughTheOutro
@@ -311,6 +370,39 @@ jobs:
           env -i PATH="$PATH" HOME="$HOME" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" GOWORK=off GOOS=js GOARCH=wasm \
             go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -run "$TESTS" .
 
+  # Passes only when every part above passed, or was skipped because the change is documentation only, whose light lane runs here instead. It keeps the name of the job the parts came from.
+  linux:
+    name: Test (Linux)
+    needs: [scope, linux-packages, linux-tools]
+    if: ${{ !cancelled() && needs.scope.result == 'success' }}
+    runs-on: ${{ needs.scope.outputs.full == 'true' && 'blacksmith-2vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    steps:
+      - name: Check that every part passed
+        if: needs.scope.outputs.full == 'true'
+        env:
+          RESULTS: ${{ needs.linux-packages.result }} ${{ needs.linux-tools.result }}
+        run: |
+          echo "$RESULTS"
+          [ "$RESULTS" = "success success" ]
+      # Two commits deep, so the light lane's whitespace check can diff the pull request's merge commit against its first parent, the base branch it merges into.
+      - name: Check out
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Set up Go
+        if: needs.scope.outputs.full != 'true'
+        uses: ./.github/actions/setup-go
+        with:
+          job: linux
+      # The note scripts are TypeScript using only Node's built-in modules, and the wire codecs' tests are Bun tests, so Bun runs both without installing the website's dependencies.
+      - name: Set up Bun
+        if: ${{ !cancelled() }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
       # The light lane, when the change is documentation only: the repocheck suite (the README, catalogs, formats, skills, docs parity, issue links and the privacy scan) and every other test that reads a page under docs/, which internal/repocheck's TestDocsReadersRunInTheLightLane keeps listed here.
       - name: Test the repository checks and the tests that read docs/
         if: needs.scope.outputs.full != 'true'

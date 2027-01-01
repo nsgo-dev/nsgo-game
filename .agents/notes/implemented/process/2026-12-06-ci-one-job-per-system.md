@@ -75,3 +75,4 @@ Nothing that ran on a pull request before is dropped; it moved to a job of `ci.y
 - Race conditions, fuzz crashes, benchmark and size regressions and smoke-run failures surface the night after a merge rather than on the pull request; whoever reads the nightly run's failure finds the day's commits in its comparison commit.
 - Branch protection, if added later, can require `Test (Linux)`, `Check and examples (Linux)`, `Test (Windows)` and `Test (macOS)`; on a documentation-only pull request the last three are skipped, which GitHub counts as passing.
 - New checks go in the job of their system or in `nightly.yml`, which `AGENTS.md` states.
+- `Test (Linux)` outgrew one job once Linux jobs no longer queued: it is a check over three jobs since 2027-01-02 ([Test (Linux) in parts](2027-01-02-test-linux-in-parts.md)).
