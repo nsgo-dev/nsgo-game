@@ -297,19 +297,11 @@ func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRende
 		opts.addFog(scene, built)
 		return renderSceneCamera(scene, first, opts)
 	}
-	caches := newCameraCaches()
-	scene, err := cameraScene(built, cam, caches)
-	if err != nil {
+	scene := &CameraScene{caches: newCameraCaches()}
+	if err := scene.Update(built); err != nil {
 		return nil, err
 	}
-	if err := cameraBillboards(scene, built, cam, opts.Panorama, opts.Hair != nil, caches); err != nil {
-		return nil, err
-	}
-	if opts.Volumes != nil {
-		scene.volumes = cameraVolumes(built)
-	}
-	opts.addFog(scene, built)
-	return renderSceneCamera(scene, cam, opts)
+	return scene.render(cam, opts, nil)
 }
 
 // addFog gives scene the environment's fog if o asks for it.
@@ -334,6 +326,15 @@ func RenderCameraImage(built *scenemodel.Built, cam *scene3d.Camera, opts Camera
 
 // cameraScene collects every visible, enabled drawable and every visible, enabled light whatever its bake mode, without the lightmap filters BakeScene applies. It fails on a light kind the tracer cannot evaluate rather than render without it.
 func cameraScene(built *scenemodel.Built, cam *scene3d.Camera, caches *cameraCaches) (*Scene, error) {
+	scene, err := cameraSceneOfAnyView(built, caches)
+	if err != nil {
+		return nil, err
+	}
+	return scene, cameraTerrains(scene, built, cam, caches)
+}
+
+// cameraSceneOfAnyView is cameraScene without the terrains, whose foliage and shading depend on where the camera is.
+func cameraSceneOfAnyView(built *scenemodel.Built, caches *cameraCaches) (*Scene, error) {
 	scene := &Scene{Sky: buildBakeSky(&built.Environment)}
 	// The rasterizer lights with the sky only through image-based lighting, scaled by Environment.IBLIntensity (0 for color, gradient and procedural skies unless iblIntensity is set), so the sky lights the render by the same factor while its background stays visible.
 	skyLighting := built.Environment.IBLIntensity
@@ -399,9 +400,6 @@ func cameraScene(built *scenemodel.Built, cam *scene3d.Camera, caches *cameraCac
 			}
 		}
 	}
-	if err := cameraTerrains(scene, built, cam, caches); err != nil {
-		return nil, err
-	}
 	for _, l := range built.Lights {
 		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
 			continue
@@ -422,6 +420,11 @@ func cameraScene(built *scenemodel.Built, cam *scene3d.Camera, caches *cameraCac
 
 // renderSceneCamera path-traces cam's view of scene; see [RenderCamera].
 func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
+	return renderKeptCamera(scene, cam, opts, nil)
+}
+
+// renderKeptCamera is renderSceneCamera with what kept holds of earlier renders, which it adds to. A nil kept holds nothing.
+func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptions, kept *keptCamera) (*CameraImage, error) {
 	if cam == nil {
 		return nil, errors.New("lightbake: nil camera")
 	}
@@ -445,121 +448,21 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	if opts.Panorama.Kind != PanoramaNone {
 		pano = newPanoramaCamera(cam, opts)
 	}
-	scene = scene.solidGlass()
-	if opts.IgnoreCulling {
-		scene = scene.ignoringCulling(true)
-	}
-	motion := scene.motion
-	scene, displacement, err := displaceScene(scene, cam, pano, opts.Width, opts.Height, opts.Displacement)
+	geo, err := kept.geometryOf(scene, cam, pano, &opts)
 	if err != nil {
 		return nil, err
 	}
-	if displacement.Meshes > 0 && motion != nil {
-		// scene is a copy by now, so it can take a motion of its own.
-		if scene.motion, err = motion.displaced(scene.Meshes); err != nil {
-			return nil, err
-		}
-	}
-
-	materials := make([]Material, len(scene.Meshes))
-	sm := newSurfaceMaps(len(scene.Meshes))
-	hasRandomWalkSSS := false
-	if opts.RandomWalkSubsurface != nil {
-		for i := range scene.Meshes {
-			if materialHasRandomWalkSubsurface(&scene.Meshes[i].Material) {
-				hasRandomWalkSSS = true
-				break
-			}
-		}
-	}
-	var meshBounds []math3d.AABB
-	if hasRandomWalkSSS {
-		meshBounds = make([]math3d.AABB, len(scene.Meshes))
-		for i := range meshBounds {
-			meshBounds[i] = math3d.AABBEmpty()
-		}
-	}
-	var tris []bvhTriangle
-	for i := range scene.Meshes {
-		mesh := &scene.Meshes[i]
-		if err := mesh.Mesh.Validate(); err != nil {
-			return nil, fmt.Errorf("lightbake: object %q part %d invalid mesh: %w", mesh.Object, mesh.Part, err)
-		}
-		materials[i] = mesh.Material
-		if err := materials[i].normalizeSurfaceProbes(); err != nil {
-			return nil, fmt.Errorf("lightbake: object %q part %d: %w", mesh.Object, mesh.Part, err)
-		}
-		if err := materials[i].normalizeSpecular(); err != nil {
-			return nil, fmt.Errorf("lightbake: object %q part %d: %w", mesh.Object, mesh.Part, err)
-		}
-		if err := materials[i].normalizeIridescence(); err != nil {
-			return nil, fmt.Errorf("lightbake: object %q part %d: %w", mesh.Object, mesh.Part, err)
-		}
-		if err := materials[i].normalizeDispersion(); err != nil {
-			return nil, fmt.Errorf("lightbake: object %q part %d: %w", mesh.Object, mesh.Part, err)
-		}
-		world := mesh.World
-		if world == (math3d.Mat4{}) {
-			world = math3d.Mat4Identity()
-		}
-		ma := sm.addMesh(i, mesh, world)
-		mirrored := (world.Mat3().Det() < 0) != mesh.skinMirrored
-		isRandomWalkMesh := opts.RandomWalkSubsurface != nil && materialHasRandomWalkSubsurface(&mesh.Material)
-		emit := func(_ int, idx [3]uint32, tri bvhTriangle) {
-			tri.matIdx = i
-			// A transmissive mesh bounds a solid, so rays inside it must hit its back faces to leave.
-			// Random-walk subsurface walks query back faces directly via BVH.intersectMat without altering external single-sided culling, shadows, or emissive MIS.
-			tri.doubleSided = mesh.Material.DoubleSided || (mesh.Material.Transmission > 0 && !mesh.Material.Unlit)
-			tri.unculled = mesh.Material.unculled
-			tri.alphaTested = ma.alphaTested()
-			tri.effect = mesh.Material.isEffect()
-			tri.noShadow = !mesh.Material.shadow.CastsShadow()
-			tri.shadowOnly = !mesh.Material.shadow.DrawsMain()
-			tri.setRays(mesh.rays)
-			tri.origIdx = len(tris)
-			sm.addTri(&ma, len(tris), idx)
-			if isRandomWalkMesh {
-				meshBounds[i] = meshBounds[i].Union(tri.bounds)
-			}
-			tris = append(tris, tri)
-		}
-		if moving := scene.motion.mesh(i); moving != nil {
-			moving.build(len(tris), mesh.Mesh, mirrored, emit)
-		} else {
-			forEachWorldTriangle(mesh.Mesh, world, mirrored, emit)
-		}
-	}
-	emissives, totalEmissiveFlux := buildEmissiveTable(tris, materials, true)
-	hasTransmissive := false
-	for i := range materials {
-		if materials[i].Transmission > 0 && !materials[i].Unlit {
-			hasTransmissive = true
-			break
-		}
-	}
-	bvh := newBVH(scene.motion.stillTriangles(tris))
-	sm.attachUndecoded(bvh)
-	readyHost := func() {
-		bvh.build()
-		sm.decode()
-	}
+	scene = geo.sceneWith(scene)
+	materials, tris, bvh := geo.materials, geo.tris, geo.bvh
 	if !deviceMayTraceAlone(scene, &opts) {
-		readyHost()
-		readyHost = nil
+		geo.readyHost()
 	}
-	if opts.Hair != nil && len(scene.furs) > 0 {
-		model, err := opts.Hair.model()
-		if err != nil {
-			return nil, err
+	if bvh.curves != nil {
+		if opts.Passes != 0 || len(opts.lightGroups()) > 0 {
+			return nil, errors.New("lightbake: Passes and LightGroups do not record hair traced as fibers; render it without Hair")
 		}
-		if bvh.curves = buildCurves(scene.furs, model); bvh.curves != nil {
-			if opts.Passes != 0 || len(opts.lightGroups()) > 0 {
-				return nil, errors.New("lightbake: Passes and LightGroups do not record hair traced as fibers; render it without Hair")
-			}
-			bvh.shadowFlagged = bvh.shadowFlagged || bvh.curves.shadowFlagged()
-			// The GPU traversals know only triangles.
-			opts.Hardware, opts.GPUDevice = nil, nil
-		}
+		// The GPU traversals know only triangles.
+		opts.Hardware, opts.GPUDevice = nil, nil
 	}
 	var media *mediaSet
 	if opts.Volumes != nil {
@@ -583,7 +486,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	}
 	rt := &rayTracer{
 		bvh:                     bvh,
-		unready:                 readyHost,
+		unready:                 geo.readyHost,
 		tris:                    tris,
 		maps:                    bvh.maps,
 		triData:                 bvh.triData,
@@ -591,15 +494,15 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		lights:                  scene.Lights,
 		spotCookies:             buildSpotCookies(scene.Lights),
 		sky:                     &scene.Sky,
-		emissives:               emissives,
-		totalEmissiveFlux:       totalEmissiveFlux,
-		hasTransmissive:         hasTransmissive,
+		emissives:               geo.emissives,
+		totalEmissiveFlux:       geo.totalEmissiveFlux,
+		hasTransmissive:         geo.hasTransmissive,
 		transmissiveShadows:     opts.TransmissiveShadows,
 		randomWalkSubsurface:    opts.RandomWalkSubsurface,
-		hasRandomWalkSubsurface: hasRandomWalkSSS,
-		meshBounds:              meshBounds,
+		hasRandomWalkSubsurface: opts.RandomWalkSubsurface != nil && geo.subsurface,
+		meshBounds:              geo.meshBounds,
 		pixelFilter:             newPixelFilterSampler(opts.Filter, opts.FilterWidth),
-		bevelGroups:             bevelGroups(scene.Meshes),
+		bevelGroups:             geo.bevelGroups,
 		passes:                  newPassFilm(scene, cam, &opts),
 		links:                   newLightLinks(scene),
 		cameraPos:               camPos,
@@ -612,6 +515,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	rt.lightTree = rt.motion.lightTree(scene.Lights, rt.links)
 	rt.paths = rt.newLightPaths(&opts)
 	if opts.EnvironmentSampling {
+		rt.skies = kept.skyDistributions()
 		rt.environment = newEnvironmentSampler(rt)
 	}
 	if rt.vis, err = rt.newVisibility(scene); err != nil {
@@ -629,7 +533,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	if opts.AdaptiveError > 0 {
 		opts.SamplePlan = &CameraSamplePlan{Width: w, Height: h, Counts: make([]uint32, w*h)}
 	}
-	out := &CameraImage{Width: w, Height: h, SamplePlan: opts.SamplePlan, Displacement: displacement, Pix: make([]math3d.Vec3, w*h), Passes: rt.passes.images()}
+	out := &CameraImage{Width: w, Height: h, SamplePlan: opts.SamplePlan, Displacement: geo.displacement, Pix: make([]math3d.Vec3, w*h), Passes: rt.passes.images()}
 	if rt.vis != nil && rt.vis.film {
 		// The film's alpha also counts the samples outside a panorama's image circle as clear, so the panorama does not write its own.
 		out.Alpha = make([]float32, w*h)

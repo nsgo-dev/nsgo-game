@@ -27,7 +27,7 @@ func newEnvironmentSampler(rt *rayTracer) *environmentSampler {
 	if !rt.sky.lightsSurfaces() {
 		return nil
 	}
-	e := &environmentSampler{bright: newSkyDistribution(rt.sky)}
+	e := &environmentSampler{bright: rt.skies.of(rt.sky)}
 	for i := range rt.lights {
 		if p, ok := newEnvironmentPortal(rt.lights, i); ok {
 			e.portals = append(e.portals, p)

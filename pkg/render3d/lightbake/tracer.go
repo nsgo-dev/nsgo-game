@@ -1130,6 +1130,8 @@ type rayTracer struct {
 	motion *tracerMotion
 	// environment draws the directions RenderCamera's light sampling looks for the sky in, nil without CameraRenderOptions.EnvironmentSampling or when that has nothing to add.
 	environment *environmentSampler
+	// skies keeps the distribution environment draws from for the next view of a CameraScene, nil elsewhere.
+	skies *skyDistributions
 }
 
 const (
