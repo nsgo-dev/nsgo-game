@@ -2,6 +2,7 @@ package lightbake
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -27,6 +28,8 @@ type rqCameraFeatures struct {
 	splitSky   bool // and sees it past other objects from diffuse lobes than from glossy ones
 	clamps     bool // ClampDirect or ClampIndirect
 	filter     bool // FilterGlossy
+	manyRays   bool // the lights, the emissive surfaces and the sky can bring a vertex more rays than rqCamRays
+	moreRays   bool // and more than rqCamManyRays
 }
 
 // filmStride is the bytes a pixel takes in the film: its sum, what adaptive sampling keeps, and the guides last.
@@ -41,13 +44,31 @@ func (f rqCameraFeatures) filmStride() int {
 	return 16 * n
 }
 
+// rays returns how many rays wait at a path vertex.
+func (f rqCameraFeatures) rays() int {
+	if f.manyRays {
+		return rqCamManyRays
+	}
+	return rqCamRays
+}
+
+// rqCamMapBits returns the bits that stand for the maps of these names of rqCamMapNames in a material's record.
+func rqCamMapBits(names ...string) uint32 {
+	var bits uint32
+	for _, n := range names {
+		bits |= 1 << slices.Index(rqCamMapNames[:], n)
+	}
+	return bits
+}
+
 // cameraFullWGSL returns the camera shader with f's parts.
 func (f rqCameraFeatures) wgsl() string {
 	var b strings.Builder
+	b.WriteString(rqCommonWGSL)
+	b.WriteString(rqCameraRandomWGSL)
 	if f.sobol {
-		b.WriteString(strings.Replace(rqCommonWGSL, rqRandomWGSL, rqSobolRandomWGSL, 1))
+		b.WriteString(rqSobolRandomWGSL)
 	} else {
-		b.WriteString(rqCommonWGSL)
 		b.WriteString(rqIndependentRandomWGSL)
 	}
 	for _, c := range [...]struct {
@@ -56,7 +77,7 @@ func (f rqCameraFeatures) wgsl() string {
 	}{
 		{"LAYERED", f.layered}, {"NORMAL_MAPS", f.normalMaps}, {"TRIPLANAR", f.triplanar}, {"GLASS", f.glass}, {"ALPHA", f.alphaTest},
 		{"SHADOW_VIEW", f.shadowView}, {"RAY_FLAGS", f.rayFlags}, {"STRAYS", f.strays}, {"LENS", f.lens}, {"ADAPTIVE", f.adaptive}, {"PLANNED", f.planned}, {"GUIDES", f.guides},
-		{"ENVIRONMENT", f.sky}, {"PORTALS", f.portals}, {"SPLIT_SKY", f.splitSky}, {"CLAMPS", f.clamps}, {"FILTER_GLOSSY", f.filter},
+		{"ENVIRONMENT", f.sky}, {"PORTALS", f.portals}, {"SPLIT_SKY", f.splitSky}, {"CLAMPS", f.clamps}, {"FILTER_GLOSSY", f.filter}, {"MORE_RAYS", f.moreRays}, {"SUMS_IN_FILM", f.layered && f.normalMaps},
 	} {
 		fmt.Fprintf(&b, "const CAM_%s: bool = %t;\n", c.name, c.on)
 	}
@@ -72,6 +93,8 @@ func (f rqCameraFeatures) wgsl() string {
 	}{{"PIXEL", setPixel}, {"LENS", setLens}, {"BSDF", setBSDF}, {"FRESNEL", setFresnel}, {"GLOSSY", setGlossy}, {"EMISSIVE", setEmissive}, {"LIGHT", setLight}, {"ENVIRONMENT", setEnvironment}} {
 		fmt.Fprintf(&b, "const CAM_SET_%s: u32 = %du;\n", set.name, uint32(set.set))
 	}
+	fmt.Fprintf(&b, "const CAM_RAYS: u32 = %du;\nconst CAM_WORKGROUP_RAYS: u32 = %du;\n", f.rays(), 3*64*f.rays())
+	fmt.Fprintf(&b, "const CAM_SET_NONE: u32 = 0xffffffffu;\n")
 	fmt.Fprintf(&b, "const CAM_SOBOL_VERTICES: u32 = %du;\n", sobolVertices)
 	fmt.Fprintf(&b, "const CAM_MATERIAL_VEC4S: u32 = %du;\n", rqCamMaterialVec4s)
 	fmt.Fprintf(&b, "const CAM_FILM_VEC4S: u32 = %du;\n", f.filmStride()/16)
@@ -79,6 +102,25 @@ func (f rqCameraFeatures) wgsl() string {
 	fmt.Fprintf(&b, "const CAM_SMOOTH_ALPHA: f32 = %g;\nconst CAM_SMOOTH_DIFFUSE: f32 = %g;\n", guideSmoothAlpha, guideSmoothDiffuse)
 	for i, name := range rqCamMapNames {
 		fmt.Fprintf(&b, "const CAM_MAP_%s: u32 = %du;\n", name, rqCamMaterialScalars+2*i)
+	}
+	surface := rqCamMapBits("BASE", "MR", "OCCLUSION")
+	if f.normalMaps {
+		surface |= rqCamMapBits("NORMAL")
+	}
+	layers := rqCamMapBits("TRANSMISSION", "SHEEN_COLOR", "SHEEN_ROUGHNESS", "SPECULAR", "SPECULAR_COLOR", "FILM", "FILM_THICKNESS", "SUBSURFACE", "SUBSURFACE_COLOR", "THICKNESS")
+	if f.layered {
+		surface |= layers
+	}
+	for _, set := range [...]struct {
+		name string
+		bits uint32
+	}{
+		{"SRGB_MAPS", rqCamMapBits("BASE", "EMISSIVE", "SHEEN_COLOR", "SPECULAR_COLOR", "SUBSURFACE_COLOR")},
+		{"READ_SURFACE", surface}, {"READ_LAYERS", layers},
+		{"READ_BASE", rqCamMapBits("BASE")}, {"READ_EMISSIVE", rqCamMapBits("EMISSIVE")}, {"READ_MR", rqCamMapBits("MR")}, {"READ_OCCLUSION", rqCamMapBits("OCCLUSION")}, {"READ_NORMAL", rqCamMapBits("NORMAL")},
+		{"READ_INSIDE", rqCamMapBits("SPECULAR", "SPECULAR_COLOR", "FILM", "FILM_THICKNESS")},
+	} {
+		fmt.Fprintf(&b, "const CAM_%s: u32 = %du;\n", set.name, set.bits)
 	}
 	b.WriteString(render3d.PBRReflectWGSL)
 	b.WriteString(render3d.MaterialBRDFWGSL)
@@ -98,6 +140,15 @@ const CAM_WORK_SLICE: u32 = 6u;  // bits: first sample, samples to take, first v
 const CAM_WORK_LENS: u32 = 7u;   // eye, focus; forward, sides; dx, rotation; dy, apothem; half side
 const CAM_WORK_ENVIRONMENT: u32 = 12u; // bits: the size of the sky's grid, and in sky_cube the first vec4 of its rows and of the portals, the number of portals
 const CAM_WORK_PATHS: u32 = 13u; // ClampDirect, ClampIndirect, FilterGlossy
+
+const CAM_LOBE_SPECULAR: u32 = 0u;
+const CAM_LOBE_COAT: u32 = 1u;
+const CAM_LOBE_TRANSMISSION: u32 = 2u;
+
+// What cam_eval_cos is asked for.
+const CAM_EVAL_DIFFUSE: u32 = 0u;
+const CAM_EVAL_SAMPLED: u32 = 1u;
+const CAM_EVAL_WHOLE: u32 = 2u;
 
 fn cam_power_heuristic(pa: f32, pb: f32) -> f32 {
 	let a2 = pa * pa;
@@ -195,6 +246,53 @@ fn cam_uv(tri: RQTri, bary: vec2<f32>) -> CamUV {
 	return c;
 }
 
+// cam_wrap is wrap_texel_idx for the two texels i along a side of n.
+fn cam_wrap(i: vec2<f32>, n: u32, mode: u32) -> vec2<u32> {
+	let side = f32(n);
+	let period = select(side, 2.0 * side, mode == 2u);
+	var m = i;
+	if (mode != 1u) {
+		m = i - floor(i / period) * period;
+		m = select(m, m + period, m < vec2<f32>(0.0));
+		m = select(m, vec2<f32>(period - 1.0) - m, vec2<bool>(mode == 2u && m.x >= side, mode == 2u && m.y >= side));
+	}
+	return vec2<u32>(clamp(m, vec2<f32>(0.0), vec2<f32>(side - 1.0)));
+}
+
+fn cam_texel(at: u32, srgb: bool) -> vec4<f32> {
+	let word = textures[at];
+	let c = vec4<f32>(f32(word & 255u), f32((word >> 8u) & 255u), f32((word >> 16u) & 255u), f32(word >> 24u)) * (1.0 / 255.0);
+	if (srgb) {
+		let curve = pow((c.xyz + vec3<f32>(0.055)) * (1.0 / 1.055), vec3<f32>(2.4));
+		return vec4<f32>(select(curve, c.xyz * (1.0 / 12.92), c.xyz <= vec3<f32>(0.04045)), c.w);
+	}
+	return c;
+}
+
+// cam_tex is sample_tex_srgb and sample_tex_linear in one.
+fn cam_tex(tex_idx: u32, uv: vec2<f32>, sampler_bits: u32, srgb: bool) -> vec4<f32> {
+	if (tex_idx >= textures[0]) {
+		return vec4<f32>(1.0);
+	}
+	let hb = 4u + tex_idx * 4u;
+	let first = textures[hb];
+	let w = textures[hb + 1u];
+	let h = textures[hb + 2u];
+	if (w == 0u || h == 0u) {
+		return vec4<f32>(1.0);
+	}
+	let nearest = (sampler_bits & 16u) != 0u;
+	var at = uv * vec2<f32>(f32(w), f32(h)) - vec2<f32>(select(0.5, 0.0, nearest));
+	if (!(abs(at.x) < 1e30) || !(abs(at.y) < 1e30)) {
+		at = vec2<f32>(0.0);
+	}
+	let low = floor(at);
+	let t = select(at - low, vec2<f32>(0.0), vec2<bool>(nearest));
+	let x = cam_wrap(vec2<f32>(low.x, low.x + 1.0), w, sampler_bits & 3u);
+	let y = cam_wrap(vec2<f32>(low.y, low.y + 1.0), h, (sampler_bits >> 2u) & 3u) * w + vec2<u32>(first);
+	return mix(mix(cam_texel(y.x + x.x, srgb), cam_texel(y.x + x.y, srgb), t.x), mix(cam_texel(y.y + x.x, srgb), cam_texel(y.y + x.y, srgb), t.x), t.y);
+}
+
 fn cam_map_present(rec: u32) -> bool {
 	return materials_aux[rec].x != RQ_NONE_U32;
 }
@@ -204,27 +302,106 @@ fn cam_map_at(rec: u32, uv: vec2<f32>, srgb: bool) -> vec4<f32> {
 	let a = materials_aux[rec];
 	let b = bitcast<vec4<f32>>(materials_aux[rec + 1u]);
 	let at = vec2<f32>(bitcast<f32>(a.z) * uv.x + bitcast<f32>(a.w) * uv.y + b.x, b.y * uv.x + b.z * uv.y + b.w);
-	if (srgb) {
-		return sample_tex_srgb(a.x, at, a.y & 255u);
-	}
-	return sample_tex_linear(a.x, at, a.y & 255u);
+	return cam_tex(a.x, at, a.y & 255u, srgb);
 }
 
 fn cam_map(rec: u32, c: ptr<function, CamUV>, srgb: bool) -> vec4<f32> {
-	if (CAM_TRIPLANAR && (*c).triplanar) {
-		// A loop, since every one of the many calls is compiled into the shader on its own.
-		var sum = vec4<f32>(0.0);
-		var at = array<vec2<f32>, 3>((*c).x, (*c).y, (*c).z);
-		for (var i = 0u; i < 3u; i = i + 1u) {
-			sum = sum + cam_map_at(rec, at[i], srgb) * (*c).weights[i];
-		}
-		return sum;
+	var at = select((*c).uv0, (*c).uv1, (materials_aux[rec].y & 256u) != 0u);
+	if (!(CAM_TRIPLANAR && (*c).triplanar)) {
+		return cam_map_at(rec, at, srgb);
 	}
-	return cam_map_at(rec, select((*c).uv0, (*c).uv1, (materials_aux[rec].y & 256u) != 0u), srgb);
+	var sum = vec4<f32>(0.0);
+	var planes = array<vec2<f32>, 3>((*c).x, (*c).y, (*c).z);
+	for (var i = 0u; i < 3u; i = i + 1u) {
+		sum = sum + cam_map_at(rec, planes[i], srgb) * (*c).weights[i];
+	}
+	return sum;
 }
 
 fn cam_material(mi: u32) -> u32 {
 	return bitcast<u32>(work[CAM_WORK_SLICE].z) + mi * CAM_MATERIAL_VEC4S;
+}
+
+// CamMaps are the maps of a material at a hit, 1 where it has none.
+struct CamMaps {
+	base: vec3<f32>,
+	emissive: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	occlusion: f32,
+	normal: vec3<f32>,
+	transmission: f32,
+	sheen: vec4<f32>,      // color, roughness
+	specular: vec4<f32>,   // color, strength
+	film: f32,
+	film_thickness: f32,
+	subsurface: vec4<f32>, // color, amount
+	thickness: f32,
+}
+
+// cam_read_maps reads the maps of material em named by the bits of wanted. Every place that reads one is compiled into the shader on its own, so the ones only layered materials have share a loop, and all of them where each is read along three axes.
+fn cam_read_maps(em: u32, uv: ptr<function, CamUV>, wanted: u32) -> CamMaps {
+	var m: CamMaps;
+	m.base = vec3<f32>(1.0);
+	m.emissive = vec3<f32>(1.0);
+	m.metallic = 1.0;
+	m.roughness = 1.0;
+	m.occlusion = 1.0;
+	m.transmission = 1.0;
+	m.sheen = vec4<f32>(1.0);
+	m.specular = vec4<f32>(1.0);
+	m.film = 1.0;
+	m.film_thickness = 1.0;
+	m.subsurface = vec4<f32>(1.0);
+	m.thickness = 1.0;
+	var left = materials_aux[em + 6u].z & wanted;
+	if (!CAM_TRIPLANAR) {
+		if ((left & CAM_READ_BASE) != 0u) {
+			m.base = cam_map(em + CAM_MAP_BASE, uv, true).xyz;
+		}
+		if ((left & CAM_READ_EMISSIVE) != 0u) {
+			m.emissive = cam_map(em + CAM_MAP_EMISSIVE, uv, true).xyz;
+		}
+		if ((left & CAM_READ_MR) != 0u) {
+			let c = cam_map(em + CAM_MAP_MR, uv, false);
+			m.roughness = c.y;
+			m.metallic = c.z;
+		}
+		if ((left & CAM_READ_OCCLUSION) != 0u) {
+			m.occlusion = cam_map(em + CAM_MAP_OCCLUSION, uv, false).x;
+		}
+		if (CAM_NORMAL_MAPS && (left & CAM_READ_NORMAL) != 0u) {
+			m.normal = cam_map(em + CAM_MAP_NORMAL, uv, false).xyz;
+		}
+		left = left & CAM_READ_LAYERS;
+	}
+	if (!CAM_LAYERED && !CAM_GLASS && !CAM_TRIPLANAR) {
+		return m;
+	}
+	while (left != 0u) {
+		let i = firstTrailingBit(left);
+		left = left & (left - 1u);
+		let c = cam_map(em + CAM_MAP_BASE + 2u * i, uv, ((CAM_SRGB_MAPS >> i) & 1u) != 0u);
+		switch (CAM_MAP_BASE + 2u * i) {
+			case CAM_MAP_BASE: { m.base = c.xyz; }
+			case CAM_MAP_EMISSIVE: { m.emissive = c.xyz; }
+			case CAM_MAP_MR: { m.roughness = c.y; m.metallic = c.z; }
+			case CAM_MAP_OCCLUSION: { m.occlusion = c.x; }
+			case CAM_MAP_NORMAL: { m.normal = c.xyz; }
+			case CAM_MAP_TRANSMISSION: { m.transmission = c.x; }
+			case CAM_MAP_SHEEN_COLOR: { m.sheen = vec4<f32>(c.xyz, m.sheen.w); }
+			case CAM_MAP_SHEEN_ROUGHNESS: { m.sheen.w = c.w; }
+			case CAM_MAP_SPECULAR: { m.specular.w = c.w; }
+			case CAM_MAP_SPECULAR_COLOR: { m.specular = vec4<f32>(c.xyz, m.specular.w); }
+			case CAM_MAP_FILM: { m.film = c.x; }
+			case CAM_MAP_FILM_THICKNESS: { m.film_thickness = c.y; }
+			case CAM_MAP_SUBSURFACE: { m.subsurface.w = c.w; }
+			case CAM_MAP_SUBSURFACE_COLOR: { m.subsurface = vec4<f32>(c.xyz, m.subsurface.w); }
+			case CAM_MAP_THICKNESS: { m.thickness = c.y; }
+			default: {}
+		}
+	}
+	return m;
 }
 
 fn cam_emission(tri: RQTri, bary: vec2<f32>) -> vec3<f32> {
@@ -328,52 +505,69 @@ struct CamProbs {
 	coat_atten: f32,
 }
 
-// CamVertex is a path vertex: its frame, its material as surface holds it, and its microsurface when it is normal-mapped.
+// CamVertex is a path vertex: its frame, its material as surface holds it, and its microsurface when it is normal-mapped. All of it is kept while the lobes are evaluated, which takes most of the registers there are, so what follows from the rest with little work is computed where it is used: the lobes' probabilities, their color at normal incidence and the microsurface's tangent facet.
 struct CamVertex {
 	n: vec3<f32>,
 	fn_v: vec3<f32>,
 	bias: f32, // see rq_ray_bias
-	edge: RQEdge,
+	ng: vec3<f32>,  // the interpolated normal; see RQEdge
+	curved: bool,
+	raised: bool,   // its edge has a lift that matters
 	v: vec3<f32>,
 	base: vec3<f32>,
 	metallic: f32,
-	roughness: f32,
 	alpha: f32,
 	occlusion: f32,
-	unlit: bool,
-	pr: CamProbs,
 
-	f0: vec3<f32>,
-	taken0: vec3<f32>,
+	// with CAM_LAYERED
+	material: u32,         // see cam_material
+	dielectric: vec3<f32>, // what its dielectric part reflects at normal incidence
 	f90: f32,
-	film: vec3<f32>,      // factor, IOR, thickness
-	film_base: vec3<f32>, // reflectance at normal incidence of the dielectric below the film
-	ior: f32,
+	film: vec2<f32>,       // factor, thickness
 	trans: f32,
-	coat: f32,
-	coat_roughness: f32,
-	coat_alpha: f32,
-	aniso: f32,
 	tangent: vec3<f32>,
-	sheen: vec4<f32>,
-	ss: vec3<f32>,
-	ss_amount: f32,
 	ss_wrap: f32,
 
+	// with CAM_NORMAL_MAPS
 	micro: bool,
-	wp: vec3<f32>,
-	wt: vec3<f32>,
-	vt: vec3<f32>,
-	nd: vec3<f32>,
-	cos_p: f32,
-	tan_p: f32,
-	share: f32,
-	p_diffuse: f32,
-	pt: CamProbs, // wp's lobes seen from vt; pr are those seen from v
 
-	shown_diffuse: vec3<f32>,  // the diffuse, sheen and subsurface part of what cam_eval_cos returned last
-	direct_diffuse: vec3<f32>, // the same part of what cam_direct_light returned
-	sky_share: vec3<f32>,      // the same part of what cam_environment_light returned, as a share of it
+	// A microsurface has neither sheen nor subsurface light, so they share these: see cam_sheen and cam_ss.
+	facet: vec4<f32>, // sheen color and roughness, or wp and the share of its facet in what is seen from v, the rest of which is seen by way of the tangent facet
+	level: vec4<f32>, // subsurface color and amount, or nd and the probability of its diffuse lobe
+
+	shown_diffuse: vec3<f32>, // the diffuse, sheen and subsurface part of what cam_eval_cos returned last
+	diffuse_pdf: f32,         // the same part of what cam_pdf did, without a microsurface and with CAM_SPLIT_SKY
+}
+
+fn cam_sheen(s: ptr<function, CamVertex>) -> vec4<f32> {
+	if (CAM_NORMAL_MAPS && (*s).micro) {
+		return vec4<f32>(0.0);
+	}
+	return (*s).facet;
+}
+
+fn cam_ss(s: ptr<function, CamVertex>) -> vec4<f32> {
+	if (CAM_NORMAL_MAPS && (*s).micro) {
+		return vec4<f32>(0.0);
+	}
+	return (*s).level;
+}
+
+// cam_coat is the clearcoat's strength and roughness, and the anisotropy and its rotation.
+fn cam_coat(s: ptr<function, CamVertex>) -> vec4<f32> {
+	return bitcast<vec4<f32>>(materials_aux[(*s).material + 1u]);
+}
+
+fn cam_coat_alpha(roughness: f32) -> f32 {
+	if (CAM_FILTER_GLOSSY) {
+		return cam_ggx_alpha(max(roughness, sqrt(cam_alpha_floor)));
+	}
+	return cam_ggx_alpha(roughness);
+}
+
+// cam_film_at is the film of s at cosine c.
+fn cam_film_at(s: ptr<function, CamVertex>, c: f32) -> SpecularFilm {
+	return specular_film_at(c, bitcast<f32>(materials_aux[(*s).material + 4u].y), (*s).film.y);
 }
 
 fn cam_ggx_alpha(roughness: f32) -> f32 {
@@ -387,19 +581,38 @@ struct CamFresnel {
 	under_film: f32,
 }
 
+// cam_f0 is what the specular lobe of s reflects at normal incidence.
+fn cam_f0(s: ptr<function, CamVertex>) -> vec3<f32> {
+	if (CAM_LAYERED) {
+		return mix((*s).dielectric, (*s).base, (*s).metallic);
+	}
+	return mix(vec3<f32>(0.04), (*s).base, (*s).metallic);
+}
+
+// cam_taken0 is what it takes from the base there.
+fn cam_taken0(s: ptr<function, CamVertex>) -> vec3<f32> {
+	return mix(vec3<f32>(cam_max3((*s).dielectric)), (*s).base, (*s).metallic);
+}
+
 // cam_fresnel is surface.fresnel: what the specular lobe reflects at cosine c to the microfacet, and what it takes from the base.
 fn cam_fresnel(s: ptr<function, CamVertex>, c: f32) -> CamFresnel {
 	var f: CamFresnel;
 	let t = clamp(1.0 - c, 0.0, 1.0);
 	let t2 = t * t;
 	let t5 = t2 * t2 * t;
-	f.reflected = (*s).f0 + (vec3<f32>((*s).f90) - (*s).f0) * t5;
+	let f0 = cam_f0(s);
+	var f90 = 1.0;
+	if (CAM_LAYERED) {
+		f90 = (*s).f90;
+	}
+	f.reflected = f0 + (vec3<f32>(f90) - f0) * t5;
 	f.taken = f.reflected;
 	if (CAM_LAYERED) {
-		f.taken = (*s).taken0 + (vec3<f32>((*s).f90) - (*s).taken0) * t5;
+		let taken0 = cam_taken0(s);
+		f.taken = taken0 + (vec3<f32>(f90) - taken0) * t5;
 		if ((*s).film.x > 0.0) {
-			let w = specular_film_at(c, (*s).film.y, (*s).film.z);
-			let d = specular_film_reflectance(w, (*s).film_base);
+			let w = cam_film_at(s, c);
+			let d = specular_film_reflectance(w, (*s).dielectric);
 			var m = d;
 			if ((*s).metallic > 0.0) {
 				m = specular_film_reflectance(w, (*s).base);
@@ -428,20 +641,22 @@ fn cam_probs(s: ptr<function, CamVertex>, ndotv: f32) -> CamProbs {
 	if (CAM_LAYERED) {
 		w_spec = max(w_spec, 0.01 * (*s).f90);
 		if ((*s).film.x > 0.0) {
-			let bare = luminance3((*s).taken0 + (vec3<f32>((*s).f90) - (*s).taken0) * pow(1.0 - nv, 5.0));
+			let taken0 = cam_taken0(s);
+			let bare = luminance3(taken0 + (vec3<f32>((*s).f90) - taken0) * pow(1.0 - nv, 5.0));
 			w_spec = max(w_spec, 0.01 * (*s).film.x);
 			weighed = min(min(bare, weighed), 0.95);
 		}
-		w_coat = (*s).coat * cam_schlick(0.04, nv);
+		w_coat = cam_coat(s).x * cam_schlick(0.04, nv);
 		p.coat_atten = 1.0 - w_coat;
 		w_spec = w_spec * p.coat_atten;
 		w_trans = w_diff * (*s).trans * (1.0 - weighed) * p.coat_atten;
 		w_diff = w_diff * (1.0 - (*s).trans) * (1.0 - weighed) * p.coat_atten;
-		if ((*s).ss_amount > 0.0) {
-			w_diff = w_diff * (1.0 - (*s).ss_amount);
-			w_sub = max(luminance3((*s).ss), 0.0);
+		let ss = cam_ss(s);
+		if (ss.w > 0.0) {
+			w_diff = w_diff * (1.0 - ss.w);
+			w_sub = max(luminance3(ss.xyz), 0.0);
 		}
-		w_diff = w_diff + cam_max3((*s).sheen.xyz) * p.coat_atten;
+		w_diff = w_diff + cam_max3(cam_sheen(s).xyz) * p.coat_atten;
 	} else {
 		w_diff = w_diff * (1.0 - weighed);
 	}
@@ -494,22 +709,26 @@ fn cam_corner_tangent(tri: RQTri, bary: vec2<f32>) -> vec4<f32> {
 	return vec4<f32>(a.xyz * (1.0 - bary.x - bary.y) + b * bary.x + c * bary.y, a.w);
 }
 
-// cam_mapped_normal returns the normal-mapped shading normal of a hit whose interpolated normal toward the ray's side is n, as perturbNormal and triplanarNormal do.
-fn cam_mapped_normal(tri: RQTri, bary: vec2<f32>, uv: ptr<function, CamUV>, n: vec3<f32>, flipped: bool, em: u32) -> vec3<f32> {
-	let rec = em + CAM_MAP_NORMAL;
+// cam_mapped_normal returns the normal-mapped shading normal of a hit whose interpolated normal toward the ray's side is n and whose normal map reads texel, as perturbNormal and triplanarNormal do.
+fn cam_mapped_normal(tri: RQTri, bary: vec2<f32>, uv: ptr<function, CamUV>, n: vec3<f32>, flipped: bool, em: u32, texel: vec3<f32>) -> vec3<f32> {
 	let scale = bitcast<f32>(materials_aux[em + 6u].y);
 	if (CAM_TRIPLANAR && (*uv).triplanar) {
 		let bits = materials_aux[em].w;
-		let us = select(1.0, -1.0, (bits & 2u) != 0u);
-		let vs = select(1.0, -1.0, (bits & 4u) != 0u);
-		let sx = cam_map_at(rec, (*uv).x, false).xyz * 2.0 - vec3<f32>(1.0);
-		let sy = cam_map_at(rec, (*uv).y, false).xyz * 2.0 - vec3<f32>(1.0);
-		let sz = cam_map_at(rec, (*uv).z, false).xyz * 2.0 - vec3<f32>(1.0);
+		let us = select(1.0, -1.0, (bits & 2u) != 0u) * scale;
+		let vs = select(1.0, -1.0, (bits & 4u) != 0u) * scale;
 		let ln = (*uv).local_n;
-		let nx = vec3<f32>(sx.z * ln.x, ln.y + sx.y * scale * vs, ln.z + sx.x * scale * us);
-		let ny = vec3<f32>(ln.x + sy.x * scale * us, sy.z * ln.y, ln.z - sy.y * scale * vs);
-		let nz = vec3<f32>(ln.x + sz.x * scale * us, ln.y + sz.y * scale * vs, sz.z * ln.z);
-		let o = nx * (*uv).weights.x + ny * (*uv).weights.y + nz * (*uv).weights.z;
+		var planes = array<vec2<f32>, 3>((*uv).x, (*uv).y, (*uv).z);
+		var o = vec3<f32>(0.0);
+		for (var i = 0u; i < 3u; i = i + 1u) {
+			let s = cam_map_at(em + CAM_MAP_NORMAL, planes[i], false).xyz * 2.0 - vec3<f32>(1.0);
+			var along = vec3<f32>(ln.x + s.x * us, ln.y + s.y * vs, s.z * ln.z);
+			if (i == 0u) {
+				along = vec3<f32>(s.z * ln.x, ln.y + s.y * vs, ln.z + s.x * us);
+			} else if (i == 1u) {
+				along = vec3<f32>(ln.x + s.x * us, s.z * ln.y, ln.z - s.y * vs);
+			}
+			o = o + along * (*uv).weights[i];
+		}
 		let wn = bitcast<vec4<f32>>(materials_aux[em + 8u]).xyz * o.x + bitcast<vec4<f32>>(materials_aux[em + 9u]).xyz * o.y + bitcast<vec4<f32>>(materials_aux[em + 10u]).xyz * o.z;
 		if (dot(wn, wn) <= 1e-12) {
 			return n;
@@ -528,7 +747,7 @@ fn cam_mapped_normal(tri: RQTri, bary: vec2<f32>, uv: ptr<function, CamUV>, n: v
 		t = -t;
 		b = -b;
 	}
-	let s = cam_map(rec, uv, false).xyz * 2.0 - vec3<f32>(1.0);
+	let s = texel * 2.0 - vec3<f32>(1.0);
 	let p = t * (s.x * scale) + b * (s.y * scale) + n * s.z;
 	if (dot(p, p) <= 1e-12) {
 		return n;
@@ -574,144 +793,76 @@ fn cam_valid_reflection(ng: vec3<f32>, v: vec3<f32>, n: vec3<f32>) -> vec3<f32> 
 	return res;
 }
 
-// cam_shade fills s, whose frame is set, with the material at a hit: rayTracer.shade, newSurface and newMicrosurface.
-fn cam_shade(s: ptr<function, CamVertex>, tri: RQTri, bary: vec2<f32>, dir: vec3<f32>) {
-	(*s).occlusion = 1.0;
-	(*s).f90 = 1.0;
-	let mi = tri.meta.y;
-	if (mi == RQ_NONE_U32) {
-		return;
-	}
-	let mb = mi * 6u;
-	let em = cam_material(mi);
-	var uv = cam_uv(tri, bary);
-	let flags = materials_aux[mb + 3u].w;
+// cam_shade fills s, whose frame is set, with the material at a hit, whose maps read maps, or with unlit its color alone: rayTracer.shade, newSurface and newMicrosurface.
+fn cam_shade(s: ptr<function, CamVertex>, tri: RQTri, bary: vec2<f32>, uv: ptr<function, CamUV>, maps: CamMaps, unlit: bool, dir: vec3<f32>) {
+	let mb = tri.meta.y * 6u;
+	let em = cam_material(tri.meta.y);
 	let base_met = bitcast<vec4<f32>>(materials_aux[mb + 4u]);
 	let rough_occ = bitcast<vec4<f32>>(materials_aux[mb + 5u]);
 
-	var base = base_met.xyz;
-	if (cam_map_present(em + CAM_MAP_BASE)) {
-		base = base * cam_map(em + CAM_MAP_BASE, &uv, true).xyz;
-	}
+	var base = base_met.xyz * maps.base;
 	if (tri.meta.z != RQ_NONE_U32) {
 		base = base * max(eval_tri_vcolor(tri, bary).xyz, vec3<f32>(0.0));
 	}
 	(*s).base = max(base, vec3<f32>(0.0));
-	(*s).unlit = (flags & 8u) != 0u;
-	if ((*s).unlit) {
+	if (unlit) {
 		return;
 	}
-	var metallic = base_met.w;
-	var roughness = rough_occ.x;
-	if (cam_map_present(em + CAM_MAP_MR)) {
-		let mr = cam_map(em + CAM_MAP_MR, &uv, false);
-		roughness = roughness * mr.y;
-		metallic = metallic * mr.z;
-	}
-	metallic = clamp(metallic, 0.0, 1.0);
-	roughness = clamp(roughness, 0.0, 1.0);
+	let metallic = clamp(base_met.w * maps.metallic, 0.0, 1.0);
+	var roughness = clamp(rough_occ.x * maps.roughness, 0.0, 1.0);
 	if (CAM_FILTER_GLOSSY) {
 		roughness = max(roughness, sqrt(cam_alpha_floor));
 	}
 	(*s).metallic = metallic;
-	(*s).roughness = roughness;
 	(*s).alpha = cam_ggx_alpha(roughness);
-	if (cam_map_present(em + CAM_MAP_OCCLUSION)) {
-		(*s).occlusion = 1.0 + rough_occ.y * (cam_map(em + CAM_MAP_OCCLUSION, &uv, false).x - 1.0);
-	}
+	(*s).occlusion = 1.0 + rough_occ.y * (maps.occlusion - 1.0);
 	let n = (*s).n;
-	(*s).f0 = mix(vec3<f32>(0.04), (*s).base, metallic);
-	(*s).taken0 = (*s).f0;
 	if (CAM_LAYERED) {
 		let trans_ior = bitcast<vec4<f32>>(materials_aux[em]);
-		(*s).trans = trans_ior.x;
-		(*s).ior = trans_ior.y;
-		if (cam_map_present(em + CAM_MAP_TRANSMISSION)) {
-			(*s).trans = clamp((*s).trans * cam_map(em + CAM_MAP_TRANSMISSION, &uv, false).x, 0.0, 1.0);
-		}
-		var coat = bitcast<vec4<f32>>(materials_aux[em + 1u]);
-		if (CAM_FILTER_GLOSSY) {
-			coat.y = max(coat.y, sqrt(cam_alpha_floor));
-		}
-		(*s).coat = coat.x;
-		(*s).coat_roughness = coat.y;
-		(*s).coat_alpha = cam_ggx_alpha(coat.y);
-		(*s).aniso = coat.z;
+		(*s).trans = clamp(trans_ior.x * maps.transmission, 0.0, 1.0);
+		(*s).material = em;
+		let coat = cam_coat(s);
 		if (coat.z != 0.0) {
 			(*s).tangent = material_rotate_tangent(n, cam_corner_tangent(tri, bary).xyz, coat.w);
 		}
-		var sheen = bitcast<vec4<f32>>(materials_aux[em + 2u]);
-		if (cam_map_present(em + CAM_MAP_SHEEN_COLOR)) {
-			sheen = vec4<f32>(sheen.xyz * cam_map(em + CAM_MAP_SHEEN_COLOR, &uv, true).xyz, sheen.w);
-		}
-		if (cam_map_present(em + CAM_MAP_SHEEN_ROUGHNESS)) {
-			sheen.w = sheen.w * cam_map(em + CAM_MAP_SHEEN_ROUGHNESS, &uv, false).w;
-		}
-		(*s).sheen = sheen;
-		var spec = bitcast<vec4<f32>>(materials_aux[em + 3u]);
-		if (cam_map_present(em + CAM_MAP_SPECULAR)) {
-			spec.w = spec.w * cam_map(em + CAM_MAP_SPECULAR, &uv, false).w;
-		}
-		if (cam_map_present(em + CAM_MAP_SPECULAR_COLOR)) {
-			spec = vec4<f32>(spec.xyz * cam_map(em + CAM_MAP_SPECULAR_COLOR, &uv, true).xyz, spec.w);
-		}
-		let f0d = trans_ior.z;
-		let d = min(vec3<f32>(f0d) * spec.xyz, vec3<f32>(1.0)) * spec.w;
-		(*s).f0 = mix(d, (*s).base, metallic);
-		(*s).taken0 = mix(vec3<f32>(cam_max3(d)), (*s).base, metallic);
+		(*s).facet = bitcast<vec4<f32>>(materials_aux[em + 2u]) * maps.sheen;
+		let spec = bitcast<vec4<f32>>(materials_aux[em + 3u]) * maps.specular;
+		let d = min(vec3<f32>(trans_ior.z) * spec.xyz, vec3<f32>(1.0)) * spec.w;
 		(*s).f90 = mix(spec.w, 1.0, metallic);
-		(*s).film_base = d;
-		(*s).film = cam_film(em, &uv);
+		(*s).dielectric = d;
+		let film = cam_film(em, maps);
+		(*s).film = film.xz;
 		var ss = bitcast<vec4<f32>>(materials_aux[em + 5u]);
 		if (ss.w > 0.0) {
-			var radius = bitcast<f32>(materials_aux[em + 6u].x);
-			if (cam_map_present(em + CAM_MAP_SUBSURFACE)) {
-				ss.w = ss.w * cam_map(em + CAM_MAP_SUBSURFACE, &uv, false).w;
-			}
-			if (cam_map_present(em + CAM_MAP_SUBSURFACE_COLOR)) {
-				ss = vec4<f32>(ss.xyz * cam_map(em + CAM_MAP_SUBSURFACE_COLOR, &uv, true).xyz, ss.w);
-			}
-			if (cam_map_present(em + CAM_MAP_THICKNESS)) {
-				radius = radius * cam_map(em + CAM_MAP_THICKNESS, &uv, false).y;
-			}
+			let radius = bitcast<f32>(materials_aux[em + 6u].x) * maps.thickness;
+			ss = ss * maps.subsurface;
 			ss.w = clamp(ss.w, 0.0, 1.0);
 			var curvature = 0.0;
 			if (radius > 0.0) {
 				curvature = cam_curvature(tri);
 			}
-			(*s).ss_amount = ss.w;
-			(*s).ss = (*s).base * ss.xyz * (ss.w * (1.0 - metallic) * (1.0 - (*s).trans));
+			(*s).level = vec4<f32>((*s).base * ss.xyz * (ss.w * (1.0 - metallic) * (1.0 - (*s).trans)), ss.w);
 			(*s).ss_wrap = material_subsurface_wrap_curved(radius, curvature);
 		}
 	}
-	if (CAM_NORMAL_MAPS && cam_map_present(em + CAM_MAP_NORMAL) && (materials_aux[em].w & 8u) != 0u) {
+	if (CAM_NORMAL_MAPS && (materials_aux[em].w & 8u) != 0u && cam_map_present(em + CAM_MAP_NORMAL)) {
 		let flipped = (tri.meta.x & 1u) != 0u && dot(tri.fn_v2.xyz, dir) > 0.0;
 		// The map bends the normal the hit reports, even where that one faces away from the viewer and shading uses the triangle's.
-		let mapped = cam_mapped_normal(tri, bary, &uv, hit_normals(tri, bary, dir)[0], flipped, em);
+		let mapped = cam_mapped_normal(tri, bary, uv, hit_normals(tri, bary, dir)[0], flipped, em, maps.normal);
 		if (dot(mapped, dir) < 0.0) {
 			cam_bend(s, mapped);
-			if ((*s).micro) {
-				return;
-			}
 		}
 	}
-	(*s).pr = cam_probs(s, dot((*s).n, (*s).v));
+	if (CAM_NORMAL_MAPS && (*s).micro) {
+		(*s).level.w = cam_probs(s, dot((*s).level.xyz, (*s).v)).diffuse;
+	}
 }
 
 // cam_film returns the thin film at a hit: its factor, 0 without one, IOR and thickness.
-fn cam_film(em: u32, uv: ptr<function, CamUV>) -> vec3<f32> {
+fn cam_film(em: u32, maps: CamMaps) -> vec3<f32> {
 	let f = bitcast<vec4<f32>>(materials_aux[em + 4u]);
-	if (!(f.x > 0.0)) {
-		return vec3<f32>(0.0);
-	}
-	var factor = f.x;
-	var thickness = f.w;
-	if (cam_map_present(em + CAM_MAP_FILM)) {
-		factor = factor * cam_map(em + CAM_MAP_FILM, uv, false).x;
-	}
-	if (cam_map_present(em + CAM_MAP_FILM_THICKNESS)) {
-		thickness = f.z + (f.w - f.z) * cam_map(em + CAM_MAP_FILM_THICKNESS, uv, false).y;
-	}
+	let factor = f.x * maps.film;
+	let thickness = f.z + (f.w - f.z) * maps.film_thickness;
 	if (!(factor > 0.0) || !(thickness > 0.0)) {
 		return vec3<f32>(0.0);
 	}
@@ -733,6 +884,10 @@ fn cam_lobes(s: ptr<function, CamVertex>, n: vec3<f32>, v: vec3<f32>, l: vec3<f3
 	let ndotv = max(ndotv_raw, 1e-4);
 	var ndoth = 0.0;
 	var vdoth = 1.0;
+	var aniso = 0.0;
+	if (CAM_LAYERED) {
+		aniso = cam_coat(s).z;
+	}
 	var dv = 0.0;
 	let h_raw = v + l;
 	let h_len2 = dot(h_raw, h_raw);
@@ -742,34 +897,36 @@ fn cam_lobes(s: ptr<function, CamVertex>, n: vec3<f32>, v: vec3<f32>, l: vec3<f3
 		h = h_raw / sqrt(h_len2);
 		ndoth = max(dot(n, h), 0.0);
 		vdoth = clamp(dot(v, h), 0.0, 1.0);
-		dv = cam_ggx(s, (*s).alpha, (*s).aniso, n, v, l, h, ndotl, ndotv, ndoth);
+		dv = cam_ggx(s, (*s).alpha, aniso, n, v, l, h, ndotl, ndotv, ndoth);
 	}
 	let f = cam_fresnel(s, vdoth);
 	var taken = f.taken;
 	var kd = (1.0 - (*s).metallic) * RQ_INV_PI;
 	if (CAM_LAYERED) {
-		kd = kd * (1.0 - (*s).trans) * (1.0 - (*s).ss_amount);
+		kd = kd * (1.0 - (*s).trans) * (1.0 - cam_ss(s).w);
 		if ((*s).film.x > 0.0 && kd > 0.0) {
 			// takenDiffusely: the base also loses at least what the film reflects at the view angle.
-			let view = cam_max3(specular_film_reflectance(specular_film_at(ndotv, (*s).film.y, (*s).film.z), (*s).film_base));
+			let view = cam_max3(specular_film_reflectance(cam_film_at(s, ndotv), (*s).dielectric));
 			taken = taken + vec3<f32>(max(view - f.under_film, 0.0) * (*s).film.x);
 		}
 	}
 	out.diffuse = (vec3<f32>(1.0) - taken) * (*s).base * kd;
 	out.glossy = f.reflected * dv;
 	if (CAM_LAYERED) {
-		let sm = cam_max3((*s).sheen.xyz);
+		let sheen = cam_sheen(s);
+		let sm = cam_max3(sheen.xyz);
 		if (sm > 0.0 && halfway) {
-			let scale = 1.0 - sm * max(material_sheen_albedo(ndotv, (*s).sheen.w), material_sheen_albedo(ndotl, (*s).sheen.w));
-			out.diffuse = out.diffuse * scale + (*s).sheen.xyz * material_sheen_charlie(ndoth, ndotv, ndotl, (*s).sheen.w);
+			let scale = 1.0 - sm * max(material_sheen_albedo(ndotv, sheen.w), material_sheen_albedo(ndotl, sheen.w));
+			out.diffuse = out.diffuse * scale + sheen.xyz * material_sheen_charlie(ndoth, ndotv, ndotl, sheen.w);
 			out.glossy = out.glossy * scale;
 		}
-		if ((*s).coat > 0.0) {
-			let atten = 1.0 - (*s).coat * cam_schlick(0.04, clamp(ndotv, 0.0, 1.0));
+		let coat = cam_coat(s);
+		if (coat.x > 0.0) {
+			let atten = 1.0 - coat.x * cam_schlick(0.04, clamp(ndotv, 0.0, 1.0));
 			out.diffuse = out.diffuse * atten;
 			out.glossy = out.glossy * atten;
 			if (halfway) {
-				out.glossy = out.glossy + vec3<f32>((*s).coat * cam_schlick(0.04, vdoth) * cam_ggx(s, (*s).coat_alpha, 0.0, n, v, l, h, ndotl, ndotv, ndoth));
+				out.glossy = out.glossy + vec3<f32>(coat.x * cam_schlick(0.04, vdoth) * cam_ggx(s, cam_coat_alpha(coat.y), 0.0, n, v, l, h, ndotl, ndotv, ndoth));
 			}
 		}
 	}
@@ -824,8 +981,12 @@ fn cam_glossy_pdf(s: ptr<function, CamVertex>, p: CamProbs, n: vec3<f32>, v: vec
 	let h = h_raw / sqrt(h_len2);
 	let ndoth = max(dot(n, h), 0.0);
 	var pdf = 0.0;
-	if (CAM_LAYERED && (*s).aniso != 0.0) {
-		let ab = cam_aniso_alphas((*s).alpha, (*s).aniso);
+	var coat = vec4<f32>(0.0);
+	if (CAM_LAYERED) {
+		coat = cam_coat(s);
+	}
+	if (CAM_LAYERED && coat.z != 0.0) {
+		let ab = cam_aniso_alphas((*s).alpha, coat.z);
 		let t = (*s).tangent;
 		let b = cross(n, t);
 		let x = dot(h, t) / ab.x;
@@ -837,7 +998,7 @@ fn cam_glossy_pdf(s: ptr<function, CamVertex>, p: CamProbs, n: vec3<f32>, v: vec
 		pdf = p.spec * cam_ggx_reflect_pdf(ndoth, ndotv, (*s).alpha);
 	}
 	if (CAM_LAYERED && p.coat > 0.0) {
-		pdf = pdf + p.coat * cam_ggx_reflect_pdf(ndoth, ndotv, (*s).coat_alpha);
+		pdf = pdf + p.coat * cam_ggx_reflect_pdf(ndoth, ndotv, cam_coat_alpha(coat.y));
 	}
 	return pdf;
 }
@@ -863,23 +1024,23 @@ fn cam_visible_normal(n: vec3<f32>, v: vec3<f32>, t: vec3<f32>, b: vec3<f32>, at
 	return safe_norm(t * ne.x + b * ne.y + n * ne.z, n);
 }
 
-fn cam_visible_normal_iso(n: vec3<f32>, v: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
+// cam_sample_normal draws a microfacet normal of the lobe it names as seen from v: CAM_LOBE_SPECULAR, CAM_LOBE_COAT or CAM_LOBE_TRANSMISSION.
+fn cam_sample_normal(s: ptr<function, CamVertex>, n: vec3<f32>, v: vec3<f32>, lobe: u32, u1: f32, u2: f32) -> vec3<f32> {
 	let basis = build_basis(n);
-	return cam_visible_normal(n, v, basis[0], basis[1], alpha, alpha, u1, u2);
-}
-
-// cam_sample_glossy reflects v off a microfacet of the specular lobe, or with coat of the clearcoat.
-fn cam_sample_glossy(s: ptr<function, CamVertex>, n: vec3<f32>, v: vec3<f32>, coat: bool, u1: f32, u2: f32) -> vec3<f32> {
-	var h: vec3<f32>;
-	if (CAM_LAYERED && !coat && (*s).aniso != 0.0) {
-		let ab = cam_aniso_alphas((*s).alpha, (*s).aniso);
-		h = cam_visible_normal(n, v, (*s).tangent, cross(n, (*s).tangent), ab.x, ab.y, u1, u2);
-	} else if (CAM_LAYERED && coat) {
-		h = cam_visible_normal_iso(n, v, (*s).coat_alpha, u1, u2);
-	} else {
-		h = cam_visible_normal_iso(n, v, (*s).alpha, u1, u2);
+	var t = basis[0];
+	var b = basis[1];
+	var alphas = vec2<f32>((*s).alpha);
+	if (CAM_LAYERED) {
+		let coat = cam_coat(s);
+		if (lobe == CAM_LOBE_COAT) {
+			alphas = vec2<f32>(cam_coat_alpha(coat.y));
+		} else if (lobe == CAM_LOBE_SPECULAR && coat.z != 0.0) {
+			alphas = cam_aniso_alphas((*s).alpha, coat.z);
+			t = (*s).tangent;
+			b = cross(n, t);
+		}
 	}
-	return safe_norm(h * (2.0 * dot(v, h)) - v, n);
+	return cam_visible_normal(n, v, t, b, alphas.x, alphas.y, u1, u2);
 }
 
 // ---- Normal-mapped vertices: see microsurface ----
@@ -893,7 +1054,7 @@ fn cam_bend(s: ptr<function, CamVertex>, wp: vec3<f32>) {
 	let sin_p = length(x);
 	var layered_diffuse = false;
 	if (CAM_LAYERED) {
-		layered_diffuse = cam_max3((*s).sheen.xyz) > 0.0 || (*s).ss_amount > 0.0;
+		layered_diffuse = cam_max3((*s).facet.xyz) > 0.0 || (*s).level.w > 0.0;
 	}
 	let nd = cam_valid_reflection((*s).fn_v, v, wp);
 	if (layered_diffuse || !(cos_p > 0.02) || !(dot(v, ng) > 0.0) || !(sin_p > 1e-6)) {
@@ -901,32 +1062,35 @@ fn cam_bend(s: ptr<function, CamVertex>, wp: vec3<f32>) {
 		return;
 	}
 	(*s).micro = true;
-	(*s).wp = wp;
-	(*s).wt = x * (-1.0 / sin_p);
-	(*s).cos_p = cos_p;
-	(*s).tan_p = sin_p / cos_p;
-	(*s).nd = nd;
-	(*s).vt = cam_mirror(s, v);
+	(*s).facet = vec4<f32>(wp, 0.0);
+	(*s).level = vec4<f32>(nd, 0.0);
 	let area = cam_facet_areas(s, v);
 	if (area.x + area.y > 0.0) {
-		(*s).share = area.x / (area.x + area.y);
+		(*s).facet.w = area.x / (area.x + area.y);
 	}
-	(*s).p_diffuse = cam_probs(s, dot(nd, v)).diffuse;
-	(*s).pr = cam_probs(s, dot(wp, v));
-	(*s).pt = cam_probs(s, dot(wp, (*s).vt));
 }
 
+// cam_tangent_facet returns the normal of the microsurface's tangent facet and, last, the sine of the angle between the perturbed one and the surface.
+fn cam_tangent_facet(s: ptr<function, CamVertex>) -> vec4<f32> {
+	let x = (*s).facet.xyz - (*s).n * dot((*s).facet.xyz, (*s).n);
+	let sin_p = length(x);
+	return vec4<f32>(x * (-1.0 / sin_p), sin_p);
+}
+
+// cam_mirror is w reflected by the tangent facet.
 fn cam_mirror(s: ptr<function, CamVertex>, w: vec3<f32>) -> vec3<f32> {
-	return w - (*s).wt * (2.0 * dot(w, (*s).wt));
+	let wt = cam_tangent_facet(s).xyz;
+	return w - wt * (2.0 * dot(w, wt));
 }
 
 fn cam_facet_areas(s: ptr<function, CamVertex>, w: vec3<f32>) -> vec2<f32> {
-	return vec2<f32>(max(dot(w, (*s).wp), 0.0) / (*s).cos_p, max(dot(w, (*s).wt), 0.0) * (*s).tan_p);
+	let wt = cam_tangent_facet(s);
+	return vec2<f32>(max(dot(w, (*s).facet.xyz), 0.0), max(dot(w, wt.xyz), 0.0) * wt.w) / dot((*s).facet.xyz, (*s).n);
 }
 
 fn cam_escapes(s: ptr<function, CamVertex>, w: vec3<f32>) -> f32 {
 	let z = dot(w, (*s).n);
-	if (dot(w, (*s).wp) <= 0.0 || z <= 0.0) {
+	if (dot(w, (*s).facet.xyz) <= 0.0 || z <= 0.0) {
 		return 0.0;
 	}
 	let area = cam_facet_areas(s, w);
@@ -943,7 +1107,7 @@ struct CamExits {
 fn cam_exits(s: ptr<function, CamVertex>, l: vec3<f32>) -> CamExits {
 	var e: CamExits;
 	e.direct = cam_escapes(s, l);
-	if (dot(l, (*s).wt) > 0.0) {
+	if (dot(l, cam_tangent_facet(s).xyz) > 0.0) {
 		e.lt = cam_mirror(s, l);
 		e.trapped = 1.0 - cam_escapes(s, e.lt);
 	}
@@ -957,79 +1121,97 @@ fn cam_glossy_share(p: CamProbs) -> f32 {
 // cam_facet_light is what the perturbed facet reflects from l toward vi, cosine included, over both ways light reaches it.
 fn cam_facet_light(s: ptr<function, CamVertex>, vi: vec3<f32>, l: vec3<f32>, e: CamExits) -> vec3<f32> {
 	var sum = vec3<f32>(0.0);
-	let c = dot((*s).wp, l);
-	if (e.direct > 0.0 && c > 0.0) {
-		sum = cam_lobes(s, (*s).wp, vi, l).glossy * (c * e.direct);
-	}
-	let ct = dot((*s).wp, e.lt);
-	if (e.trapped > 0.0 && ct > 0.0) {
-		sum = sum + cam_lobes(s, (*s).wp, vi, e.lt).glossy * (ct * e.trapped);
+	var from_dir = l;
+	var part = e.direct;
+	let ways = select(1u, 2u, e.trapped > 0.0);
+	for (var i = 0u; i < ways; i = i + 1u) {
+		let c = dot((*s).facet.xyz, from_dir);
+		if (part > 0.0 && c > 0.0) {
+			sum = sum + cam_lobes(s, (*s).facet.xyz, vi, from_dir).glossy * (c * part);
+		}
+		from_dir = e.lt;
+		part = e.trapped;
 	}
 	return sum;
 }
 
 fn cam_facet_pdf(s: ptr<function, CamVertex>, p: CamProbs, vi: vec3<f32>, l: vec3<f32>, e: CamExits) -> f32 {
 	let g = cam_glossy_share(p);
-	if (!(g > 0.0) || dot((*s).wp, vi) <= 0.0) {
+	if (!(g > 0.0) || dot((*s).facet.xyz, vi) <= 0.0) {
 		return 0.0;
 	}
 	var pdf = 0.0;
-	if (e.direct > 0.0 && dot((*s).wp, l) > 0.0) {
-		pdf = cam_glossy_pdf(s, p, (*s).wp, vi, l) * e.direct;
-	}
-	if (e.trapped > 0.0 && dot((*s).wp, e.lt) > 0.0) {
-		pdf = pdf + cam_glossy_pdf(s, p, (*s).wp, vi, e.lt) * e.trapped;
+	var from_dir = l;
+	var part = e.direct;
+	let ways = select(1u, 2u, e.trapped > 0.0);
+	for (var i = 0u; i < ways; i = i + 1u) {
+		if (part > 0.0 && dot((*s).facet.xyz, from_dir) > 0.0) {
+			pdf = pdf + cam_glossy_pdf(s, p, (*s).facet.xyz, vi, from_dir) * part;
+		}
+		from_dir = e.lt;
+		part = e.trapped;
 	}
 	return pdf / g;
 }
 
 // cam_over is terminator.over.
 fn cam_over(s: ptr<function, CamVertex>, l: vec3<f32>) -> bool {
-	return rq_over((*s).edge, (*s).n, (*s).fn_v, l);
+	if ((*s).curved) {
+		return dot((*s).n, l) > 0.0 && dot((*s).ng, l) > 0.0;
+	}
+	return dot(l, (*s).fn_v) > 0.0;
 }
 
-// cam_micro_eval is microsurface.evalCos and, for light no sampled direction can reach, one random walk of the paths that reflect downward off the perturbed facet first (walk and walkEvalCos).
-fn cam_micro_eval(s: ptr<function, CamVertex>, l: vec3<f32>, whole: bool, rng: ptr<function, u32>) -> vec3<f32> {
+// cam_rises is terminator.rises.
+fn cam_rises(s: ptr<function, CamVertex>, l: vec3<f32>) -> bool {
+	let side = dot(l, (*s).fn_v);
+	return (*s).curved && (side <= 0.0 || (side < RQ_TERMINATOR_SPAN && (*s).raised)) && cam_over(s, l);
+}
+
+// cam_micro_eval is microsurface.evalCos and, with CAM_EVAL_WHOLE, one random walk of the paths that reflect downward off the perturbed facet first (walk and walkEvalCos).
+fn cam_micro_eval(s: ptr<function, CamVertex>, l: vec3<f32>, parts: u32, rng: ptr<function, u32>) -> vec3<f32> {
 	var sum = vec3<f32>(0.0);
-	let c = dot((*s).nd, l);
+	let c = dot((*s).level.xyz, l);
 	if (c > 0.0 && cam_over(s, l)) {
-		sum = cam_lobes(s, (*s).nd, (*s).v, l).diffuse * c;
+		sum = cam_lobes(s, (*s).level.xyz, (*s).v, l).diffuse * c;
 	}
 	if (CAM_GUIDES || CAM_SPLIT_SKY) {
 		(*s).shown_diffuse = sum;
 	}
 	let e = cam_exits(s, l);
-	if (!(e.direct > 0.0 || e.trapped > 0.0)) {
+	if (parts == CAM_EVAL_DIFFUSE || !(e.direct > 0.0 || e.trapped > 0.0)) {
 		return sum;
 	}
-	if ((*s).share > 0.0) {
-		sum = sum + cam_facet_light(s, (*s).v, l, e) * (*s).share;
-	}
-	if ((*s).share < 1.0) {
-		sum = sum + cam_facet_light(s, (*s).vt, l, e) * (1.0 - (*s).share);
-	}
-	if (!whole) {
-		return sum;
-	}
+	// The first two passes are the facet as v sees it and by way of the tangent facet, and the others the steps of the walk: one loop, so that the lobes are compiled into the shader once.
+	let passes = select(2u, 17u, parts == CAM_EVAL_WHOLE);
 	var vi = (*s).v;
-	var p = (*s).pr;
-	if (rng_f32(rng) >= (*s).share) {
-		vi = (*s).vt;
-		p = (*s).pt;
-	}
-	var w = vec3<f32>(1.0);
-	for (var i = 0u; i < 15u; i = i + 1u) {
-		let step = cam_facet_step(s, p, vi, rng);
-		if (!step.ok || step.up || step.refract) {
-			break;
+	var w = vec3<f32>((*s).facet.w);
+	for (var i = 0u; i < passes; i = i + 1u) {
+		if (i == 1u) {
+			vi = cam_mirror(s, vi);
+			w = vec3<f32>(1.0 - (*s).facet.w);
+		} else if (i > 1u) {
+			if (i == 2u) {
+				w = vec3<f32>(1.0);
+				if (rng_f32(rng) < (*s).facet.w) {
+					vi = (*s).v;
+				}
+			}
+			let u = rng_f32(rng);
+			let u1 = rng_f32(rng);
+			let step = cam_facet_step(s, cam_probs(s, dot((*s).facet.xyz, vi)), vi, vec3<f32>(u, u1, rng_f32(rng)));
+			if (!step.ok || step.up || step.refract) {
+				break;
+			}
+			w = w * step.weight;
+			vi = step.dir;
+			if ((w.x < 1e-4 && w.y < 1e-4 && w.z < 1e-4) || !(dot((*s).facet.xyz, vi) > 0.0)) {
+				break;
+			}
 		}
-		w = w * step.weight;
-		vi = step.dir;
-		if ((w.x < 1e-4 && w.y < 1e-4 && w.z < 1e-4) || !(dot((*s).wp, vi) > 0.0)) {
-			break;
+		if (w.x > 0.0 || w.y > 0.0 || w.z > 0.0) {
+			sum = sum + w * cam_facet_light(s, vi, l, e);
 		}
-		sum = sum + w * cam_facet_light(s, vi, l, e);
-		p = cam_probs(s, dot((*s).wp, vi));
 	}
 	return sum;
 }
@@ -1037,18 +1219,22 @@ fn cam_micro_eval(s: ptr<function, CamVertex>, l: vec3<f32>, whole: bool, rng: p
 fn cam_micro_pdf(s: ptr<function, CamVertex>, l: vec3<f32>) -> f32 {
 	let e = cam_exits(s, l);
 	var glossy = 0.0;
-	if ((*s).share > 0.0) {
-		glossy = cam_facet_pdf(s, (*s).pr, (*s).v, l, e) * (*s).share;
-	}
-	if ((*s).share < 1.0) {
-		glossy = glossy + cam_facet_pdf(s, (*s).pt, (*s).vt, l, e) * (1.0 - (*s).share);
+	var vi = (*s).v;
+	var part = (*s).facet.w;
+	let sides = select(1u, 2u, (*s).facet.w < 1.0);
+	for (var i = 0u; i < sides; i = i + 1u) {
+		if (part > 0.0) {
+			glossy = glossy + cam_facet_pdf(s, cam_probs(s, dot((*s).facet.xyz, vi)), vi, l, e) * part;
+		}
+		vi = cam_mirror(s, vi);
+		part = 1.0 - (*s).facet.w;
 	}
 	var diffuse = 0.0;
-	let c = dot((*s).nd, l);
+	let c = dot((*s).level.xyz, l);
 	if (c > 0.0 && cam_over(s, l)) {
 		diffuse = c * RQ_INV_PI;
 	}
-	return (*s).p_diffuse * diffuse + (1.0 - (*s).p_diffuse) * glossy;
+	return (*s).level.w * diffuse + (1.0 - (*s).level.w) * glossy;
 }
 
 // CamStep is one scattering off the perturbed facet: up leaves it above the surface toward dir, refract goes through it along microfacet normal dir, and otherwise dir is the direction the facet is lit from next, after the tangent facet sent the light back.
@@ -1060,24 +1246,29 @@ struct CamStep {
 	refract: bool,
 }
 
-fn cam_facet_step(s: ptr<function, CamVertex>, p: CamProbs, vi: vec3<f32>, rng: ptr<function, u32>) -> CamStep {
+fn cam_facet_step(s: ptr<function, CamVertex>, p: CamProbs, vi: vec3<f32>, u: vec3<f32>) -> CamStep {
 	var r: CamStep;
 	let g = cam_glossy_share(p);
 	if (!(g > 0.0)) {
 		return r;
 	}
-	let u = rng_f32(rng) * g;
-	let u1 = rng_f32(rng);
-	let u2 = rng_f32(rng);
-	let wp = (*s).wp;
-	if (u < p.trans) {
-		r.dir = cam_visible_normal_iso(wp, vi, (*s).alpha, u1, u2);
+	let wp = (*s).facet.xyz;
+	let choice = u.x * g;
+	var lobe = CAM_LOBE_SPECULAR;
+	if (choice < p.trans) {
+		lobe = CAM_LOBE_TRANSMISSION;
+	} else if (choice - p.trans >= p.spec) {
+		lobe = CAM_LOBE_COAT;
+	}
+	let h = cam_sample_normal(s, wp, vi, lobe, u.y, u.z);
+	if (lobe == CAM_LOBE_TRANSMISSION) {
+		r.dir = h;
 		r.weight = vec3<f32>(g / p.trans);
 		r.ok = true;
 		r.refract = true;
 		return r;
 	}
-	let l = cam_sample_glossy(s, wp, vi, u - p.trans >= p.spec, u1, u2);
+	let l = safe_norm(h * (2.0 * dot(vi, h)) - vi, wp);
 	let c = dot(wp, l);
 	let pdf = cam_glossy_pdf(s, p, wp, vi, l);
 	if (c <= 0.0 || !(pdf > 0.0)) {
@@ -1088,7 +1279,7 @@ fn cam_facet_step(s: ptr<function, CamVertex>, p: CamProbs, vi: vec3<f32>, rng: 
 	r.ok = true;
 	r.dir = l;
 	if (!r.up) {
-		r.ok = dot(l, (*s).wt) < 0.0;
+		r.ok = dot(l, cam_tangent_facet(s).xyz) < 0.0;
 		r.dir = -cam_mirror(s, l);
 	}
 	return r;
@@ -1096,10 +1287,10 @@ fn cam_facet_step(s: ptr<function, CamVertex>, p: CamProbs, vi: vec3<f32>, rng: 
 
 // ---- The BSDF at a vertex ----
 
-// cam_eval_cos is all the light s sends toward its viewer per unit radiance from l, cosine included. whole asks a microsurface for the light its random walk reflects too.
-fn cam_eval_cos(s: ptr<function, CamVertex>, l: vec3<f32>, whole: bool, rng: ptr<function, u32>) -> vec3<f32> {
+// cam_eval_cos is all the light s sends toward its viewer per unit radiance from l, cosine included. parts is CAM_EVAL_WHOLE, CAM_EVAL_SAMPLED for what a sampled direction can reach, which leaves out the light a microsurface's random walk reflects, or for a microsurface CAM_EVAL_DIFFUSE.
+fn cam_eval_cos(s: ptr<function, CamVertex>, l: vec3<f32>, parts: u32, rng: ptr<function, u32>) -> vec3<f32> {
 	if (CAM_NORMAL_MAPS && (*s).micro) {
-		return cam_micro_eval(s, l, whole, rng);
+		return cam_micro_eval(s, l, parts, rng);
 	}
 	let ndotl = dot((*s).n, l);
 	var f = vec3<f32>(0.0);
@@ -1112,9 +1303,9 @@ fn cam_eval_cos(s: ptr<function, CamVertex>, l: vec3<f32>, whole: bool, rng: ptr
 	} else if (CAM_GUIDES) {
 		(*s).shown_diffuse = f;
 	}
-	if (CAM_LAYERED && (*s).pr.sub > 0.0) {
+	if (CAM_LAYERED && cam_scatters_below(s)) {
 		if ((*s).ss_wrap >= 0.0 || (ndotl < 0.0 && dot(l, (*s).fn_v) < 0.0)) {
-			let sub = (*s).ss * (material_subsurface_term(ndotl, (*s).ss_wrap) * RQ_INV_PI);
+			let sub = cam_ss(s).xyz * (material_subsurface_term(ndotl, (*s).ss_wrap) * RQ_INV_PI);
 			f = f + sub;
 			if (CAM_GUIDES) {
 				(*s).shown_diffuse = (*s).shown_diffuse + sub;
@@ -1124,19 +1315,29 @@ fn cam_eval_cos(s: ptr<function, CamVertex>, l: vec3<f32>, whole: bool, rng: ptr
 	return f;
 }
 
+// cam_scatters_below reports whether s has a subsurface lobe.
+fn cam_scatters_below(s: ptr<function, CamVertex>) -> bool {
+	return luminance3(cam_ss(s).xyz) > 0.0;
+}
+
 fn cam_pdf(s: ptr<function, CamVertex>, l: vec3<f32>) -> f32 {
 	if (CAM_NORMAL_MAPS && (*s).micro) {
 		return cam_micro_pdf(s, l);
 	}
 	let ndotl = dot((*s).n, l);
+	let p = cam_probs(s, dot((*s).n, (*s).v));
 	var pdf = 0.0;
+	var below = 0.0;
 	if (ndotl > 0.0 && dot((*s).n, (*s).v) > 0.0) {
-		pdf = (*s).pr.diffuse * ndotl * RQ_INV_PI + cam_glossy_pdf(s, (*s).pr, (*s).n, (*s).v, l);
+		pdf = p.diffuse * ndotl * RQ_INV_PI + cam_glossy_pdf(s, p, (*s).n, (*s).v, l);
 	}
-	if (CAM_LAYERED && (*s).pr.sub > 0.0) {
-		pdf = pdf + (*s).pr.sub * material_subsurface_term(ndotl, (*s).ss_wrap) * RQ_INV_PI;
+	if (CAM_LAYERED && cam_scatters_below(s)) {
+		below = p.sub * material_subsurface_term(ndotl, (*s).ss_wrap) * RQ_INV_PI;
 	}
-	return pdf;
+	if (CAM_SPLIT_SKY) {
+		(*s).diffuse_pdf = p.diffuse * max(ndotl, 0.0) * RQ_INV_PI + below;
+	}
+	return pdf + below;
 }
 
 // cam_catches reports whether some lobe of s may reflect light from l.
@@ -1144,12 +1345,12 @@ fn cam_catches(s: ptr<function, CamVertex>, l: vec3<f32>) -> bool {
 	let side = dot(l, (*s).fn_v);
 	var c = dot((*s).n, l);
 	if (CAM_NORMAL_MAPS && (*s).micro) {
-		c = max(c, dot((*s).nd, l));
+		c = max(c, dot((*s).level.xyz, l));
 	}
 	if (c > 0.0 && cam_over(s, l)) {
 		return true;
 	}
-	if (CAM_LAYERED && (*s).pr.sub > 0.0) {
+	if (CAM_LAYERED && cam_scatters_below(s)) {
 		let w = (*s).ss_wrap;
 		return (w >= 0.0 && c > -w) || (w < 0.0 && c < 0.0 && side < 0.0);
 	}
@@ -1157,47 +1358,50 @@ fn cam_catches(s: ptr<function, CamVertex>, l: vec3<f32>) -> bool {
 }
 
 // cam_leave returns pos moved off the surface to the side l leaves on.
-fn cam_leave(s: ptr<function, CamVertex>, pos: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
-	return pos + (*s).fn_v * select((*s).bias, -(*s).bias, dot(l, (*s).fn_v) < 0.0);
+fn cam_leave(pos: vec3<f32>, fn_v: vec3<f32>, bias: f32, l: vec3<f32>) -> vec3<f32> {
+	return pos + fn_v * select(bias, -bias, dot(l, fn_v) < 0.0);
 }
 
-// cam_start is surface.shadowRay, and with no limit surface.settle.
-fn cam_start(s: ptr<function, CamVertex>, pos: vec3<f32>, l: vec3<f32>, limit: f32) -> RQStart {
-	let bias = (*s).bias;
-	if (rq_rises((*s).edge, (*s).n, (*s).fn_v, l, bias)) {
-		if ((*s).edge.way == 0) {
-			let h = length((*s).edge.lift);
-			(*s).edge.way = -1;
-			if (h > 0.0) {
-				if (!cam_occluded(pos + (*s).fn_v * bias, (*s).edge.lift / h, 0.0, h, CAM_MASK_SHADOW)) {
-					(*s).edge.way = 1;
-				}
-			}
+// cam_start returns the ray of q from a vertex at pos: surface.shadowRay and surface.settle. edge.way says whether its lift is clear.
+fn cam_start(pos: vec3<f32>, fn_v: vec3<f32>, bias: f32, edge: RQEdge, q: CamRay) -> RQStart {
+	if ((q.flags & CAM_RAY_RISES) != 0u) {
+		if (edge.way > 0) {
+			return rq_lifted(edge, pos, fn_v, q.dir, bias, q.limit);
 		}
-		if ((*s).edge.way > 0) {
-			return rq_lifted((*s).edge, pos, (*s).fn_v, l, bias, limit);
-		}
-		if (dot(l, (*s).fn_v) <= 0.0) {
+		if (dot(q.dir, fn_v) <= 0.0) {
 			var hidden: RQStart;
 			return hidden;
 		}
 	}
-	var r: RQStart;
-	r.orig = cam_leave(s, pos, l);
-	r.dir = l;
-	r.start = rq_close_bias(bias);
-	r.limit = limit;
-	r.ok = true;
-	return r;
+	return RQStart(cam_leave(pos, fn_v, bias, q.dir), q.dir, rq_close_bias(bias), q.limit, true);
 }
 
+// CamScatter is the direction a path goes on in. finish says what is still missing, which cam_gather adds with the code that light sampling uses.
 struct CamScatter {
 	dir: vec3<f32>,
 	weight: vec3<f32>,
-	pdf: f32, // 0 for a direction light sampling could not have produced
+	pdf: f32,    // 0 for a direction light sampling could not have produced
+	spread: f32, // the density FilterGlossy counts where pdf is 0
+	finish: u32, // CAM_FINISH_*
 	diffuse: bool,
 	ok: bool,
-	share: vec3<f32>, // how much of the light arriving along dir the diffuse, sheen and subsurface lobes scatter, with CAM_GUIDES
+	share: u32, // how much of the light arriving along dir the diffuse, sheen and subsurface lobes scatter, packed, with CAM_GUIDES
+}
+
+const CAM_FINISH_NONE: u32 = 0u;    // nothing
+const CAM_FINISH_WEIGHT: u32 = 1u;  // the density and the weight
+const CAM_FINISH_DIFFUSE: u32 = 2u; // the density, and the diffuse lobe of a microsurface
+const CAM_FINISH_DENSITY: u32 = 3u; // the density
+const CAM_FINISH_SPREAD: u32 = 4u;  // the density, which only FilterGlossy counts
+
+// cam_pack keeps three values from 0 to 1 in 10 bits each.
+fn cam_pack(v: vec3<f32>) -> u32 {
+	let c = vec3<u32>(clamp(v, vec3<f32>(0.0), vec3<f32>(1.0)) * 1023.0 + vec3<f32>(0.5));
+	return c.x | (c.y << 10u) | (c.z << 20u);
+}
+
+fn cam_unpack(v: u32) -> vec3<f32> {
+	return vec3<f32>(vec3<u32>(v & 1023u, (v >> 10u) & 1023u, v >> 20u)) * (1.0 / 1023.0);
 }
 
 fn cam_share(part: vec3<f32>, whole: vec3<f32>) -> vec3<f32> {
@@ -1219,62 +1423,66 @@ fn cam_smith_g1(ndotx: f32, alpha: f32) -> f32 {
 	return 2.0 * c / (c + sqrt(a2 + (1.0 - a2) * c * c));
 }
 
-// cam_transmitted is surface.transmissionWeight times the masking of the refracted direction l at normal n.
-fn cam_transmitted(s: ptr<function, CamVertex>, n: vec3<f32>, v: vec3<f32>, h: vec3<f32>, l: vec3<f32>, coat_atten: f32) -> vec3<f32> {
-	let f = cam_fresnel(s, clamp(dot(v, h), 0.0, 1.0));
-	return (vec3<f32>(1.0) - f.taken) * (*s).base * ((1.0 - (*s).metallic) * (*s).trans * coat_atten * cam_smith_g1(-dot(n, l), (*s).alpha));
-}
-
 fn cam_effective_ior(ior: f32) -> f32 {
 	return select(1.5, ior, ior > 0.0);
 }
 
-// cam_scatter samples the direction a path leaves s in.
-fn cam_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> CamScatter {
-	if (CAM_NORMAL_MAPS && (*s).micro) {
-		return cam_micro_scatter(s, rng);
-	}
+// CamRefraction is a path that enters s through microfacet normal h of the surface of normal n, seen from v.
+struct CamRefraction {
+	n: vec3<f32>,
+	v: vec3<f32>,
+	h: vec3<f32>,
+	weight: vec3<f32>,
+	coat_atten: f32,
+	ok: bool,
+}
+
+// cam_scatter samples the direction a path leaves s in by the three numbers u.
+fn cam_scatter(s: ptr<function, CamVertex>, u: vec3<f32>, rng: ptr<function, u32>) -> CamScatter {
 	var r: CamScatter;
-	let p = (*s).pr;
-	let n = (*s).n;
-	let v = (*s).v;
-	cam_open(CAM_SET_BSDF, 3u);
-	let u0 = rng_f32(rng);
-	let u1 = rng_f32(rng);
-	let u2 = rng_f32(rng);
-	if (p.diffuse + p.spec + p.coat + p.trans + p.sub <= 0.0) {
-		return r;
-	}
-	if (CAM_GLASS && u0 < p.trans) {
-		let h = cam_visible_normal_iso(n, v, (*s).alpha, u1, u2);
-		r.dir = cam_refract(v, h, 1.0 / cam_effective_ior((*s).ior));
-		r.ok = dot(r.dir, (*s).fn_v) < 0.0;
-		r.weight = cam_transmitted(s, n, v, h, r.dir, p.coat_atten) / p.trans;
-		return r;
-	}
-	var u = u0 - p.trans;
-	if (CAM_LAYERED && u < p.sub) {
-		r.dir = cam_sample_sub(n, (*s).ss_wrap, u1, u2);
-		r.diffuse = true;
+	var inner: CamRefraction;
+	r.spread = 1e30;
+	if (CAM_NORMAL_MAPS && (*s).micro) {
+		r = cam_micro_scatter(s, u, &inner, rng);
 	} else {
-		u = u - p.sub;
-		if (u < p.diffuse) {
-			r.dir = sample_cosine_hemi(n, u1, u2);
+		let n = (*s).n;
+		let v = (*s).v;
+		let p = cam_probs(s, dot(n, v));
+		if (p.diffuse + p.spec + p.coat + p.trans + p.sub <= 0.0) {
+			return r;
+		}
+		let sheet = u.x - p.trans - p.sub;
+		r.finish = CAM_FINISH_WEIGHT;
+		if (CAM_LAYERED && u.x >= p.trans && u.x - p.trans < p.sub) {
+			r.dir = cam_sample_sub(n, (*s).ss_wrap, u.y, u.z);
+			r.diffuse = true;
+		} else if (u.x >= p.trans && sheet < p.diffuse) {
+			r.dir = sample_cosine_hemi(n, u.y, u.z);
 			r.diffuse = true;
 		} else {
-			r.dir = cam_sample_glossy(s, n, v, p.coat > 0.0 && u - p.diffuse >= p.spec, u1, u2);
+			var lobe = CAM_LOBE_SPECULAR;
+			if (CAM_GLASS && u.x < p.trans) {
+				lobe = CAM_LOBE_TRANSMISSION;
+			} else if (p.coat > 0.0 && sheet - p.diffuse >= p.spec) {
+				lobe = CAM_LOBE_COAT;
+			}
+			let h = cam_sample_normal(s, n, v, lobe, u.y, u.z);
+			if (lobe == CAM_LOBE_TRANSMISSION) {
+				inner = CamRefraction(n, v, h, vec3<f32>(1.0 / p.trans), p.coat_atten, true);
+			} else {
+				r.dir = safe_norm(h * (2.0 * dot(v, h)) - v, n);
+			}
 		}
+		r.ok = (CAM_LAYERED && p.sub > 0.0) || (dot(n, r.dir) > 0.0 && cam_over(s, r.dir));
 	}
-	if (!(CAM_LAYERED && p.sub > 0.0) && (dot(n, r.dir) <= 0.0 || !cam_over(s, r.dir))) {
-		return r;
+	if (CAM_GLASS && inner.ok) {
+		// surface.transmissionWeight times the masking of the refracted direction.
+		r.dir = cam_refract(inner.v, inner.h, 1.0 / cam_effective_ior(bitcast<f32>(materials_aux[(*s).material].y)));
+		r.ok = dot(r.dir, (*s).fn_v) < 0.0 && !((*s).micro && dot(r.dir, (*s).n) >= 0.0);
+		let f = cam_fresnel(s, clamp(dot(inner.v, inner.h), 0.0, 1.0));
+		r.weight = inner.weight * (vec3<f32>(1.0) - f.taken) * (*s).base * ((1.0 - (*s).metallic) * (*s).trans * inner.coat_atten * cam_smith_g1(-dot(inner.n, r.dir), (*s).alpha));
+		r.finish = CAM_FINISH_NONE;
 	}
-	r.pdf = cam_pdf(s, r.dir);
-	let f = cam_eval_cos(s, r.dir, false, rng);
-	r.weight = f * ((*s).occlusion / max(r.pdf, 1e-30));
-	if (CAM_GUIDES) {
-		r.share = cam_share((*s).shown_diffuse, f);
-	}
-	r.ok = r.pdf > 0.0;
 	return r;
 }
 
@@ -1289,49 +1497,40 @@ fn cam_sample_sub(n: vec3<f32>, wrap: f32, u1: f32, u2: f32) -> vec3<f32> {
 	return safe_norm(basis[0] * (sin_t * cos(phi)) + basis[1] * (sin_t * sin(phi)) + n * mu, n);
 }
 
-// cam_micro_scatter is microsurface.sample.
-fn cam_micro_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> CamScatter {
+// cam_micro_scatter is microsurface.sample; a path that enters the surface goes to inner.
+fn cam_micro_scatter(s: ptr<function, CamVertex>, u: vec3<f32>, inner: ptr<function, CamRefraction>, rng: ptr<function, u32>) -> CamScatter {
 	var r: CamScatter;
-	let fn_v = (*s).fn_v;
-	cam_open(CAM_SET_BSDF, 3u);
-	if (rng_f32(rng) < (*s).p_diffuse) {
-		let u1 = rng_f32(rng);
-		let u2 = rng_f32(rng);
-		r.dir = sample_cosine_hemi((*s).nd, u1, u2);
+	r.spread = 1e30;
+	if (u.x < (*s).level.w) {
+		r.dir = sample_cosine_hemi((*s).level.xyz, u.y, u.z);
 		r.diffuse = true;
-		r.share = vec3<f32>(1.0);
-		r.ok = dot((*s).nd, r.dir) > 0.0 && cam_over(s, r.dir);
-		if (r.ok) {
-			r.pdf = cam_micro_pdf(s, r.dir);
-			r.weight = cam_lobes(s, (*s).nd, (*s).v, r.dir).diffuse * (RQ_PI / (*s).p_diffuse * (*s).occlusion);
-		}
+		r.share = cam_pack(vec3<f32>(1.0));
+		r.finish = CAM_FINISH_DIFFUSE;
+		r.ok = dot((*s).level.xyz, r.dir) > 0.0 && cam_over(s, r.dir);
 		return r;
 	}
 	var vi = (*s).v;
-	var p = (*s).pr;
-	if (rng_f32(rng) >= (*s).share) {
-		vi = (*s).vt;
-		p = (*s).pt;
+	if (u.y >= (*s).facet.w) {
+		vi = cam_mirror(s, vi);
 	}
-	cam_open(CAM_SET_GLOSSY, 3u);
-	var w = vec3<f32>(1.0 / (1.0 - (*s).p_diffuse));
+	var w = vec3<f32>(1.0 / (1.0 - (*s).level.w));
+	var first = CAM_SET_GLOSSY;
 	for (var i = 0u; i < 16u; i = i + 1u) {
-		let step = cam_facet_step(s, p, vi, rng);
+		let p = cam_probs(s, dot((*s).facet.xyz, vi));
+		let step = cam_facet_step(s, p, vi, cam_draw(first, 3u, rng));
+		first = CAM_SET_NONE;
 		if (!step.ok) {
 			return r;
 		}
 		w = w * step.weight;
 		if (step.refract) {
-			let l = cam_refract(vi, step.dir, 1.0 / cam_effective_ior((*s).ior));
-			r.ok = CAM_GLASS && dot(l, fn_v) < 0.0 && dot(l, (*s).n) < 0.0;
-			r.dir = l;
-			r.weight = w * cam_transmitted(s, (*s).wp, vi, step.dir, l, p.coat_atten);
+			*inner = CamRefraction((*s).facet.xyz, vi, step.dir, w, p.coat_atten, true);
 			return r;
 		}
 		if (step.up) {
 			var l = step.dir;
 			if (rng_f32(rng) >= cam_escapes(s, l)) {
-				if (dot(l, (*s).wt) >= 0.0) {
+				if (dot(l, cam_tangent_facet(s).xyz) >= 0.0) {
 					return r;
 				}
 				l = cam_mirror(s, l);
@@ -1339,17 +1538,13 @@ fn cam_micro_scatter(s: ptr<function, CamVertex>, rng: ptr<function, u32>) -> Ca
 			r.dir = l;
 			r.weight = w * (*s).occlusion;
 			r.ok = cam_over(s, l);
-			if (i == 0u) {
-				r.pdf = cam_micro_pdf(s, l);
-				r.ok = r.ok && r.pdf > 0.0 && cam_finite(r.pdf);
-			}
+			r.finish = select(CAM_FINISH_SPREAD, CAM_FINISH_DENSITY, i == 0u);
 			return r;
 		}
 		vi = step.dir;
-		if ((w.x < 1e-4 && w.y < 1e-4 && w.z < 1e-4) || !(dot((*s).wp, vi) > 0.0)) {
+		if ((w.x < 1e-4 && w.y < 1e-4 && w.z < 1e-4) || !(dot((*s).facet.xyz, vi) > 0.0)) {
 			return r;
 		}
-		p = cam_probs(s, dot((*s).wp, vi));
 	}
 	return r;
 }
@@ -1368,27 +1563,20 @@ fn cam_fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
 	return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
 }
 
-// cam_leave_solid crosses, or reflects off, the inner side of a transmissive solid of material em at pos: ior is the solid's, and the returned pdf is 0 as neither direction could come from light sampling. offset is the side of the triangle the ray goes on from.
-fn cam_leave_solid(em: u32, uv: ptr<function, CamUV>, n: vec3<f32>, fn_v: vec3<f32>, v: vec3<f32>, alpha: f32, rng: ptr<function, u32>) -> CamScatter {
+// cam_leave_solid crosses, or reflects off, the inner side of a transmissive solid of material em, whose maps read maps: the returned pdf is 0 as neither direction could come from light sampling.
+fn cam_leave_solid(em: u32, maps: CamMaps, n: vec3<f32>, fn_v: vec3<f32>, v: vec3<f32>, alpha: f32, rng: ptr<function, u32>) -> CamScatter {
 	var r: CamScatter;
 	let ior_raw = bitcast<f32>(materials_aux[em].y);
 	let ior = cam_effective_ior(ior_raw);
-	cam_open(CAM_SET_BSDF, 2u);
-	let u1 = rng_f32(rng);
-	let u2 = rng_f32(rng);
-	let h = cam_visible_normal_iso(n, v, alpha, u1, u2);
+	let u = cam_draw(CAM_SET_BSDF, 2u, rng);
+	let basis = build_basis(n);
+	let h = cam_visible_normal(n, v, basis[0], basis[1], alpha, alpha, u.x, u.y);
 	let cos_i = dot(v, h);
 	var reflects = cam_fresnel_dielectric(cos_i, 1.0 / ior);
 	r.weight = vec3<f32>(1.0);
-	var spec = bitcast<vec4<f32>>(materials_aux[em + 3u]);
-	let film = cam_film(em, uv);
-	if (reflects < 1.0 && (film.x > 0.0 || spec.w != 1.0 || any(spec.xyz != vec3<f32>(1.0)) || cam_map_present(em + CAM_MAP_SPECULAR) || cam_map_present(em + CAM_MAP_SPECULAR_COLOR))) {
-		if (cam_map_present(em + CAM_MAP_SPECULAR)) {
-			spec.w = spec.w * cam_map(em + CAM_MAP_SPECULAR, uv, false).w;
-		}
-		if (cam_map_present(em + CAM_MAP_SPECULAR_COLOR)) {
-			spec = vec4<f32>(spec.xyz * cam_map(em + CAM_MAP_SPECULAR_COLOR, uv, true).xyz, spec.w);
-		}
+	let spec = bitcast<vec4<f32>>(materials_aux[em + 3u]) * maps.specular;
+	let film = cam_film(em, maps);
+	if (reflects < 1.0 && (film.x > 0.0 || any(spec != vec4<f32>(1.0)))) {
 		let f0 = cam_dielectric_f0(ior);
 		var t = 1.0;
 		if (f0 < 1.0) {
@@ -1405,8 +1593,7 @@ fn cam_leave_solid(em: u32, uv: ptr<function, CamUV>, n: vec3<f32>, fn_v: vec3<f
 			r.weight = refl / reflects;
 		}
 	}
-	cam_open(CAM_SET_FRESNEL, 1u);
-	if (rng_f32(rng) < reflects) {
+	if (cam_draw(CAM_SET_FRESNEL, 1u, rng).x < reflects) {
 		r.dir = safe_norm(h * (2.0 * cos_i) - v, n);
 		r.ok = dot(r.dir, fn_v) > 0.0;
 	} else {
@@ -1421,10 +1608,10 @@ fn cam_leave_solid(em: u32, uv: ptr<function, CamUV>, n: vec3<f32>, fn_v: vec3<f
 // ---- Lights ----
 
 // sample_area_light is sampleAreaLight: a point of area light l, whose Spread is not narrowed, uniform over its shape.
-fn sample_area_light(l: RQLight, pos: vec3<f32>, rng: ptr<function, u32>) -> ShapedSample {
+fn sample_area_light(l: RQLight, pos: vec3<f32>, u1: f32, u2: f32) -> ShapedSample {
 	var res: ShapedSample;
-	let u = 2.0 * rng_f32(rng) - 1.0;
-	let v = 2.0 * rng_f32(rng) - 1.0;
+	let u = 2.0 * u1 - 1.0;
+	let v = 2.0 * u2 - 1.0;
 	let w = l.spot_area.z;
 	let h = l.spot_area.w;
 	let dir = l.dir_intensity.xyz;
@@ -1567,143 +1754,402 @@ fn cam_lights_along(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, bsdf_pdf: f32) 
 	return total;
 }
 
-// cam_direct_light is directLight: every light and one point of the emissive surfaces, weighted against the direction the path goes on in when mis is set.
-fn cam_direct_light(pos: vec3<f32>, s: ptr<function, CamVertex>, mis: bool, rng: ptr<function, u32>) -> vec3<f32> {
-	var total = vec3<f32>(0.0);
-	let n_lights = params.counts.w;
-	for (var i = 0u; i < n_lights; i = i + 1u) {
-		let l = lights[i];
-		let intensity = l.dir_intensity.w;
-		if (intensity <= 0.0) {
-			continue;
-		}
-		let kind = u32(l.pos_kind.w + 0.5);
-		// weight is the irradiance on a surface facing the light over the density pdf it was sampled with, which stays 0 for a light no sampled direction can hit.
-		var to_light = vec3<f32>(0.0);
-		var weight = vec3<f32>(1.0);
-		var limit = 1e20;
-		var pdf = 0.0;
-		if (kind == 0u) {
-			to_light = -l.dir_intensity.xyz;
-			if (l.spot_area.z > 0.0) {
-				cam_open(CAM_SET_LIGHT + i, 2u);
-				let u1 = rng_f32(rng);
-				let u2 = rng_f32(rng);
-				let axis = to_light;
-				let cos_max = cos(0.5 * min(l.spot_area.z, RQ_PI));
-				let cos_t = 1.0 - u1 * (1.0 - cos_max);
-				let sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
-				let phi = 2.0 * RQ_PI * u2;
-				let basis = build_basis(axis);
-				to_light = safe_norm(basis[0] * (sin_t * cos(phi)) + basis[1] * (sin_t * sin(phi)) + axis * cos_t, axis);
-			}
-		} else if (kind == 3u || l.spot_area.w > 0.0) {
-			var g: ShapedSample;
-			cam_open(CAM_SET_LIGHT + i, 2u);
-			if (kind != 3u) {
-				g = sample_sphere_light(l, pos, rng);
-			} else if (l.cookie_meta.z > 0.0) {
-				g = sample_spread_light(l, pos, rng);
-			} else {
-				g = sample_area_light(l, pos, rng);
-			}
-			to_light = g.to_light;
-			weight = g.weight;
-			pdf = g.pdf;
-			limit = rq_shadow_reach(g.dist, (*s).bias);
-		} else {
-			let delta = l.pos_kind.xyz - pos;
-			let dist_sq = dot(delta, delta);
-			if (dist_sq <= 1e-12) {
-				continue;
-			}
-			let dist = sqrt(dist_sq);
-			to_light = delta / dist;
-			weight = vec3<f32>(point_atten(dist_sq, l.color_range.w));
-			if (kind == 2u) {
-				let cone = clamp(dot(-l.dir_intensity.xyz, to_light) * l.spot_area.x + l.spot_area.y, 0.0, 1.0);
-				weight = weight * eval_spot_cookie(l, pos) * (cone * cone);
-			}
-			limit = rq_shadow_reach(dist, (*s).bias);
-		}
-		if (!(weight.x > 0.0 || weight.y > 0.0 || weight.z > 0.0) || !cam_catches(s, to_light)) {
-			continue;
-		}
-		let shadow = cam_start(s, pos, to_light, limit);
-		if (!shadow.ok || cam_occluded(shadow.orig, shadow.dir, shadow.start, shadow.limit, CAM_MASK_SHADOW)) {
-			continue;
-		}
-		var w = 1.0;
-		if (mis && pdf > 0.0) {
-			w = cam_power_heuristic(pdf, cam_pdf(s, to_light));
-		}
-		total = total + cam_eval_cos(s, to_light, !mis || pdf <= 0.0, rng) * l.color_range.xyz * weight * (intensity * w);
-		if (CAM_GUIDES) {
-			(*s).direct_diffuse = (*s).direct_diffuse + (*s).shown_diffuse * l.color_range.xyz * weight * (intensity * w);
-		}
-	}
+// What a pass of cam_gather samples, after the three kinds of light an RQLight can be.
+const CAM_PASS_EMISSIVE: u32 = 4u;
+const CAM_PASS_SKY: u32 = 5u;
+const CAM_PASS_SCATTER: u32 = 6u;
 
-	let em_count = params.extra.x;
-	if (em_count == 0u) {
-		return total;
+// CamLight is a direction light sampling drew. light is the irradiance on a surface facing it over the density pdf it was sampled with, which stays 0 for a light no sampled direction can hit.
+struct CamLight {
+	dir: vec3<f32>,
+	light: vec3<f32>,
+	limit: f32,
+	pdf: f32,
+	open: bool, // so near that nothing fits between
+	tri: u32,   // of an emissive surface, whose light is still to be multiplied by what it emits at bary
+	bary: vec2<f32>,
+}
+
+// cam_light_toward samples light l of the kind from the two numbers u.
+fn cam_light_toward(l: RQLight, kind: u32, pos: vec3<f32>, bias: f32, u: vec3<f32>) -> CamLight {
+	var c: CamLight;
+	c.light = l.color_range.xyz * l.dir_intensity.w;
+	c.limit = 1e20;
+	if (kind == 0u) {
+		c.dir = -l.dir_intensity.xyz;
+		if (l.spot_area.z > 0.0) {
+			let axis = c.dir;
+			let cos_max = cos(0.5 * min(l.spot_area.z, RQ_PI));
+			let cos_t = 1.0 - u.x * (1.0 - cos_max);
+			let sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
+			let phi = 2.0 * RQ_PI * u.y;
+			let basis = build_basis(axis);
+			c.dir = safe_norm(basis[0] * (sin_t * cos(phi)) + basis[1] * (sin_t * sin(phi)) + axis * cos_t, axis);
+		}
+		return c;
 	}
-	cam_open(CAM_SET_EMISSIVE, 3u);
-	let u = rng_f32(rng);
+	if (kind == 3u || l.spot_area.w > 0.0) {
+		var g: ShapedSample;
+		if (kind != 3u) {
+			g = sample_sphere_light(l, pos, u.x, u.y);
+		} else if (l.cookie_meta.z > 0.0) {
+			g = sample_spread_light(l, pos, u.x, u.y);
+		} else {
+			g = sample_area_light(l, pos, u.x, u.y);
+		}
+		c.dir = g.to_light;
+		c.light = c.light * g.weight;
+		c.pdf = g.pdf;
+		c.limit = rq_shadow_reach(g.dist, bias);
+		return c;
+	}
+	let delta = l.pos_kind.xyz - pos;
+	let dist_sq = dot(delta, delta);
+	if (dist_sq <= 1e-12) {
+		c.light = vec3<f32>(0.0);
+		return c;
+	}
+	let dist = sqrt(dist_sq);
+	c.dir = delta / dist;
+	c.light = c.light * point_atten(dist_sq, l.color_range.w);
+	if (kind == 2u) {
+		let cone = clamp(dot(-l.dir_intensity.xyz, c.dir) * l.spot_area.x + l.spot_area.y, 0.0, 1.0);
+		c.light = c.light * eval_spot_cookie(l, pos) * (cone * cone);
+	}
+	c.limit = rq_shadow_reach(dist, bias);
+	return c;
+}
+
+// cam_emissive_toward samples a point of the emissive surfaces by the three numbers u.
+fn cam_emissive_toward(pos: vec3<f32>, bias: f32, u: vec3<f32>) -> CamLight {
+	var c: CamLight;
 	var lo = 0u;
-	var hi = em_count - 1u;
+	var hi = params.extra.x - 1u;
 	while (lo < hi) {
 		let mid = (lo + hi) >> 1u;
-		if (emissives[mid].y < u) {
+		if (emissives[mid].y < u.x) {
 			lo = mid + 1u;
 		} else {
 			hi = mid;
 		}
 	}
 	let et = emissives[lo];
-	let tri = tris[u32(et.x + 0.5)];
-	let su0 = sqrt(rng_f32(rng));
-	let b1 = rng_f32(rng) * su0;
-	let b2 = su0 - b1;
-	let delta = tri.v0_u0.xyz + tri.e1_v0.xyz * b1 + tri.e2_area.xyz * b2 - pos;
+	c.tri = u32(et.x + 0.5);
+	let tri = tris[c.tri];
+	let su0 = sqrt(u.y);
+	let b1 = u.z * su0;
+	c.bary = vec2<f32>(b1, su0 - b1);
+	let delta = tri.v0_u0.xyz + tri.e1_v0.xyz * c.bary.x + tri.e2_area.xyz * c.bary.y - pos;
 	let dist_sq = dot(delta, delta);
 	if (dist_sq < 1e-6) {
-		return total;
+		return c;
 	}
 	let dist = sqrt(dist_sq);
-	let ldir = delta / dist;
-	var cos_emit = -dot(tri.fn_v2.xyz, ldir);
+	c.dir = delta / dist;
+	var cos_emit = -dot(tri.fn_v2.xyz, c.dir);
 	if ((tri.meta.x & 1u) != 0u) {
 		cos_emit = abs(cos_emit);
 	}
-	if (cos_emit <= 0.0 || !cam_catches(s, ldir)) {
-		return total;
+	if (cos_emit <= 0.0) {
+		return c;
 	}
-	let max_t = rq_emitter_reach(tri, dist, (*s).bias);
-	if (max_t > 0.0) {
-		let shadow = cam_start(s, pos, ldir, max_t);
-		if (!shadow.ok || cam_occluded(shadow.orig, shadow.dir, shadow.start, shadow.limit, CAM_MASK_SHADOW)) {
-			return total;
-		}
-	}
+	c.limit = rq_emitter_reach(tri, dist, bias);
+	c.open = c.limit <= 0.0;
 	let pdf_a = max(et.z, 1e-12);
-	var w = 1.0;
-	if (mis) {
-		w = cam_power_heuristic(pdf_a * dist_sq / cos_emit, cam_pdf(s, ldir));
-	}
-	let em = cam_emission(tri, vec2<f32>(b1, b2)) * (cos_emit / max(dist_sq, 1e-4) / pdf_a * w);
-	let lit = clamp_rad(cam_eval_cos(s, ldir, !mis, rng) * em, RQ_MAX_SAMPLE_CLAMP);
-	if (CAM_GUIDES) {
-		(*s).direct_diffuse = (*s).direct_diffuse + lit * cam_share((*s).shown_diffuse * em, lit);
-	}
-	return total + lit;
+	c.light = vec3<f32>(cos_emit / max(dist_sq, 1e-4) / pdf_a);
+	c.pdf = pdf_a * dist_sq / cos_emit;
+	return c;
 }
 
-// cam_hit_emission is the light the front of a surface a path reaches sends back along it, weighted against light sampling.
-fn cam_hit_emission(tri: RQTri, bary: vec2<f32>, dir: vec3<f32>, t: f32, bsdf_pdf: f32) -> vec3<f32> {
+// CamRay is a ray to trace from a path vertex and what it brings to the film unless something hides its end.
+struct CamRay {
+	dir: vec3<f32>,
+	limit: f32,
+	light: vec3<f32>,
+	flags: u32, // what it sees, and CAM_RAY_*
+	share: u32, // how much of light the diffuse, sheen and subsurface lobes of the path's guide surface scatter, packed, with CAM_GUIDES
+}
+
+const CAM_RAY_RISES: u32 = 0x100u; // see cam_rises
+const CAM_RAY_OPEN: u32 = 0x200u;  // nothing can hide its end
+const CAM_RAY_SKY: u32 = 0x400u;   // it looks for the sky
+
+// cam_rays are the rays that wait at a path vertex, CAM_RAYS of 24 bytes for each invocation from cam_rays_at on. They are in workgroup memory because a driver tries to keep a private array in registers, and few and packed because the driver keeps the stacks of the rays it traces there too: the more they take, the fewer invocations run at a time.
+var<workgroup> cam_rays: array<vec2<u32>, CAM_WORKGROUP_RAYS>;
+var<private> cam_rays_at: u32;
+
+fn cam_outward(v: vec2<f32>) -> vec2<f32> {
+	return (vec2<f32>(1.0) - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
+}
+
+// cam_hold_ray puts q at place i of cam_rays: its direction on an octahedron in 2^-23 steps, each half with some of the flags above it, and its light as three numbers of 18 bits with the exponent of the largest.
+fn cam_hold_ray(i: u32, q: CamRay) {
+	let at = cam_rays_at + 3u * i;
+	var o = q.dir.xy / (abs(q.dir.x) + abs(q.dir.y) + abs(q.dir.z));
+	if (q.dir.z < 0.0) {
+		o = cam_outward(o);
+	}
+	cam_rays[at] = vec2<u32>(round((o + vec2<f32>(1.0)) * 8388608.0)) | (vec2<u32>(q.flags, q.flags >> 7u) << vec2<u32>(25u));
+	let e = max(bitcast<u32>(max(q.light.x, max(q.light.y, q.light.z))) >> 23u, 18u);
+	let l = min(vec3<u32>(round(q.light * bitcast<f32>((271u - e) << 23u))), vec3<u32>(0x3ffffu));
+	cam_rays[at + 1u] = vec2<u32>(l.x | (l.y << 18u), (l.y >> 14u) | (l.z << 4u) | (e << 22u));
+	cam_rays[at + 2u] = vec2<u32>(bitcast<u32>(q.limit), q.share);
+}
+
+fn cam_held_ray(i: u32) -> CamRay {
+	let a = cam_rays[cam_rays_at + 3u * i];
+	let b = cam_rays[cam_rays_at + 3u * i + 1u];
+	let c = cam_rays[cam_rays_at + 3u * i + 2u];
+	let o = vec2<f32>(a & vec2<u32>(0x1ffffffu)) / 8388608.0 - vec2<f32>(1.0);
+	var dir = vec3<f32>(o, 1.0 - abs(o.x) - abs(o.y));
+	if (dir.z < 0.0) {
+		dir = vec3<f32>(cam_outward(o), dir.z);
+	}
+	let light = vec3<f32>(vec3<u32>(b.x & 0x3ffffu, (b.x >> 18u) | ((b.y & 15u) << 14u), (b.y >> 4u) & 0x3ffffu)) * bitcast<f32>(((b.y >> 22u) - 17u) << 23u);
+	return CamRay(normalize(dir), bitcast<f32>(c.x), light, (a.x >> 25u) | ((a.y >> 25u) << 7u), c.y);
+}
+
+// CamPath is how the path arrives at a vertex.
+struct CamPath {
+	throughput: vec3<f32>,
+	guided: bool, // it has left its guide surface, whose diffuse lobes' share of its light is guide_share, packed
+	guide_share: u32,
+}
+
+// CamGather is what cam_gather leaves to cam_trace_rays: the first count of cam_rays, the pass to go on with once they are traced, or 0 after the last, and then how the path goes on.
+struct CamGather {
+	count: u32,
+	from_pass: u32,
+	next: CamScatter,
+}
+
+// cam_gather samples every light, one point of the emissive surfaces, the sky with sky_on, and with scatters the direction the path goes on in: directLight, environmentLight and surface.sample, from pass from_pass on. What they bring goes to cam_rays.
+//
+// It is one loop on purpose, and traces no ray on purpose. A driver compiles a copy of the shader's functions for every place that calls them, and the lobes and their densities are most of the shader, so each pass draws its numbers and its direction on its own and shares the rest with the others. And a ray query takes a good fifth of the registers a shader can have, which the vertex, the lobes and the path need as well: when they run out the driver spills them to memory and compiles the shader again, two or three times. AMD's took 16 s for the shader that had a copy per kind of light and traced each ray in place.
+fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_pass: u32, at_end: bool, sky_on: bool, scatters: bool, rng: ptr<function, u32>) -> CamGather {
+	var g: CamGather;
+	if (CAM_MORE_RAYS && from_pass > 0u) {
+		// The first of them holds what those before brought.
+		g.count = 1u;
+	}
+	let n_lights = params.counts.w;
+	for (var i = from_pass; i < n_lights + 3u; i = i + 1u) {
+		var kind = CAM_PASS_SCATTER;
+		var set = CAM_SET_BSDF;
+		var draws = 3u;
+		if (i < n_lights) {
+			if (lights[i].dir_intensity.w <= 0.0) {
+				continue;
+			}
+			kind = u32(lights[i].pos_kind.w + 0.5);
+			set = CAM_SET_LIGHT + i;
+			draws = select(0u, 2u, kind == 3u || select(lights[i].spot_area.w, lights[i].spot_area.z, kind == 0u) > 0.0);
+		} else if (i == n_lights) {
+			if (params.extra.x == 0u) {
+				continue;
+			}
+			kind = CAM_PASS_EMISSIVE;
+			set = CAM_SET_EMISSIVE;
+		} else if (i == n_lights + 1u) {
+			if (!(CAM_ENVIRONMENT && sky_on)) {
+				continue;
+			}
+			kind = CAM_PASS_SKY;
+			set = CAM_SET_ENVIRONMENT;
+		} else if (!scatters) {
+			continue;
+		}
+		if (CAM_MORE_RAYS && kind != CAM_PASS_SCATTER && g.count + select(1u, 2u, CAM_SPLIT_SKY && kind == CAM_PASS_SKY) > CAM_RAYS) {
+			g.from_pass = i;
+			break;
+		}
+		let u = cam_draw(set, draws, rng);
+
+		var c: CamLight;
+		if (kind == CAM_PASS_SCATTER) {
+			g.next = cam_scatter(s, u, rng);
+			if (!g.next.ok || g.next.finish == CAM_FINISH_NONE || (!CAM_FILTER_GLOSSY && g.next.finish == CAM_FINISH_SPREAD)) {
+				break;
+			}
+			c.dir = g.next.dir;
+		} else {
+			if (kind == CAM_PASS_EMISSIVE) {
+				c = cam_emissive_toward(pos, (*s).bias, u);
+			} else if (CAM_ENVIRONMENT && kind == CAM_PASS_SKY) {
+				let d = cam_environment_sample(pos, u);
+				c.dir = d.xyz;
+				c.pdf = d.w;
+				c.limit = 1e20;
+				if (d.w > 0.0 && cam_finite(d.w)) {
+					c.light = vec3<f32>((*s).occlusion / d.w);
+				}
+			} else {
+				c = cam_light_toward(lights[i], kind, pos, (*s).bias, u);
+			}
+			if (!(c.light.x > 0.0 || c.light.y > 0.0 || c.light.z > 0.0) || !cam_catches(s, c.dir)) {
+				continue;
+			}
+		}
+
+		// The density of the lobes, which weighs light sampling against them.
+		let sampled = !at_end || kind >= CAM_PASS_SKY;
+		var pdf = 0.0;
+		if (kind == CAM_PASS_SCATTER || (c.pdf > 0.0 && sampled)) {
+			pdf = cam_pdf(s, c.dir);
+		}
+		if (kind == CAM_PASS_SCATTER && g.next.finish >= CAM_FINISH_DENSITY) {
+			if (g.next.finish == CAM_FINISH_DENSITY) {
+				g.next.pdf = pdf;
+				g.next.ok = pdf > 0.0 && cam_finite(pdf);
+			} else if (pdf > 0.0) {
+				g.next.spread = pdf;
+			}
+			break;
+		}
+
+		var parts = CAM_EVAL_SAMPLED;
+		if (kind == CAM_PASS_SCATTER) {
+			if (g.next.finish == CAM_FINISH_DIFFUSE) {
+				parts = CAM_EVAL_DIFFUSE;
+			}
+		} else if (!(c.pdf > 0.0 && sampled)) {
+			parts = CAM_EVAL_WHOLE;
+		}
+		let f = cam_eval_cos(s, c.dir, parts, rng);
+		if (kind == CAM_PASS_SCATTER) {
+			g.next.pdf = pdf;
+			if (g.next.finish == CAM_FINISH_DIFFUSE) {
+				g.next.weight = f * (RQ_PI / ((*s).level.w * dot((*s).level.xyz, c.dir)) * (*s).occlusion);
+				break;
+			}
+			g.next.weight = f * ((*s).occlusion / max(pdf, 1e-30));
+			g.next.ok = pdf > 0.0;
+			if (CAM_GUIDES) {
+				g.next.share = cam_pack(cam_share((*s).shown_diffuse, f));
+			}
+			break;
+		}
+
+		if (c.pdf > 0.0 && sampled) {
+			c.light = c.light * cam_power_heuristic(c.pdf, pdf);
+		}
+		var ray: CamRay;
+		ray.dir = c.dir;
+		ray.limit = c.limit;
+		ray.flags = CAM_MASK_SHADOW;
+		if (c.open) {
+			ray.flags = ray.flags | CAM_RAY_OPEN;
+		} else if (cam_rises(s, c.dir)) {
+			ray.flags = ray.flags | CAM_RAY_RISES;
+		}
+		if (CAM_ENVIRONMENT && kind == CAM_PASS_SKY) {
+			// The sky counts where the path's own next ray would reach it.
+			ray.flags = (ray.flags & CAM_RAY_RISES) | CAM_RAY_SKY | select(select(CAM_MASK_CAMERA, CAM_MASK_SHADOW, at_end), CAM_MASK_DIFFUSE, CAM_RAY_FLAGS || CAM_SPLIT_SKY);
+			c.light = c.light * eval_sky(c.dir);
+		} else if (kind == CAM_PASS_EMISSIVE) {
+			c.light = c.light * cam_emission(tris[c.tri], c.bary);
+		}
+		ray.light = f * c.light;
+		if (kind == CAM_PASS_EMISSIVE) {
+			ray.light = clamp_rad(ray.light, RQ_MAX_SAMPLE_CLAMP);
+		}
+		ray.light = path.throughput * ray.light;
+		if (!(ray.light.x > 0.0 || ray.light.y > 0.0 || ray.light.z > 0.0)) {
+			continue;
+		}
+		if (CAM_GUIDES) {
+			ray.share = path.guide_share;
+			if (!path.guided) {
+				ray.share = cam_pack(cam_share((*s).shown_diffuse, f));
+			}
+		}
+		if (CAM_SPLIT_SKY && kind == CAM_PASS_SKY) {
+			// Glossy lobes see it by a ray of their own.
+			let part = cam_share(cam_diffuse_rays(s, c.dir, f, pdf), f);
+			var glossy = ray;
+			glossy.flags = glossy.flags ^ (CAM_MASK_DIFFUSE | CAM_MASK_GLOSSY);
+			glossy.light = ray.light * (vec3<f32>(1.0) - part);
+			cam_hold_ray(g.count, glossy);
+			g.count = g.count + 1u;
+			ray.light = ray.light * part;
+		}
+		cam_hold_ray(g.count, ray);
+		g.count = g.count + 1u;
+	}
+	return g;
+}
+
+// CamSeen is what the rays bring, each sum with its diffuse part, and where the path goes on from.
+struct CamSeen {
+	direct: vec3<f32>, // from the lights and the emissive surfaces
+	direct_diffuse: vec3<f32>,
+	sky: vec3<f32>,
+	sky_diffuse: vec3<f32>,
+	last: bool, // the end of the path's own ray is in sight
+	orig: vec3<f32>,
+	start: f32,
+	goes_on: bool,
+}
+
+// cam_trace_rays traces the first count of cam_rays from a vertex at pos, at bary of triangle tri, and then, with goes_on, next, the path's own.
+fn cam_trace_rays(pos: vec3<f32>, fn_v: vec3<f32>, bias: f32, tri: u32, bary: vec2<f32>, count: u32, goes_on: bool, next: CamRay) -> CamSeen {
+	var seen: CamSeen;
+	var edge: RQEdge; // only its lift and its way
+	let rays = count + select(0u, 1u, goes_on);
+	var i = 0u;
+	while (i < rays) {
+		var q = next;
+		if (i < count) {
+			q = cam_held_ray(i);
+		}
+		// The first ray that rises over the edge needs to know whether the lift there is clear.
+		let lifts = (q.flags & CAM_RAY_RISES) != 0u && edge.way == 0;
+		var ray: RQStart;
+		var mask = q.flags & 0xffu;
+		if (lifts) {
+			edge.lift = rq_lift(tris[tri], pos, bary, fn_v);
+			let h = length(edge.lift);
+			mask = CAM_MASK_SHADOW;
+			ray.orig = pos + fn_v * bias;
+			ray.dir = edge.lift / max(h, 1e-30);
+			ray.limit = h;
+			ray.ok = h > 0.0;
+		} else {
+			ray = cam_start(pos, fn_v, bias, edge, q);
+		}
+		var hidden = !ray.ok;
+		if (ray.ok && (lifts || (q.flags & CAM_RAY_OPEN) == 0u)) {
+			hidden = cam_occluded(ray.orig, ray.dir, ray.start, ray.limit, mask);
+		}
+		if (lifts) {
+			edge.way = select(1, -1, hidden);
+			continue;
+		}
+		if (i == count) {
+			seen.orig = ray.orig;
+			seen.start = ray.start;
+			seen.goes_on = ray.ok;
+			seen.last = ray.ok && !hidden;
+		} else if (!hidden) {
+			if (CAM_ENVIRONMENT && (q.flags & CAM_RAY_SKY) != 0u) {
+				seen.sky = seen.sky + q.light;
+				seen.sky_diffuse = seen.sky_diffuse + q.light * cam_unpack(q.share);
+			} else {
+				seen.direct = seen.direct + q.light;
+				seen.direct_diffuse = seen.direct_diffuse + q.light * cam_unpack(q.share);
+			}
+		}
+		i = i + 1u;
+	}
+	return seen;
+}
+
+// cam_hit_emission is the part of e, the light a surface a path reaches emits, that its front sends back along the path, weighted against light sampling.
+fn cam_hit_emission(tri: RQTri, emitted: vec3<f32>, dir: vec3<f32>, t: f32, bsdf_pdf: f32) -> vec3<f32> {
 	if (dot(tri.fn_v2.xyz, dir) > 0.0 && (materials_aux[cam_material(tri.meta.y)].w & 1u) == 0u) {
 		return vec3<f32>(0.0);
 	}
-	var e = cam_emission(tri, bary);
+	var e = emitted;
 	let inv_flux = work[CAM_WORK_IMAGE].w;
 	if (bsdf_pdf > 0.0 && inv_flux > 0.0 && (e.x > 0.0 || e.y > 0.0 || e.z > 0.0)) {
 		let lum = luminance3(bitcast<vec4<f32>>(materials_aux[tri.meta.y * 6u + 1u]).xyz);
@@ -1715,20 +2161,37 @@ fn cam_hit_emission(tri: RQTri, bary: vec2<f32>, dir: vec3<f32>, t: f32, bsdf_pd
 	return e;
 }
 
-// cam_strays is strayEmitters: the emissive surfaces a sampled direction meets before t_max that cast no shadow, at most 16 of them.
-fn cam_strays(orig: vec3<f32>, dir: vec3<f32>, start: f32, t_max: f32, bsdf_pdf: f32) -> vec3<f32> {
-	var sum = vec3<f32>(0.0);
+// CamFound is what cam_emitters_along finds: the emission it meets and how far the ray sees.
+struct CamFound {
+	light: vec3<f32>,
+	reach: f32,
+}
+
+// cam_emitters_along is emittersAlong without the lights: a sampled direction takes the emitter shadow rays would find unoccluded, since those are what light sampling is weighed against, and with CAM_STRAYS, strayEmitters, those before it that cast no shadow, at most 16 of them.
+fn cam_emitters_along(orig: vec3<f32>, dir: vec3<f32>, start: f32, bsdf_pdf: f32) -> CamFound {
+	var f: CamFound;
+	f.reach = 1e20;
 	var from_t = start;
-	for (var i = 0u; i < 16u && from_t < t_max; i = i + 1u) {
-		let h = cam_trace(orig, dir, from_t, t_max, CAM_MASK_STRAY);
+	let rays = select(1u, 17u, CAM_STRAYS);
+	for (var i = 0u; i < rays && from_t < f.reach; i = i + 1u) {
+		let h = cam_trace(orig, dir, from_t, f.reach, select(CAM_MASK_STRAY, CAM_MASK_SHADOW, i == 0u));
 		if (h.kind == RAY_QUERY_INTERSECTION_NONE) {
+			if (i == 0u) {
+				continue;
+			}
 			break;
 		}
 		let tri = tris[h.instance_custom_data + h.primitive_index];
-		sum = sum + cam_hit_emission(tri, h.barycentrics, dir, h.t, bsdf_pdf);
-		from_t = h.t + max(rq_close_bias(rq_ray_bias(tri, h.t)), h.t * 1e-5);
+		if (i == 0u) {
+			f.reach = h.t;
+		} else {
+			from_t = h.t + max(rq_close_bias(rq_ray_bias(tri, h.t)), h.t * 1e-5);
+		}
+		if (tri.meta.y != RQ_NONE_U32 && (materials_aux[tri.meta.y * 6u + 3u].w & 8u) == 0u) {
+			f.light = f.light + cam_hit_emission(tri, cam_emission(tri, h.barycentrics), dir, h.t, bsdf_pdf);
+		}
 	}
-	return sum;
+	return f;
 }
 
 // cam_ray_mask is what a ray sees that leaves a surface of face normal fn_v toward l.
@@ -1747,9 +2210,9 @@ fn cam_lens(orig: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, rng: 
 	let dx = work[CAM_WORK_LENS + 2u];
 	let dy = work[CAM_WORK_LENS + 3u];
 	let dist = (eye.w - dot(*orig - eye.xyz, fwd.xyz)) / dot(*dir, fwd.xyz);
-	cam_open(CAM_SET_LENS, 2u);
-	let radius = sqrt(rng_f32(rng));
-	let t = rng_f32(rng);
+	let u = cam_draw(CAM_SET_LENS, 2u, rng);
+	let radius = sqrt(u.x);
+	let t = u.y;
 	var rim = vec2<f32>(cos(2.0 * RQ_PI * t), sin(2.0 * RQ_PI * t));
 	if (fwd.w > 0.0) {
 		let side = floor(t * fwd.w);
@@ -1762,27 +2225,41 @@ fn cam_lens(orig: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, rng: 
 	*dir = normalize(*dir * dist - offset);
 }
 
+// What PassDenoise records at a pixel: the diffuse light and its squared luminance, the color of the diffuse lobes and the samples that reached a guide surface, the color of the rest and the squared luminance of its light, and normal and distance. See denoiseGuides in denoise_guides.go for its terms.
+const CAM_GUIDE_DIFFUSE: u32 = 0u;
+const CAM_GUIDE_ALBEDO: u32 = 1u;
+const CAM_GUIDE_SPECULAR: u32 = 2u;
+const CAM_GUIDE_NORMAL: u32 = 3u;
+
+// cam_guides are the sums over the samples, which go to the film at the end, or with CAM_SUMS_IN_FILM, where the lobes of a normal map's microsurface and of layered materials leave no registers for them, each time.
+var<private> cam_guides: array<vec4<f32>, CAM_GUIDE_VEC4S>;
+var<private> cam_guides_at: u32;
+
+fn cam_guide(i: u32, v: vec4<f32>) {
+	if (CAM_SUMS_IN_FILM) {
+		output[cam_guides_at + i] = output[cam_guides_at + i] + v;
+	} else {
+		cam_guides[i] = cam_guides[i] + v;
+	}
+}
+
 @compute @workgroup_size(8, 8)
 fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let tile = bitcast<vec4<u32>>(work[CAM_WORK_TILE]);
 	if (gid.x >= tile.z || gid.y >= tile.w) {
 		return;
 	}
-	let px = tile.x + gid.x;
-	let py = tile.y + gid.y;
+	cam_rays_at = 3u * CAM_RAYS * (8u * (gid.y & 7u) + (gid.x & 7u));
 	let fw = work[CAM_WORK_IMAGE].x;
 	let fh = work[CAM_WORK_IMAGE].y;
-	let pixel = py * u32(fw + 0.5) + px;
+	let pixel = (tile.y + gid.y) * u32(fw + 0.5) + tile.x + gid.x;
 	let slice = bitcast<vec4<u32>>(work[CAM_WORK_SLICE]);
 	let max_bounces = params.counts.z;
 	let direct_only = (params.extra.y & 64u) != 0u;
 	let sky_lights = (params.extra.y & 2u) != 0u || params.ambient.x != 0.0 || params.ambient.y != 0.0 || params.ambient.z != 0.0;
 
 	let film = CAM_FILM_VEC4S * pixel;
-	let guides = film + CAM_FILM_VEC4S - CAM_GUIDE_VEC4S;
-	var sum = output[film].xyz;
-	var m2 = vec3<f32>(0.0);
-	var stable = false;
+	cam_guides_at = film + CAM_FILM_VEC4S - CAM_GUIDE_VEC4S;
 	var last = slice.x + slice.y;
 	var s = slice.x;
 	if (CAM_PLANNED) {
@@ -1794,29 +2271,14 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		if ((counted & 0x80000000u) != 0u) {
 			return;
 		}
-		let second = output[film + 1u];
-		m2 = second.xyz;
-		stable = second.w > 0.5;
 	}
 	if (s >= last) {
 		return;
 	}
 	var settled = false;
 
-	// What PassDenoise adds up over the samples; see denoiseGuides in denoise_guides.go for its terms.
-	var g_diffuse = vec4<f32>(0.0);  // diffuse light, its squared luminance
-	var g_albedo = vec4<f32>(0.0);   // color of the diffuse lobes, samples that reached a guide surface
-	var g_specular = vec4<f32>(0.0); // color of the rest, the squared luminance of its light
-	var g_normal = vec4<f32>(0.0);   // normal, distance
-	if (CAM_GUIDES) {
-		g_diffuse = output[guides];
-		g_albedo = output[guides + 1u];
-		g_specular = output[guides + 2u];
-		g_normal = output[guides + 3u];
-	}
 	var guided = false;                // the path has left its guide surface
-	var guide_share = vec3<f32>(0.0);  // the diffuse lobes' share of what it brings back from there
-	var through = vec3<f32>(1.0);      // what the smooth surfaces before it let through
+	var guide_share = 0u;                // packed, the diffuse lobes' share of what it brings back from there, and until then what the smooth surfaces before it let through
 	var travelled = 0.0;
 	var lit_diffuse = vec3<f32>(0.0);
 
@@ -1833,7 +2295,11 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var diffused = false;
 	var seen = CAM_MASK_CAMERA; // what the path's current ray sees
 	var depth = 0u;
-	var vertex = vec3<f32>(0.0); // the surface the ray comes from, as light sampling saw it
+	var vertex = vec3<f32>(0.0); // the surface the ray comes from, as light sampling saw it, with CAM_PORTALS
+	var from_pass = 0u; // above 0, the same hit is shaded again for the lights cam_rays had no room for, with CAM_MORE_RAYS
+	var hit = false;
+	var hit_at = vec3<f32>(0.0); // barycentrics, distance
+	var hit_tri = 0u;
 	loop {
 		if (!alive) {
 			if (started) {
@@ -1844,14 +2310,17 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 				if (CAM_GUIDES) {
 					let ld = luminance3(lit_diffuse);
 					let lr = luminance3(max(radiance - lit_diffuse, vec3<f32>(0.0)));
-					g_diffuse = g_diffuse + vec4<f32>(lit_diffuse, ld * ld);
-					g_specular.w = g_specular.w + lr * lr;
+					cam_guide(CAM_GUIDE_DIFFUSE, vec4<f32>(lit_diffuse, ld * ld));
+					cam_guide(CAM_GUIDE_SPECULAR, vec4<f32>(0.0, 0.0, 0.0, lr * lr));
 				}
-				let before = sum;
-				sum = sum + radiance;
+				let before = output[film].xyz;
+				let sum = before + radiance;
 				s = s + 1u;
+				output[film] = vec4<f32>(sum, output[film].w);
 				if (CAM_ADAPTIVE) {
 					let n = f32(s);
+					var m2 = output[film + 1u].xyz;
+					var stable = output[film + 1u].w > 0.5;
 					let mean = sum / n;
 					if (s > 1u) {
 						m2 = m2 + (radiance - before / (n - 1.0)) * (radiance - mean);
@@ -1859,11 +2328,12 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 					if (s >= 16u && (s & 7u) == 0u) {
 						let allowed = work[CAM_WORK_SLICE].w * max(abs(mean), vec3<f32>(1e-4));
 						let calm = all(m2 <= allowed * allowed * (n * (n - 1.0)));
-						if (calm && stable) {
-							settled = true;
-							break;
-						}
+						settled = calm && stable;
 						stable = calm;
+					}
+					output[film + 1u] = vec4<f32>(m2, select(0.0, 1.0, stable));
+					if (settled) {
+						break;
 					}
 				}
 			}
@@ -1873,10 +2343,8 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			started = true;
 			rng = rng_init(params.extra.z, pixel, s);
 			cam_sobol_start(params.extra.z, pixel, s);
-			cam_open(CAM_SET_PIXEL, 2u);
-			let jx = rng_f32(&rng);
-			let jy = rng_f32(&rng);
-			let ndc = vec2<f32>(2.0 * (f32(px) + jx) / fw - 1.0, 1.0 - 2.0 * (f32(py) + jy) / fh);
+			let jitter = cam_draw(CAM_SET_PIXEL, 2u, &rng);
+			let ndc = vec2<f32>(2.0 * (f32(tile.x + gid.x) + jitter.x) / fw - 1.0, 1.0 - 2.0 * (f32(tile.y + gid.y) + jitter.y) / fh);
 			orig = cam_transform_point_inv_vp(vec3<f32>(ndc, 0.0));
 			dir = safe_norm(cam_transform_point_inv_vp(vec3<f32>(ndc, 1.0)) - orig, vec3<f32>(0.0, 0.0, -1.0));
 			if (CAM_LENS) {
@@ -1893,7 +2361,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			cam_filter_start();
 			if (CAM_GUIDES) {
 				guided = false;
-				through = vec3<f32>(1.0);
+				guide_share = cam_pack(vec3<f32>(1.0));
 				travelled = 0.0;
 				lit_diffuse = vec3<f32>(0.0);
 			}
@@ -1902,38 +2370,31 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		// The path ends here unless it scatters below.
 		alive = false;
 		cam_vertex(depth + 1u);
-		let h = cam_trace(orig, dir, start, 1e20, seen);
-		let hit = h.kind != RAY_QUERY_INTERSECTION_NONE;
+		let again = CAM_MORE_RAYS && from_pass > 0u;
+		if (!again) {
+			let h = cam_trace(orig, dir, start, 1e20, seen);
+			hit = h.kind != RAY_QUERY_INTERSECTION_NONE;
+			hit_at = vec3<f32>(h.barycentrics, h.t);
+			hit_tri = h.instance_custom_data + h.primitive_index;
+		}
 		var emitters_found = false;
-		if (depth > 0u) {
-			var c = vec3<f32>(0.0);
+		if (depth > 0u && !again) {
+			var found: CamFound;
+			found.reach = select(1e20, hit_at.z, hit);
 			if (CAM_SHADOW_VIEW && bsdf_pdf > 0.0) {
-				// emittersAlong: a sampled direction takes the emitters shadow rays would find unoccluded, since those are what light sampling is weighed against.
-				let e = cam_trace(orig, dir, start, 1e20, CAM_MASK_SHADOW);
-				let found = e.kind != RAY_QUERY_INTERSECTION_NONE;
-				c = cam_lights_along(orig, dir, select(1e20, e.t, found), bsdf_pdf);
-				if (found) {
-					let et = tris[e.instance_custom_data + e.primitive_index];
-					if (et.meta.y != RQ_NONE_U32 && (materials_aux[et.meta.y * 6u + 3u].w & 8u) == 0u) {
-						c = c + cam_hit_emission(et, e.barycentrics, dir, e.t, bsdf_pdf);
-					}
-				}
-				if (CAM_STRAYS) {
-					c = c + cam_strays(orig, dir, start, select(1e20, e.t, found), bsdf_pdf);
-				}
+				found = cam_emitters_along(orig, dir, start, bsdf_pdf);
 				emitters_found = true;
-			} else {
-				c = cam_lights_along(orig, dir, select(1e20, h.t, hit), bsdf_pdf);
 			}
+			var c = found.light + cam_lights_along(orig, dir, found.reach, bsdf_pdf);
 			c = cam_limit(throughput * c, depth > 1u, diffused);
 			radiance = radiance + c;
 			if (CAM_GUIDES && guided) {
-				lit_diffuse = lit_diffuse + c * guide_share;
+				lit_diffuse = lit_diffuse + c * cam_unpack(guide_share);
 			}
 		}
 		if (!hit) {
 			if (CAM_GUIDES && !guided) {
-				g_specular = g_specular + vec4<f32>(through, 0.0);
+				cam_guide(CAM_GUIDE_SPECULAR, vec4<f32>(cam_unpack(guide_share), 0.0));
 			}
 			if (depth == 0u) {
 				radiance = cam_limit(cam_eval_sky_bg(dir), false, false);
@@ -1947,61 +2408,81 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 				}
 				radiance = radiance + c;
 				if (CAM_GUIDES && guided) {
-					lit_diffuse = lit_diffuse + c * guide_share;
+					lit_diffuse = lit_diffuse + c * cam_unpack(guide_share);
 				}
 			}
 			continue;
 		}
-		let tri = tris[h.instance_custom_data + h.primitive_index];
+		let tri = tris[hit_tri];
 		if (tri.meta.y == RQ_NONE_U32) {
 			continue;
 		}
 		let em = cam_material(tri.meta.y);
-		let pos = orig + dir * h.t;
-		let norms = hit_normals(tri, h.barycentrics, dir);
+		if (!again) {
+			orig = orig + dir * hit_at.z;
+		}
+		let pos = orig; // no register for a second one
+		let norms = hit_normals(tri, hit_at.xy, dir);
 		let back_face = dot(tri.fn_v2.xyz, dir) > 0.0;
 		var vx: CamVertex;
 		vx.v = -dir;
 		vx.n = norms[0];
 		vx.fn_v = norms[1];
-		vx.bias = rq_ray_bias(tri, h.t);
+		vx.bias = rq_ray_bias(tri, hit_at.z);
 		if (dot(vx.n, vx.v) <= 0.0) {
 			vx.n = vx.fn_v;
 		}
-		vx.edge = rq_edge(tri, pos, h.barycentrics, vx.n, vx.fn_v);
-		if (!emitters_found && (materials_aux[tri.meta.y * 6u + 3u].w & 8u) == 0u) {
-			let c = cam_limit(throughput * cam_hit_emission(tri, h.barycentrics, dir, h.t, bsdf_pdf), depth > 1u, diffused);
+		let edge = rq_edge(tri, pos, hit_at.xy, vx.n, vx.fn_v);
+		vx.ng = edge.ng;
+		vx.curved = edge.curved;
+		vx.raised = dot(edge.lift, edge.lift) > vx.bias * vx.bias;
+		let unlit = (materials_aux[tri.meta.y * 6u + 3u].w & 8u) != 0u;
+		let inside = CAM_GLASS && back_face && (materials_aux[em].w & 17u) == 16u;
+		var uv = cam_uv(tri, hit_at.xy);
+		var emitted = bitcast<vec4<f32>>(materials_aux[tri.meta.y * 6u + 1u]).xyz;
+		var wanted = CAM_READ_SURFACE;
+		if (inside) {
+			wanted = CAM_READ_INSIDE;
+		} else if (unlit) {
+			wanted = CAM_READ_BASE;
+		}
+		if (emitted.x > 0.0 || emitted.y > 0.0 || emitted.z > 0.0) {
+			wanted = wanted | CAM_READ_EMISSIVE;
+		}
+		let maps = cam_read_maps(em, &uv, wanted);
+		emitted = emitted * maps.emissive;
+		if (!emitters_found && !unlit && !again) {
+			let c = cam_limit(throughput * cam_hit_emission(tri, emitted, dir, hit_at.z, bsdf_pdf), depth > 1u, diffused);
 			radiance = radiance + c;
 			if (CAM_GUIDES) {
 				if (guided) {
-					lit_diffuse = lit_diffuse + c * guide_share;
+					lit_diffuse = lit_diffuse + c * cam_unpack(guide_share);
 				} else if (c.x > 0.0 || c.y > 0.0 || c.z > 0.0) {
-					g_specular = g_specular + vec4<f32>(through * min(cam_emission(tri, h.barycentrics), vec3<f32>(1.0)), 0.0);
+					cam_guide(CAM_GUIDE_SPECULAR, vec4<f32>(cam_unpack(guide_share) * min(emitted, vec3<f32>(1.0)), 0.0));
 				}
 			}
 		}
-		if (CAM_GUIDES) {
-			travelled = travelled + h.t;
+		if (CAM_GUIDES && !again) {
+			travelled = travelled + hit_at.z;
 		}
-		if (CAM_GLASS && back_face && (materials_aux[em].w & 17u) == 16u) {
+		if (CAM_GLASS && inside) {
 			// Inside a transmissive solid.
 			let absorb = bitcast<vec4<f32>>(materials_aux[em + 7u]);
 			if (absorb.w > 0.0) {
-				let absorbed = pow(absorb.xyz, vec3<f32>(h.t * absorb.w));
+				let absorbed = pow(absorb.xyz, vec3<f32>(hit_at.z * absorb.w));
 				throughput = throughput * absorbed;
 				if (CAM_GUIDES) {
-					through = through * absorbed;
+					guide_share = cam_pack(cam_unpack(guide_share) * absorbed);
 				}
 			}
 			if (depth >= max_bounces) {
 				continue;
 			}
-			var uv = cam_uv(tri, h.barycentrics);
 			var alpha = cam_ggx_alpha(bitcast<vec4<f32>>(materials_aux[tri.meta.y * 6u + 5u]).x);
 			if (CAM_FILTER_GLOSSY) {
 				alpha = max(alpha, cam_alpha_floor);
 			}
-			let r = cam_leave_solid(em, &uv, vx.n, vx.fn_v, vx.v, alpha, &rng);
+			let r = cam_leave_solid(em, maps, vx.n, vx.fn_v, vx.v, alpha, &rng);
 			if (!r.ok) {
 				continue;
 			}
@@ -2009,7 +2490,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 				cam_filter(cam_leave_solid_pdf(vx.n, vx.v, r.dir, alpha, cam_effective_ior(bitcast<f32>(materials_aux[em].y))));
 			}
 			throughput = throughput * r.weight;
-			orig = cam_leave(&vx, pos, r.dir);
+			orig = cam_leave(pos, vx.fn_v, vx.bias, r.dir);
 			start = rq_close_bias(vx.bias);
 			dir = r.dir;
 			if (CAM_RAY_FLAGS) {
@@ -2020,123 +2501,140 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			alive = true;
 			continue;
 		}
-		cam_shade(&vx, tri, h.barycentrics, dir);
-		if (vx.unlit) {
+		cam_shade(&vx, tri, hit_at.xy, &uv, maps, unlit, dir);
+		if (unlit) {
 			if (!diffused) {
-				radiance = radiance + cam_limit(throughput * (vx.base + cam_emission(tri, h.barycentrics)), depth > 1u, false);
+				radiance = radiance + cam_limit(throughput * (vx.base + emitted), depth > 1u, false);
 			}
 			if (CAM_GUIDES && !guided) {
-				g_albedo.w = g_albedo.w + 1.0;
-				g_specular = g_specular + vec4<f32>(through * min(vx.base + cam_emission(tri, h.barycentrics), vec3<f32>(1.0)), 0.0);
-				g_normal = g_normal + vec4<f32>(vx.n, travelled);
+				cam_guide(CAM_GUIDE_ALBEDO, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+				cam_guide(CAM_GUIDE_SPECULAR, vec4<f32>(cam_unpack(guide_share) * min(vx.base + emitted, vec3<f32>(1.0)), 0.0));
+				cam_guide(CAM_GUIDE_NORMAL, vec4<f32>(vx.n, travelled));
 			}
 			continue;
 		}
 		let at_end = depth >= max_bounces;
-		let direct = cam_direct_light(pos, &vx, !at_end, &rng);
-		let c = cam_limit(throughput * direct, depth > 0u, diffused);
-		radiance = radiance + c;
-		if (CAM_ENVIRONMENT && (!at_end || (direct_only && sky_lights))) {
-			let sky = cam_environment_light(pos, &vx, at_end, &rng);
-			let c_sky = cam_limit(throughput * sky, depth > 0u, diffused);
-			radiance = radiance + c_sky;
-			vertex = pos;
-			if (CAM_GUIDES) {
-				lit_diffuse = lit_diffuse + c_sky * select(vx.sky_share, guide_share, guided);
+		// DirectOnly still gathers the sky along one direction, if it escapes.
+		let scatters = !at_end || (direct_only && sky_lights);
+		let gathered = cam_gather(pos, &vx, CamPath(throughput, guided, guide_share), select(0u, from_pass, CAM_MORE_RAYS), at_end, scatters, scatters, &rng);
+		if (CAM_MORE_RAYS) {
+			from_pass = gathered.from_pass;
+		}
+		let more = CAM_MORE_RAYS && from_pass > 0u;
+		let next = gathered.next;
+		let was_diffused = diffused;
+		var goes_on = !more && scatters && next.ok;
+		var smooth_here = false;
+		if (CAM_GUIDES && !guided && !more) {
+			let k = (1.0 - vx.metallic) * (1.0 - vx.trans);
+			smooth_here = !at_end && k < CAM_SMOOTH_DIFFUSE && vx.alpha <= CAM_SMOOTH_ALPHA;
+			if (!smooth_here) {
+				var n = vx.n;
+				if (CAM_NORMAL_MAPS && vx.micro) {
+					n = vx.facet.xyz;
+				}
+				let nv = clamp(dot(n, vx.v), 1e-4, 1.0);
+				var coat = 0.0;
+				if (CAM_LAYERED) {
+					coat = cam_coat(&vx).x * cam_schlick(0.04, nv);
+				}
+				let ss = cam_ss(&vx);
+				let f0 = cam_f0(&vx);
+				let rest = (f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - nv, 5.0)) * (1.0 - coat) + vec3<f32>(coat) + vx.base * ((1.0 - vx.metallic) * vx.trans);
+				cam_guide(CAM_GUIDE_ALBEDO, vec4<f32>(cam_unpack(guide_share) * (vx.base * (k * (1.0 - ss.w)) + ss.xyz + cam_sheen(&vx).xyz), 1.0));
+				cam_guide(CAM_GUIDE_SPECULAR, vec4<f32>(cam_unpack(guide_share) * rest, 0.0));
+				cam_guide(CAM_GUIDE_NORMAL, vec4<f32>(n, travelled));
 			}
 		}
-		var smooth_here = false;
-		if (CAM_GUIDES) {
-			if (guided) {
-				lit_diffuse = lit_diffuse + c * guide_share;
-			} else {
-				lit_diffuse = lit_diffuse + c * cam_share(vx.direct_diffuse, direct);
-				let k = (1.0 - vx.metallic) * (1.0 - vx.trans);
-				smooth_here = !at_end && k < CAM_SMOOTH_DIFFUSE && vx.alpha <= CAM_SMOOTH_ALPHA;
-				if (!smooth_here) {
-					var n = vx.n;
-					if (CAM_NORMAL_MAPS && vx.micro) {
-						n = vx.wp;
-					}
-					let nv = clamp(dot(n, vx.v), 1e-4, 1.0);
-					let coat = vx.coat * cam_schlick(0.04, nv);
-					let rest = (vx.f0 + (vec3<f32>(1.0) - vx.f0) * pow(1.0 - nv, 5.0)) * (1.0 - coat) + vec3<f32>(coat) + vx.base * ((1.0 - vx.metallic) * vx.trans);
-					g_albedo = g_albedo + vec4<f32>(through * (vx.base * (k * (1.0 - vx.ss_amount)) + vx.ss + vx.sheen.xyz), 1.0);
-					g_specular = g_specular + vec4<f32>(through * rest, 0.0);
-					g_normal = g_normal + vec4<f32>(n, travelled);
+		var own: CamRay; // the path's own ray, which at its end looks for the sky, whose light is then in throughput
+		if (goes_on) {
+			throughput = throughput * next.weight;
+			var facing = vx.fn_v;
+			if (vx.curved && cam_over(&vx, next.dir)) {
+				// A reflection below the face of a rounded surface is still a reflection.
+				facing = vx.ng;
+			}
+			if (CAM_GUIDES && !guided) {
+				if (smooth_here) {
+					guide_share = cam_pack(cam_unpack(guide_share) * select(mix(vec3<f32>(1.0), vx.base, vx.metallic), vx.base, dot(next.dir, facing) < 0.0));
+				} else {
+					guided = true;
+					guide_share = next.share;
 				}
 			}
-		}
-		if (at_end && !(direct_only && sky_lights)) {
-			continue;
-		}
-		let next = cam_scatter(&vx, &rng);
-		if (!next.ok) {
-			continue;
-		}
-		throughput = throughput * next.weight;
-		let ray = cam_start(&vx, pos, next.dir, 1e20);
-		if (!ray.ok) {
-			continue;
-		}
-		orig = ray.orig;
-		start = ray.start;
-		// A reflection below the face of a rounded surface is still a reflection.
-		var facing = vx.fn_v;
-		if (vx.edge.curved && cam_over(&vx, next.dir)) {
-			facing = vx.edge.ng;
-		}
-		if (CAM_GUIDES && !guided) {
-			if (smooth_here) {
-				through = through * select(mix(vec3<f32>(1.0), vx.base, vx.metallic), vx.base, dot(next.dir, facing) < 0.0);
+			dir = next.dir;
+			own.dir = dir;
+			own.limit = 1e20;
+			own.flags = select(CAM_MASK_SHADOW, cam_ray_mask(next.diffuse, next.dir, facing), CAM_RAY_FLAGS);
+			if (at_end) {
+				throughput = throughput * eval_sky(dir);
+				if (CAM_ENVIRONMENT) {
+					throughput = cam_limit(throughput * cam_environment_weight(pos, dir, next.pdf), depth > 0u, diffused);
+				} else {
+					throughput = cam_limit(throughput, depth > 0u, diffused || next.diffuse);
+				}
 			} else {
-				guided = true;
-				guide_share = next.share;
+				own.flags = own.flags | CAM_RAY_OPEN;
+				diffused = diffused || next.diffuse;
+				goes_on = !(throughput.x < 1e-4 && throughput.y < 1e-4 && throughput.z < 1e-4);
+				if (CAM_RAY_FLAGS) {
+					seen = cam_ray_mask(next.diffuse, dir, facing);
+				}
+				if (CAM_FILTER_GLOSSY) {
+					cam_filter(cam_scatter_pdf(&vx, facing, next));
+				}
+				bsdf_pdf = next.pdf;
+				if (CAM_PORTALS) {
+					vertex = pos;
+				}
+			}
+			if (cam_rises(&vx, dir)) {
+				own.flags = own.flags | CAM_RAY_RISES;
+			}
+		}
+
+		// From here on the vertex is not needed, only where it is.
+		let brought = cam_trace_rays(pos, vx.fn_v, vx.bias, hit_tri, hit_at.xy, gathered.count, goes_on, own);
+		if (more) {
+			// The next turn shades the same hit again and goes on with the lights after these.
+			cam_hold_ray(0u, CamRay(vec3<f32>(0.0, 0.0, 1.0), 0.0, brought.direct, CAM_RAY_OPEN, cam_pack(cam_share(brought.direct_diffuse, brought.direct))));
+			alive = true;
+			continue;
+		}
+		var c = cam_limit(brought.direct, depth > 0u, was_diffused);
+		radiance = radiance + c;
+		if (CAM_GUIDES) {
+			lit_diffuse = lit_diffuse + c * cam_share(brought.direct_diffuse, brought.direct);
+		}
+		if (CAM_ENVIRONMENT) {
+			c = cam_limit(brought.sky, depth > 0u, was_diffused);
+			radiance = radiance + c;
+			if (CAM_GUIDES) {
+				lit_diffuse = lit_diffuse + c * cam_share(brought.sky_diffuse, brought.sky);
 			}
 		}
 		if (at_end) {
-			// DirectOnly still gathers the sky along one direction, if it escapes.
-			if (!cam_occluded(orig, next.dir, start, 1e20, select(CAM_MASK_SHADOW, cam_ray_mask(next.diffuse, next.dir, facing), CAM_RAY_FLAGS))) {
-				var c = throughput * eval_sky(next.dir);
-				if (CAM_ENVIRONMENT) {
-					c = cam_limit(c * cam_environment_weight(pos, next.dir, next.pdf), depth > 0u, diffused);
-				} else {
-					c = cam_limit(c, depth > 0u, diffused || next.diffuse);
-				}
-				radiance = radiance + c;
+			if (brought.last) {
+				radiance = radiance + throughput;
 				if (CAM_GUIDES) {
-					lit_diffuse = lit_diffuse + c * guide_share;
+					lit_diffuse = lit_diffuse + throughput * cam_unpack(guide_share);
 				}
 			}
-			continue;
+		} else if (brought.goes_on) {
+			orig = brought.orig;
+			start = brought.start;
+			depth = depth + 1u;
+			alive = true;
 		}
-		diffused = diffused || next.diffuse;
-		if (throughput.x < 1e-4 && throughput.y < 1e-4 && throughput.z < 1e-4) {
-			continue;
-		}
-		dir = next.dir;
-		if (CAM_RAY_FLAGS) {
-			seen = cam_ray_mask(next.diffuse, dir, facing);
-		}
-		if (CAM_FILTER_GLOSSY) {
-			cam_filter(cam_scatter_pdf(&vx, dir, facing, next.pdf));
-		}
-		bsdf_pdf = next.pdf;
-		depth = depth + 1u;
-		alive = true;
 	}
 
-	if (CAM_ADAPTIVE) {
-		output[film] = vec4<f32>(sum, bitcast<f32>(s | select(0u, 0x80000000u, settled)));
-		output[film + 1u] = vec4<f32>(m2, select(0.0, 1.0, stable));
-	} else {
-		output[film] = vec4<f32>(sum, output[film].w);
+	if (CAM_GUIDES && !CAM_SUMS_IN_FILM) {
+		for (var i = 0u; i < CAM_GUIDE_VEC4S; i = i + 1u) {
+			output[cam_guides_at + i] = output[cam_guides_at + i] + cam_guides[i];
+		}
 	}
-	if (CAM_GUIDES) {
-		output[guides] = g_diffuse;
-		output[guides + 1u] = g_albedo;
-		output[guides + 2u] = g_specular;
-		output[guides + 3u] = g_normal;
+	if (CAM_ADAPTIVE) {
+		output[film].w = bitcast<f32>(s | select(0u, 0x80000000u, settled));
 	}
 }
 `

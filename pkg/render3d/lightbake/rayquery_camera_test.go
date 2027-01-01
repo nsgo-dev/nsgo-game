@@ -247,6 +247,15 @@ func TestRayQueryCameraOptions(t *testing.T) {
 				s.Lights = append(s.Lights, StaticLight{Kind: LightPoint, Position: math3d.Vec3{X: float32(2 * math.Cos(a)), Y: 1.2, Z: float32(2 * math.Sin(a))}, Color: math3d.Vec3One(), Intensity: 0.4, Radius: float32(i%3) * 0.05})
 			}
 		}},
+		{"many_lights_and_a_sky_glossy_rays_see_past_a_box", func(o *CameraRenderOptions) {
+			o.Sampler, o.EnvironmentSampling, o.ClampDirect = CameraSamplerSobol, true, 4
+		}, func(s *Scene) {
+			softSun(s)
+			s.Meshes[1].rays.Hidden = scenemodel.RayGlossy
+			for i := range 6 {
+				s.Lights = append(s.Lights, StaticLight{Kind: LightPoint, Position: math3d.Vec3{X: float32(i)*0.7 - 2, Y: 1.4, Z: 1.5}, Color: math3d.Vec3One(), Intensity: 0.5})
+			}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

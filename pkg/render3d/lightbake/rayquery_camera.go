@@ -36,6 +36,10 @@ const (
 
 	rqCamWorkVec4s = 14
 
+	// rqCamRays is how many rays wait at a path vertex to be traced together, in 24 bytes of workgroup memory each, and rqCamManyRays how many do where the lights may bring more. Of those that do not fit, the vertex brings the rest when it is shaded again. A Radeon RX 6900 XT, whose driver keeps the stacks of the rays it traces in the same memory, renders a simple scene at the same speed with 2 to 4 of them, some 6 % slower with 5 and a fifth slower with 6 or 8, and shading a vertex again costs more than the fifth ray. The sky can take two of them and what the turns before brought one, so there are never fewer than 3.
+	rqCamRays     = 3
+	rqCamManyRays = 5
+
 	// rqCamGuideVec4s is the vec4s of a pixel's film that PassDenoise fills: diffuse light and its squared luminance, diffuse color and hits, the color of the rest and the squared luminance of its light, normal and distance.
 	rqCamGuideVec4s = 4
 
@@ -163,7 +167,9 @@ func (rt *rayTracer) appendCameraMaterials(dst []byte, tex *rqTextureTable) ([]b
 		v4(spec.Color.X, spec.Color.Y, spec.Color.Z, spec.Factor)
 		v4(film.Factor, film.IOR, film.ThicknessMinimum, film.ThicknessMaximum)
 		v4(nonNegativeOrZero(ss.Color[0]), nonNegativeOrZero(ss.Color[1]), nonNegativeOrZero(ss.Color[2]), amount)
-		v4(ss.Radius, m.NormalScale, 0, 0)
+		v4(ss.Radius, m.NormalScale)
+		present := len(dst)
+		u(0, 0)
 		v4(channel(m.AttenuationColor.X), channel(m.AttenuationColor.Y), channel(m.AttenuationColor.Z), absorb)
 		var nm [9]float32
 		if cm != nil {
@@ -171,6 +177,7 @@ func (rt *rayTracer) appendCameraMaterials(dst []byte, tex *rqTextureTable) ([]b
 		}
 		v4(nm[0], nm[1], nm[2], 0, nm[3], nm[4], nm[5], 0, nm[6], nm[7], nm[8], 0)
 
+		var maps uint32
 		for i, slot := range cameraMapSlots(m, cm) {
 			idx := int32(-1)
 			if slot.used != nil {
@@ -197,7 +204,9 @@ func (rt *rayTracer) appendCameraMaterials(dst []byte, tex *rqTextureTable) ([]b
 			}
 			u(uint32(idx), bits)
 			v4(rows[:]...)
+			maps |= 1 << i
 		}
+		binary.LittleEndian.PutUint32(dst[present:], maps)
 	}
 	return dst, f, nil
 }
@@ -371,6 +380,17 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 	defer sc.Close()
 	m := sc.camera
 	f.layered, f.normalMaps, f.triplanar, f.glass, f.alphaTest = m.layered, m.normalMaps, m.triplanar, m.glass, sc.hasAlphaMasks
+	rays := int(sc.numLights)
+	if sc.numEmissives > 0 {
+		rays++
+	}
+	if f.sky {
+		rays++
+	}
+	if f.splitSky {
+		rays++
+	}
+	f.manyRays, f.moreRays = rays > rqCamRays, rays > rqCamManyRays
 
 	film := make([]byte, pixels*stride)
 	if f.planned {

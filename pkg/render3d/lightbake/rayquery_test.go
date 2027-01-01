@@ -4,6 +4,8 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,6 +149,36 @@ func TestRayQueryWGSLCompile(t *testing.T) {
 				t.Fatalf("CompileWGSL(%s): %v", tc.name, err)
 			}
 		})
+	}
+}
+
+// TestRayQueryCameraShaderHasOneCopy counts how often the camera shader's largest functions are in it once every call is inlined, as AMD's driver does before it optimizes: a second copy of the lobes or a few more ray queries cost it seconds, and when the registers run out it compiles everything again.
+func TestRayQueryCameraShaderHasOneCopy(t *testing.T) {
+	src := regexp.MustCompile(`//.*`).ReplaceAllString(rqCameraFeatures{}.wgsl(), "")
+	bodies := map[string]string{}
+	for _, f := range strings.Split(src, "\nfn ")[1:] {
+		name, body, _ := strings.Cut(f, "(")
+		bodies[name], _, _ = strings.Cut(body, "\n}")
+	}
+	call := regexp.MustCompile(`\b(\w+)\(`)
+	copies := map[string]int{}
+	var inline func(name string)
+	inline = func(name string) {
+		copies[name]++
+		for _, c := range call.FindAllStringSubmatch(bodies[name], -1) {
+			if _, ok := bodies[c[1]]; ok || c[1] == "rayQueryInitialize" {
+				inline(c[1])
+			}
+		}
+	}
+	inline("render_camera_full")
+	for name, most := range map[string]int{
+		"cam_eval_cos": 1, "cam_pdf": 1, "cam_scatter": 1, "cam_shade": 1, "cam_read_maps": 1, "cam_emissive_toward": 1,
+		"rayQueryInitialize": 3,
+	} {
+		if n := copies[name]; n == 0 || n > most {
+			t.Errorf("%s is in the shader %d times, want 1 to %d", name, n, most)
+		}
 	}
 }
 

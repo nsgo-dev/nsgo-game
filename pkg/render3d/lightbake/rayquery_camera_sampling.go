@@ -52,15 +52,11 @@ func packRQEnvironment(sky []byte, e *environmentSampler) ([]byte, rqEnvironment
 	return sky, at
 }
 
-// rqSobolRandomWGSL replaces rqRandomWGSL where the camera shader draws its paths' choices from the Sobol sequence, as texelRNG does: cam_open makes the next numbers come from a set of the sequence.
+// rqSobolRandomWGSL draws the choices of the camera shader's paths from the Sobol sequence, as texelRNG does.
 const rqSobolRandomWGSL = `
 var<private> cam_sobol_pixel: u32;  // the pixel's scramble key
 var<private> cam_sobol_sample: u32;
 var<private> cam_sobol_vertex: u32; // the camera is 0
-var<private> cam_sobol_seed: u32;   // of the open set
-var<private> cam_sobol_index: u32;  // the sample's place in the open set
-var<private> cam_sobol_dim: u32;
-var<private> cam_sobol_left: u32;   // numbers the open set still gives
 
 fn cam_owen_scramble(value: u32, seed: u32) -> u32 {
 	var v = reverseBits(value);
@@ -72,20 +68,18 @@ fn cam_owen_scramble(value: u32, seed: u32) -> u32 {
 	return reverseBits(v);
 }
 
-fn cam_sobol(index: u32, dim: u32) -> u32 {
-	if (dim == 0u) {
-		return reverseBits(index);
-	}
-	if (dim == 1u) {
-		// Pascal's triangle modulo 2, a Kronecker power.
-		var x = index;
-		x = x ^ ((x >> 1u) & 0x55555555u);
-		x = x ^ ((x >> 2u) & 0x33333333u);
-		x = x ^ ((x >> 4u) & 0x0f0f0f0fu);
-		x = x ^ ((x >> 8u) & 0x00ff00ffu);
-		x = x ^ (x >> 16u);
-		return reverseBits(x);
-	}
+// cam_sobol_second is the sequence's second dimension: Pascal's triangle modulo 2, a Kronecker power.
+fn cam_sobol_second(index: u32) -> u32 {
+	var x = index;
+	x = x ^ ((x >> 1u) & 0x55555555u);
+	x = x ^ ((x >> 2u) & 0x33333333u);
+	x = x ^ ((x >> 4u) & 0x0f0f0f0fu);
+	x = x ^ ((x >> 8u) & 0x00ff00ffu);
+	x = x ^ (x >> 16u);
+	return reverseBits(x);
+}
+
+fn cam_sobol_third(index: u32) -> u32 {
 	var a = 0x80000000u;
 	var b = 0xc0000000u;
 	var r = 0u;
@@ -104,34 +98,31 @@ fn cam_sobol_start(seed: u32, pixel: u32, sample: u32) {
 	cam_sobol_pixel = rng_init(seed ^ 0x9216d5d9u, pixel, 0u);
 	cam_sobol_sample = sample;
 	cam_sobol_vertex = 0u;
-	cam_sobol_left = 0u;
 }
 
 fn cam_vertex(n: u32) {
 	cam_sobol_vertex = n;
-	cam_sobol_left = 0u;
 }
 
-fn cam_open(set_index: u32, n: u32) {
-	cam_sobol_left = 0u;
-	if (cam_sobol_vertex > CAM_SOBOL_VERTICES) {
-		return;
+// cam_draw returns n uniform numbers, at most 3, from a set of the sequence, or random ones for CAM_SET_NONE and after the vertices the sequence covers.
+fn cam_draw(set_index: u32, n: u32, state: ptr<function, u32>) -> vec3<f32> {
+	if (n == 0u) {
+		return vec3<f32>(0.0);
 	}
-	cam_sobol_left = n;
-	cam_sobol_seed = rng_mix(rng_mix(cam_sobol_pixel ^ set_index) + cam_sobol_vertex);
-	cam_sobol_index = cam_owen_scramble(cam_sobol_sample, cam_sobol_seed);
-	// Three numbers are a choice and then a point, which takes the sequence's best spread pair of dimensions, the first two.
-	cam_sobol_dim = select(0u, 2u, n == 3u);
-}
-
-fn rng_f32(state: ptr<function, u32>) -> f32 {
-	if (cam_sobol_left == 0u) {
-		return f32(rng_next(state) >> 8u) * (1.0 / 16777216.0);
+	if (set_index == CAM_SET_NONE || cam_sobol_vertex > CAM_SOBOL_VERTICES) {
+		return cam_random(n, state);
 	}
-	let v = cam_owen_scramble(cam_sobol(cam_sobol_index, cam_sobol_dim), rng_mix(cam_sobol_seed + cam_sobol_dim + 1u));
-	cam_sobol_dim = select(cam_sobol_dim + 1u, 0u, cam_sobol_dim == 2u);
-	cam_sobol_left = cam_sobol_left - 1u;
-	return f32(v >> 8u) * (1.0 / 16777216.0);
+	let seed = rng_mix(rng_mix(cam_sobol_pixel ^ set_index) + cam_sobol_vertex);
+	let index = cam_owen_scramble(cam_sobol_sample, seed);
+	var v = vec3<u32>(cam_owen_scramble(reverseBits(index), rng_mix(seed + 1u)), 0u, 0u);
+	if (n > 1u) {
+		v.y = cam_owen_scramble(cam_sobol_second(index), rng_mix(seed + 2u));
+	}
+	if (n == 3u) {
+		// Three numbers are a choice and then a point, which takes the sequence's best spread pair of dimensions, the first two.
+		v = vec3<u32>(cam_owen_scramble(cam_sobol_third(index), rng_mix(seed + 3u)), v.x, v.y);
+	}
+	return vec3<f32>(v >> vec3<u32>(8u)) * (1.0 / 16777216.0);
 }
 `
 
@@ -143,7 +134,26 @@ fn cam_sobol_start(seed: u32, pixel: u32, sample: u32) {
 fn cam_vertex(n: u32) {
 }
 
-fn cam_open(set_index: u32, n: u32) {
+fn cam_draw(set_index: u32, n: u32, state: ptr<function, u32>) -> vec3<f32> {
+	return cam_random(n, state);
+}
+`
+
+// rqCameraRandomWGSL draws the camera shader's random numbers.
+const rqCameraRandomWGSL = `
+// cam_random returns n independent uniform numbers, at most 3.
+fn cam_random(n: u32, state: ptr<function, u32>) -> vec3<f32> {
+	var u = vec3<f32>(0.0);
+	if (n > 0u) {
+		u.x = rng_f32(state);
+	}
+	if (n > 1u) {
+		u.y = rng_f32(state);
+	}
+	if (n > 2u) {
+		u.z = rng_f32(state);
+	}
+	return u;
 }
 `
 
@@ -272,12 +282,11 @@ fn cam_environment_pdf(pos: vec3<f32>, dir: vec3<f32>) -> f32 {
 }
 
 // cam_environment_sample is environmentSampler.sample: a direction and its density, 0 where it found none.
-fn cam_environment_sample(pos: vec3<f32>, rng: ptr<function, u32>) -> vec4<f32> {
+fn cam_environment_sample(pos: vec3<f32>, u: vec3<f32>) -> vec4<f32> {
 	let e = bitcast<vec4<u32>>(work[CAM_WORK_ENVIRONMENT]);
-	cam_open(CAM_SET_ENVIRONMENT, 3u);
-	var choice = rng_f32(rng);
-	let u1 = rng_f32(rng);
-	let u2 = rng_f32(rng);
+	var choice = u.x;
+	var dir = vec3<f32>(0.0);
+	var found = false;
 	if (CAM_PORTALS) {
 		var facing = 0u;
 		for (var i = 0u; i < e.w; i = i + 1u) {
@@ -298,18 +307,21 @@ fn cam_environment_sample(pos: vec3<f32>, rng: ptr<function, u32>) -> vec4<f32> 
 				if (pick == 0u) {
 					let right = sky_cube[p + 2u];
 					let up = sky_cube[p + 3u];
-					let at = area_point(2.0 * u1 - 1.0, 2.0 * u2 - 1.0, 0.5 * vec2<f32>(sky_cube[p + 1u].w, right.w), up.w > 0.5);
-					let dir = normalize(sky_cube[p].xyz + right.xyz * at.x + up.xyz * at.y - pos);
-					return vec4<f32>(dir, cam_environment_pdf(pos, dir));
+					let at = area_point(2.0 * u.y - 1.0, 2.0 * u.z - 1.0, 0.5 * vec2<f32>(sky_cube[p + 1u].w, right.w), up.w > 0.5);
+					dir = normalize(sky_cube[p].xyz + right.xyz * at.x + up.xyz * at.y - pos);
+					found = true;
+					break;
 				}
 				pick = pick - 1u;
 			}
 		}
 	}
-	if (e.x == 0u) {
-		return vec4<f32>(0.0);
+	if (!found) {
+		if (e.x == 0u) {
+			return vec4<f32>(0.0);
+		}
+		dir = cam_sky_bright(u.y, u.z);
 	}
-	let dir = cam_sky_bright(u1, u2);
 	return vec4<f32>(dir, cam_environment_pdf(pos, dir));
 }
 
@@ -321,55 +333,15 @@ fn cam_environment_weight(pos: vec3<f32>, dir: vec3<f32>, bsdf_pdf: f32) -> f32 
 	return cam_power_heuristic(bsdf_pdf, cam_environment_pdf(pos, dir));
 }
 
-// cam_diffuse_rays is the part of f, the light s reflects from l, whose lobes send diffuse rays; see seenLobes.
-fn cam_diffuse_rays(s: ptr<function, CamVertex>, l: vec3<f32>, f: vec3<f32>) -> vec3<f32> {
+// cam_diffuse_rays is the part of f, the light s reflects from l, whose lobes send diffuse rays, where pdf is the density of all of them, as cam_pdf returned it last; see seenLobes.
+fn cam_diffuse_rays(s: ptr<function, CamVertex>, l: vec3<f32>, f: vec3<f32>, pdf: f32) -> vec3<f32> {
 	if (CAM_NORMAL_MAPS && (*s).micro) {
 		return (*s).shown_diffuse;
 	}
-	let pdf = cam_pdf(s, l);
 	if (!(pdf > 0.0)) {
 		return f;
 	}
-	let ndotl = dot((*s).n, l);
-	var lobe = (*s).pr.diffuse * max(ndotl, 0.0) * RQ_INV_PI;
-	if (CAM_LAYERED && (*s).pr.sub > 0.0) {
-		lobe = lobe + (*s).pr.sub * material_subsurface_term(ndotl, (*s).ss_wrap) * RQ_INV_PI;
-	}
-	return f * min(lobe / pdf, 1.0);
-}
-
-// cam_environment_light is environmentLight.
-fn cam_environment_light(pos: vec3<f32>, s: ptr<function, CamVertex>, at_end: bool, rng: ptr<function, u32>) -> vec3<f32> {
-	let d = cam_environment_sample(pos, rng);
-	if (!(d.w > 0.0) || !cam_finite(d.w) || !cam_catches(s, d.xyz)) {
-		return vec3<f32>(0.0);
-	}
-	var f = cam_eval_cos(s, d.xyz, false, rng);
-	if (!(f.x > 0.0 || f.y > 0.0 || f.z > 0.0)) {
-		return vec3<f32>(0.0);
-	}
-	if (CAM_GUIDES) {
-		(*s).sky_share = cam_share((*s).shown_diffuse, f);
-	}
-	let ray = cam_start(s, pos, d.xyz, 1e20);
-	if (!ray.ok) {
-		return vec3<f32>(0.0);
-	}
-	// The sky counts where the path's own next ray would reach it.
-	if (CAM_SPLIT_SKY) {
-		let diffuse = cam_diffuse_rays(s, d.xyz, f);
-		let glossy = max(f - diffuse, vec3<f32>(0.0));
-		f = vec3<f32>(0.0);
-		if (!cam_occluded(ray.orig, ray.dir, ray.start, 1e20, CAM_MASK_DIFFUSE)) {
-			f = diffuse;
-		}
-		if (!cam_occluded(ray.orig, ray.dir, ray.start, 1e20, CAM_MASK_GLOSSY)) {
-			f = f + glossy;
-		}
-	} else if (cam_occluded(ray.orig, ray.dir, ray.start, 1e20, select(select(CAM_MASK_CAMERA, CAM_MASK_SHADOW, at_end), CAM_MASK_DIFFUSE, CAM_RAY_FLAGS))) {
-		return vec3<f32>(0.0);
-	}
-	return f * eval_sky(d.xyz) * ((*s).occlusion * cam_power_heuristic(d.w, cam_pdf(s, d.xyz)) / d.w);
+	return f * min((*s).diffuse_pdf / pdf, 1.0);
 }
 `
 
@@ -441,25 +413,18 @@ fn cam_refraction_pdf(n_in: vec3<f32>, v: vec3<f32>, l: vec3<f32>, alpha: f32, e
 }
 
 // cam_scatter_pdf is scatterPdf.
-fn cam_scatter_pdf(s: ptr<function, CamVertex>, l: vec3<f32>, facing: vec3<f32>, pdf: f32) -> f32 {
-	if (pdf > 0.0) {
-		return pdf;
+fn cam_scatter_pdf(s: ptr<function, CamVertex>, facing: vec3<f32>, next: CamScatter) -> f32 {
+	if (next.pdf > 0.0) {
+		return next.pdf;
 	}
-	let micro = CAM_NORMAL_MAPS && (*s).micro;
-	if (dot(l, facing) < 0.0) {
+	if (dot(next.dir, facing) < 0.0) {
 		var n = (*s).n;
-		if (micro) {
-			n = (*s).wp;
+		if (CAM_NORMAL_MAPS && (*s).micro) {
+			n = (*s).facet.xyz;
 		}
-		return (*s).pr.trans * cam_refraction_pdf(n, (*s).v, l, (*s).alpha, cam_effective_ior((*s).ior), false);
+		return cam_probs(s, dot(n, (*s).v)).trans * cam_refraction_pdf(n, (*s).v, next.dir, (*s).alpha, cam_effective_ior(bitcast<f32>(materials_aux[(*s).material].y)), false);
 	}
-	if (micro) {
-		let p = cam_micro_pdf(s, l);
-		if (p > 0.0) {
-			return p;
-		}
-	}
-	return 1e30;
+	return next.spread;
 }
 
 // cam_leave_solid_pdf is the density pathState.leaveSolid counts.

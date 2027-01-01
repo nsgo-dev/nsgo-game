@@ -1273,12 +1273,6 @@ func rqReadBuffer(dev *gpu.Device, wait func(), lastErr func() error, buf *gpu.B
 
 // --- Shared Portable WGSL RayQuery Path-Tracing Core ---
 
-// rqRandomWGSL draws a uniform number in [0, 1), and is the part of rqCommonWGSL the camera shader replaces to draw from a Sobol sequence.
-const rqRandomWGSL = `fn rng_f32(state: ptr<function, u32>) -> f32 {
-	return f32(rng_next(state) >> 8u) * (1.0 / 16777216.0);
-}
-`
-
 const rqCommonWGSL = `enable wgpu_ray_query;
 
 const RQ_PI: f32 = 3.141592653589793;
@@ -1402,7 +1396,10 @@ fn rng_next(state: ptr<function, u32>) -> u32 {
 	return (word >> 22u) ^ word;
 }
 
-` + rqRandomWGSL + `
+fn rng_f32(state: ptr<function, u32>) -> f32 {
+	return f32(rng_next(state) >> 8u) * (1.0 / 16777216.0);
+}
+
 fn wrap_texel_idx(idx_f: f32, n_u: u32, mode: u32) -> u32 {
 	let n_f = f32(n_u);
 	if (mode == 1u) {
@@ -1941,12 +1938,20 @@ fn rq_edge(tri: RQTri, pos: vec3<f32>, bary: vec2<f32>, ng: vec3<f32>, fn_v: vec
 		return e;
 	}
 	e.curved = true;
-	let side = select(1.0, -1.0, dot(fn_v, face) < 0.0);
+	e.lift = rq_lift(tri, pos, bary, fn_v);
+	return e;
+}
+
+// rq_lift is the lift of a curved edge.
+fn rq_lift(tri: RQTri, pos: vec3<f32>, bary: vec2<f32>, fn_v: vec3<f32>) -> vec3<f32> {
+	let n0 = safe_norm(tri.n0_u1.xyz, vec3<f32>(0.0));
+	let n1 = safe_norm(tri.n1_v1.xyz, vec3<f32>(0.0));
+	let n2 = safe_norm(tri.n2_u2.xyz, vec3<f32>(0.0));
+	let side = select(1.0, -1.0, dot(fn_v, tri.fn_v2.xyz) < 0.0);
 	let d = pos - tri.v0_u0.xyz;
 	let below = max(vec3<f32>(dot(d, n0), dot(d - tri.e1_v0.xyz, n1), dot(d - tri.e2_area.xyz, n2)) * -side, vec3<f32>(0.0));
 	let w = below * max(vec3<f32>(1.0 - bary.x - bary.y, bary.x, bary.y), vec3<f32>(0.0));
-	e.lift = (n0 * w.x + n1 * w.y + n2 * w.z) * side;
-	return e;
+	return (n0 * w.x + n1 * w.y + n2 * w.z) * side;
 }
 
 // rq_over is terminator.over.
@@ -2160,10 +2165,8 @@ fn view_sphere_light(l: RQLight, pos: vec3<f32>) -> SphereView {
 }
 
 // sample_sphere_light is sampleSphereLight: a direction uniform over the cone the sphere of point or spot light l fills, or over all directions from inside it.
-fn sample_sphere_light(l: RQLight, pos: vec3<f32>, rng: ptr<function, u32>) -> ShapedSample {
+fn sample_sphere_light(l: RQLight, pos: vec3<f32>, u1: f32, u2: f32) -> ShapedSample {
 	var res: ShapedSample;
-	let u1 = rng_f32(rng);
-	let u2 = rng_f32(rng);
 	let view = view_sphere_light(l, pos);
 	if (!view.lit) {
 		return res;
@@ -2190,10 +2193,8 @@ fn sample_sphere_light(l: RQLight, pos: vec3<f32>, rng: ptr<function, u32>) -> S
 }
 
 // sample_spread_light is sampleSpreadLight: a point of area light l uniform over the part its narrowed spread lets pos see.
-fn sample_spread_light(l: RQLight, pos: vec3<f32>, rng: ptr<function, u32>) -> ShapedSample {
+fn sample_spread_light(l: RQLight, pos: vec3<f32>, u: f32, v: f32) -> ShapedSample {
 	var res: ShapedSample;
-	let u = rng_f32(rng);
-	let v = rng_f32(rng);
 	let w = l.spot_area.z;
 	let h = l.spot_area.w;
 	let dir = l.dir_intensity.xyz;
@@ -2312,10 +2313,12 @@ fn sample_area_lights(pos: vec3<f32>, n: vec3<f32>, fn_v: vec3<f32>, bias: f32, 
 		let is_sphere = (kind == 1u || kind == 2u) && l.spot_area.w > 0.0;
 		if (is_sphere || (kind == 3u && l.cookie_meta.z > 0.0)) {
 			var s: ShapedSample;
+			let u1 = rng_f32(rng);
+			let u2 = rng_f32(rng);
 			if (is_sphere) {
-				s = sample_sphere_light(l, pos, rng);
+				s = sample_sphere_light(l, pos, u1, u2);
 			} else {
-				s = sample_spread_light(l, pos, rng);
+				s = sample_spread_light(l, pos, u1, u2);
 			}
 			let cos_surf = dot(n, s.to_light);
 			if (cos_surf <= 0.0 || !(s.weight.x > 0.0 || s.weight.y > 0.0 || s.weight.z > 0.0)) {
