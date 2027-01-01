@@ -224,13 +224,13 @@ func refComputeNormals(pos []math3d.Vec3, geo []uint32) []math3d.Vec3 {
 	normals := make([]math3d.Vec3, len(pos))
 	for t := 0; t < len(geo); t += 3 {
 		a, b, c := geo[t], geo[t+1], geo[t+2]
-		n := pos[b].Sub(pos[a]).Cross(pos[c].Sub(pos[a]))
+		n := triNormal(pos[a], pos[b], pos[c])
 		normals[a] = normals[a].Add(n)
 		normals[b] = normals[b].Add(n)
 		normals[c] = normals[c].Add(n)
 	}
 	for i := range normals {
-		normals[i] = normals[i].Norm()
+		normals[i] = unit(normals[i])
 	}
 	return normals
 }
@@ -374,14 +374,14 @@ func refSubdivideStep(s refSurf) refSurf {
 		switch {
 		case creases[v] == 2:
 			n0, n1 := s.pos[creaseNb[v][0]], s.pos[creaseNb[v][1]]
-			if n0.Sub(p).Norm().Dot(n1.Sub(p).Norm()) > subdivideCornerCos {
+			if dot(unit(n0.Sub(p)), unit(n1.Sub(p))) > subdivideCornerCos {
 				next.pos[v] = p
 				if hasSkin {
 					next.skin[v] = s.skin[v]
 				}
 				continue
 			}
-			next.pos[v] = p.Scale(0.75).Add(n0.Add(n1).Scale(0.125))
+			next.pos[v] = blend(p, 0.75, n0.Add(n1), 0.125)
 			if hasSkin {
 				acc.reset()
 				acc.add(s.skin[v], 0.75)
@@ -396,13 +396,12 @@ func refSubdivideStep(s refSurf) refSurf {
 			}
 		default:
 			k := float64(valence[v])
-			c := 0.375 + 0.25*math.Cos(2*math.Pi/k)
-			beta64 := (0.625 - c*c) / k
+			beta64 := loopBeta(k)
 			beta := float32(beta64)
-			next.pos[v] = p.Scale(1 - float32(k)*beta).Add(sum[v].Scale(beta))
+			next.pos[v] = blend(p, 1-float32(float32(k)*beta), sum[v], beta)
 			if hasSkin {
 				acc.reset()
-				acc.add(s.skin[v], 1-k*beta64)
+				acc.add(s.skin[v], 1-float64(k*beta64))
 				for _, nb := range nbs[v] {
 					acc.add(s.skin[nb], beta64)
 				}
@@ -414,7 +413,7 @@ func refSubdivideStep(s refSurf) refSurf {
 		a, b := s.pos[info.e.a], s.pos[info.e.b]
 		if info.faces == 2 && info.e.a != info.e.b {
 			o0, o1 := s.pos[info.opp[0]], s.pos[info.opp[1]]
-			next.pos = append(next.pos, a.Add(b).Scale(0.375).Add(o0.Add(o1).Scale(0.125)))
+			next.pos = append(next.pos, blend(a.Add(b), 0.375, o0.Add(o1), 0.125))
 			if hasSkin {
 				acc.reset()
 				acc.add(s.skin[info.e.a], 0.375)
@@ -677,6 +676,14 @@ func TestSubdivideBitExactParity(t *testing.T) {
 				t.Fatal("Subdivide mutated input slices")
 			}
 		})
+	}
+}
+
+// TestSubdivideSameOnEveryArchitecture holds the result to one hash for amd64 and arm64, as a fused multiply-add anywhere in the subdivision changes it on arm64.
+func TestSubdivideSameOnEveryArchitecture(t *testing.T) {
+	const want = "2acf48f6c80b1e62"
+	if got := hashOutput(Subdivide(makeTriangleSoup(12, 40, true), 2))[:16]; got != want {
+		t.Errorf("hash %s, want %s", got, want)
 	}
 }
 

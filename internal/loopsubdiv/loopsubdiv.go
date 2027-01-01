@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -141,16 +142,53 @@ func putSubdivScratch(sc *subdivScratch) {
 	}
 }
 
-// loopBetaTable holds precomputed Loop subdivision interior vertex weights
-// beta(k) = (5/8 - (3/8 + 1/4*cos(2*pi/k))^2) / k for common valences 1..63.
+// loopBetaTable holds loopBeta for the common valences 1..63.
 var loopBetaTable [64]float64
 
 func init() {
 	for k := 1; k < len(loopBetaTable); k++ {
-		kf := float64(k)
-		c := 0.375 + 0.25*math.Cos(2*math.Pi/kf)
-		loopBetaTable[k] = (0.625 - c*c) / kf
+		loopBetaTable[k] = loopBeta(float64(k))
 	}
+}
+
+// loopBeta is Loop's weight of each neighbor of an interior vertex with k of them, (5/8 - (3/8 + 1/4*cos(2*pi/k))^2) / k.
+func loopBeta(k float64) float64 {
+	c := 0.375 + float64(0.25*detmath.Cos(2*math.Pi/k))
+	return (0.625 - float64(c*c)) / k
+}
+
+// The vector helpers below round every product before it is added. On arm64 the compiler otherwise fuses a product into the addition that uses it, and which products it fuses depends on the code around them, so the same mesh subdivided on another architecture, or by other code computing the same formula, differed in the last bit.
+
+// blend returns a*wa + b*wb.
+func blend(a math3d.Vec3, wa float32, b math3d.Vec3, wb float32) math3d.Vec3 {
+	return math3d.Vec3{
+		X: float32(a.X*wa) + float32(b.X*wb),
+		Y: float32(a.Y*wa) + float32(b.Y*wb),
+		Z: float32(a.Z*wa) + float32(b.Z*wb),
+	}
+}
+
+// triNormal returns the cross product of the triangle's edges from a, whose length is twice its area.
+func triNormal(a, b, c math3d.Vec3) math3d.Vec3 {
+	u, v := b.Sub(a), c.Sub(a)
+	return math3d.Vec3{
+		X: float32(u.Y*v.Z) - float32(u.Z*v.Y),
+		Y: float32(u.Z*v.X) - float32(u.X*v.Z),
+		Z: float32(u.X*v.Y) - float32(u.Y*v.X),
+	}
+}
+
+func dot(a, b math3d.Vec3) float32 {
+	return float32(a.X*b.X) + float32(a.Y*b.Y) + float32(a.Z*b.Z)
+}
+
+// unit returns v at length 1, or the zero vector if v has zero length.
+func unit(v math3d.Vec3) math3d.Vec3 {
+	l := float32(math.Sqrt(float64(dot(v, v))))
+	if l == 0 {
+		return math3d.Vec3{}
+	}
+	return v.Scale(1 / l)
 }
 
 func resizeZero[T any](buf *[]T, n int) []T {
@@ -355,7 +393,7 @@ func (a *skinAccum) add(inf skinInfluence, scale float64) {
 		return
 	}
 	w, t := a.w, a.t
-	if v := float64(inf.weights.X) * scale; v > 0 {
+	if v := float64(float64(inf.weights.X) * scale); v > 0 {
 		j := inf.joints[0]
 		if w[j] == 0 {
 			t[a.count] = j
@@ -363,7 +401,7 @@ func (a *skinAccum) add(inf skinInfluence, scale float64) {
 		}
 		w[j] += v
 	}
-	if v := float64(inf.weights.Y) * scale; v > 0 {
+	if v := float64(float64(inf.weights.Y) * scale); v > 0 {
 		j := inf.joints[1]
 		if w[j] == 0 {
 			t[a.count] = j
@@ -371,7 +409,7 @@ func (a *skinAccum) add(inf skinInfluence, scale float64) {
 		}
 		w[j] += v
 	}
-	if v := float64(inf.weights.Z) * scale; v > 0 {
+	if v := float64(float64(inf.weights.Z) * scale); v > 0 {
 		j := inf.joints[2]
 		if w[j] == 0 {
 			t[a.count] = j
@@ -379,7 +417,7 @@ func (a *skinAccum) add(inf skinInfluence, scale float64) {
 		}
 		w[j] += v
 	}
-	if v := float64(inf.weights.W) * scale; v > 0 {
+	if v := float64(float64(inf.weights.W) * scale); v > 0 {
 		j := inf.joints[3]
 		if w[j] == 0 {
 			t[a.count] = j
@@ -790,7 +828,7 @@ func (s loopSurface) subdivideTopology(sc *subdivScratch, dstSlot int, directOut
 		switch {
 		case creases[v] == 2:
 			n0, n1 := s.pos[creaseNb[v][0]], s.pos[creaseNb[v][1]]
-			if n0.Sub(p).Norm().Dot(n1.Sub(p).Norm()) > subdivideCornerCos {
+			if dot(unit(n0.Sub(p)), unit(n1.Sub(p))) > subdivideCornerCos {
 				nextPos[v] = p
 				if hasSkin {
 					sk := s.skin[v]
@@ -802,7 +840,7 @@ func (s loopSurface) subdivideTopology(sc *subdivScratch, dstSlot int, directOut
 				}
 				continue
 			}
-			nextPos[v] = p.Scale(0.75).Add(n0.Add(n1).Scale(0.125))
+			nextPos[v] = blend(p, 0.75, n0.Add(n1), 0.125)
 			if hasSkin {
 				acc.reset()
 				acc.add(s.skin[v], 0.75)
@@ -832,14 +870,13 @@ func (s loopSurface) subdivideTopology(sc *subdivScratch, dstSlot int, directOut
 			if int(kv) < len(loopBetaTable) {
 				beta64 = loopBetaTable[kv]
 			} else {
-				c := 0.375 + 0.25*math.Cos(2*math.Pi/k)
-				beta64 = (0.625 - c*c) / k
+				beta64 = loopBeta(k)
 			}
 			beta := float32(beta64)
-			nextPos[v] = p.Scale(1 - float32(k)*beta).Add(sum[v].Scale(beta))
+			nextPos[v] = blend(p, 1-float32(float32(k)*beta), sum[v], beta)
 			if hasSkin {
 				acc.reset()
-				acc.add(s.skin[v], 1-k*beta64)
+				acc.add(s.skin[v], 1-float64(k*beta64))
 				for _, nb := range nbVerts[nbOff[v]:nbOff[v+1]] {
 					acc.add(s.skin[nb], beta64)
 				}
@@ -859,7 +896,7 @@ func (s loopSurface) subdivideTopology(sc *subdivScratch, dstSlot int, directOut
 		dst := nv + ei
 		if info.opp1 < edgeMultiFace && info.e.a != info.e.b {
 			o0, o1 := s.pos[info.opp0], s.pos[info.opp1]
-			nextPos[dst] = a.Add(b).Scale(0.375).Add(o0.Add(o1).Scale(0.125))
+			nextPos[dst] = blend(a.Add(b), 0.375, o0.Add(o1), 0.125)
 			if hasSkin {
 				acc.reset()
 				acc.add(s.skin[info.e.a], 0.375)
@@ -934,14 +971,14 @@ func accumulateSubdivNormals(normals, pos []math3d.Vec3, geo, triEdges []uint32,
 		tris := [4][3]uint32{{a, ab, ca}, {ab, b, bc}, {ca, bc, c}, {ab, bc, ca}}
 		for _, tri := range tris {
 			i0, i1, i2 := tri[0], tri[1], tri[2]
-			n := pos[i1].Sub(pos[i0]).Cross(pos[i2].Sub(pos[i0]))
+			n := triNormal(pos[i0], pos[i1], pos[i2])
 			normals[i0] = normals[i0].Add(n)
 			normals[i1] = normals[i1].Add(n)
 			normals[i2] = normals[i2].Add(n)
 		}
 	}
 	for i := range normals {
-		normals[i] = normals[i].Norm()
+		normals[i] = unit(normals[i])
 	}
 }
 
@@ -1436,13 +1473,13 @@ func (s loopSurface) buildMesh(sc *subdivScratch) Output {
 	}
 	for t := 0; t < len(s.geo); t += 3 {
 		a, b, c := s.geo[t], s.geo[t+1], s.geo[t+2]
-		n := s.pos[b].Sub(s.pos[a]).Cross(s.pos[c].Sub(s.pos[a]))
+		n := triNormal(s.pos[a], s.pos[b], s.pos[c])
 		normals[a] = normals[a].Add(n)
 		normals[b] = normals[b].Add(n)
 		normals[c] = normals[c].Add(n)
 	}
 	for i := range normals {
-		normals[i] = normals[i].Norm()
+		normals[i] = unit(normals[i])
 	}
 
 	hasSkin := len(s.skin) > 0
