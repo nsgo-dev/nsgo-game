@@ -1,8 +1,8 @@
 name: CI
 
-# The checks every pull request and every push to main runs, one check per system except on Linux: Test (Linux) checks the agent notes and stands for three jobs side by side, which run the root module's tests in two parts, and the tools module's tests, the Postgres stores, the TypeScript wire codecs, the input recordings and every template; Vet (Linux) vets every target but iOS; Check (Linux) checks formatting and generated files and runs staticcheck, nilness, govulncheck and the exported API comparison; Examples (Linux) tests and checks the examples the change can affect and builds what ships from them; Test (Windows) runs the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
+# The checks every pull request and every push to main runs, one check per system except on Linux: Test (Linux) checks the agent notes and stands for three jobs side by side, which run the root module's tests in two parts, and the tools module's tests, the Postgres stores, the TypeScript wire codecs, the input recordings and every template; Vet (Linux) vets every target but iOS; Check (Linux) checks formatting and generated files and runs staticcheck, nilness, govulncheck and the exported API comparison; Examples (Linux) tests and checks the examples the change can affect and builds what ships from them; Test (Windows) stands for jobs side by side that run the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
 #
-# A check here is a whole system's work, in parts that run side by side where that saves minutes, rather than one test or linter: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md and, for the three checks that were Check and examples (Linux), .agents/notes/implemented/process/2027-01-02-check-and-examples-split.md. The Linux and macOS jobs run on Blacksmith's machines (.agents/notes/implemented/process/2027-01-01-linux-and-macos-on-blacksmith.md), which start in seconds and are outside the twenty concurrent jobs (five on macOS) every repository of the organization shares; Test (Windows) takes one of those twenty.
+# A check here is a whole system's work, in parts that run side by side where that saves minutes, rather than one test or linter: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md and, for the three checks that were Check and examples (Linux), .agents/notes/implemented/process/2027-01-02-check-and-examples-split.md. Every job runs on Blacksmith's machines (.agents/notes/implemented/process/2027-01-01-linux-and-macos-on-blacksmith.md, .agents/notes/implemented/process/2027-01-02-windows-on-blacksmith.md), which start in seconds and are outside the twenty concurrent jobs (five on macOS) every repository of the organization shares.
 on:
   push:
     branches:
@@ -717,14 +717,17 @@ jobs:
         if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'fieldmedic') }}
         run: GOFLAGS=-tags=nsgo_noflac,nsgo_noopus go tool nsgo test ./pkg/sound
 
-  windows:
-    name: Test (Windows)
+  # The root module's tests on Windows. A pull request tests here only the packages scope selects (internal/ciscope/windows.go): those whose tests load a changed Go file that can behave differently on Windows (built for only one of Windows and Linux, or importing the file system, processes, the runtime, sockets or NSGo's GPU and system packages), or everything when the toolchain, a dependency, this workflow, an action or the classifier changes; Test (Linux) runs both modules' whole suites on every change. Pushes to main, manual runs and the nightly run test every package, in the two parts Test (Linux) has.
+  windows-packages:
+    name: Test (Windows, ${{ matrix.part }})
     needs: scope
-    if: needs.scope.outputs.full == 'true'
-    # NSGO_WINDOWS_RUNNER (cirun-windows, as in nsgo and headless-kiln) moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's twenty shared runners; unset, it stays on the hosted windows-2025, and fork pull requests get no repository variables.
-    runs-on: ${{ vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || 'windows-2025' }}
-    # Windows runs the suite several times more slowly than Linux, mostly in internal/gamecli and pkg/editor, whose tests run one at a time, and in pkg/scenemodel, whose hardware test compiles every shader variant on Direct3D. Test (Linux) runs both modules' whole suites on every change, so a pull request tests here only the packages scope selects (internal/ciscope/windows.go): those whose tests load a changed Go file that can behave differently on Windows (built for only one of Windows and Linux, or importing the file system, processes, the runtime, sockets or NSGo's GPU and system packages), or everything when the toolchain, a dependency, this workflow, an action or the classifier changes. Pushes to main, manual runs and the nightly run test every package.
-    timeout-minutes: 120
+    if: needs.scope.outputs.full == 'true' && needs.scope.outputs.windows != '[]'
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.scope.outputs.windows_run == '' && '["3D rendering", "other packages"]' || '["changed packages"]') }}
     defaults:
       run:
         shell: bash
@@ -744,12 +747,12 @@ jobs:
           job: windows
       # A pull request runs only the changed packages' tests, which the daily cache serves well enough.
       - name: Build what the tests build
-        if: needs.scope.outputs.windows == '["./..."]' && needs.scope.outputs.windows_run == ''
+        if: matrix.part == 'other packages'
         uses: ./.github/actions/build-what-tests-build
-      # GitHub-hosted windows-2025 runners have no discrete GPU (WARP software adapter), so leave NSGO_REQUIRE_HARDWARE_GPU unset until NSGo supports opt-in software adapters on HardwareRenderer (https://github.com/nsgo-dev/nsgo/issues/5360).
+      # The Windows runners have no discrete GPU (WARP software adapter), so leave NSGO_REQUIRE_HARDWARE_GPU unset until NSGo supports opt-in software adapters on HardwareRenderer (https://github.com/nsgo-dev/nsgo/issues/5360).
       - name: Test
-        if: needs.scope.outputs.windows != '[]'
         env:
+          PART: ${{ matrix.part }}
           GAME_CHECK_ISSUE_LINKS: "1"
           GITHUB_TOKEN: ${{ github.token }}
           NSGO_PARITY_DIFF_DIR: ${{ runner.temp }}/parity-diffs-windows
@@ -761,9 +764,18 @@ jobs:
           df -h || true
           trap 'df -h || true' EXIT
           mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES" | tr -d '\r')
-          if [ -z "$RUN" ]; then
-            echo "Testing ${#packages[@]} pattern(s): ${packages[*]}"
-            go tool nsgo test "${packages[@]}" -- -timeout=60m
+          if [ "$PART" != "changed packages" ]; then
+            # Relative paths, as Windows limits a command line to 32,767 characters.
+            all=$(go list "${packages[@]}" | tr -d '\r' | sed 's|^github.com/nsgo-dev/nsgo-game|.|')
+            rendering='^\./pkg/(render3d|scenemodel)(/|$)'
+            case "$PART" in
+              "3D rendering") mapfile -t part < <(grep -E "$rendering" <<<"$all") ;;
+              *) mapfile -t part < <(grep -vE "$rendering" <<<"$all") ;;
+            esac
+            echo "Testing ${#part[@]} packages"
+            if [ "${#part[@]}" -gt 0 ]; then
+              go tool nsgo test "${part[@]}" -- -timeout=40m
+            fi
             exit
           fi
           # A pull request: build every selected package's tests, run only the changed packages' (the scope job's Narrow step).
@@ -772,15 +784,40 @@ jobs:
           mapfile -t run < <(jq -r '.[]' <<<"$RUN" | tr -d '\r')
           if [ "${#run[@]}" -gt 0 ]; then
             echo "Testing ${#run[@]} changed package(s): ${run[*]}"
-            go tool nsgo test "${run[@]}" -- -timeout=60m
+            go tool nsgo test "${run[@]}" -- -timeout=40m
           fi
       - name: Upload Windows 3D parity diff artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: backend-parity-diffs-windows
+          name: backend-parity-diffs-windows-${{ strategy.job-index }}
           path: ${{ runner.temp }}/parity-diffs-windows
           if-no-files-found: ignore
+
+  # The tools module, a template and the examples on Windows.
+  windows-tools:
+    name: Test (Windows, tools and examples)
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: blacksmith-4vcpu-windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Keep text fixtures in repository line-ending form
+        shell: pwsh
+        run: |
+          git config core.autocrlf false
+          git checkout --force HEAD
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+        with:
+          job: windows
       # gameschema alone has taken over go test's default 10-minute timeout on this runner.
       - name: Test the tools module
         if: ${{ !cancelled() && needs.scope.outputs.windows_tools != '[]' }}
@@ -834,6 +871,22 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
+
+  # Passes only when every part above passed; the root module's part may be skipped when scope selects none of its packages. It keeps the name of the job the parts came from.
+  windows:
+    name: Test (Windows)
+    needs: [scope, windows-packages, windows-tools]
+    if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Check that every part passed
+        env:
+          PACKAGES: ${{ needs.scope.outputs.windows != '[]' && 'success' || 'skipped' }}
+          RESULTS: ${{ needs.windows-packages.result }} ${{ needs.windows-tools.result }}
+        run: |
+          echo "$RESULTS"
+          [ "$RESULTS" = "$PACKAGES success" ]
 
   # The macOS job does only what needs a Mac: vetting iOS, which needs cgo against Xcode's SDKs, the examples on macOS and iOS, versus2d's simulation and the floating-point determinism checks on arm64. The whole suite on macOS runs each night in nightly.yml.
   macos:

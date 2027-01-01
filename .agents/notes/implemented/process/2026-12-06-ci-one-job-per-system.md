@@ -72,7 +72,7 @@ Nothing that ran on a pull request before is dropped; it moved to a job of `ci.y
 ## Consequences
 
 - A code pull request opens seven jobs instead of about a hundred, and about half the runner minutes, so the shared pool runs several pull requests at once instead of queuing each for hours.
-- One job runs longer than any of the shards it replaces: `Test (Windows)` takes about an hour, so a pull request's wall-clock time follows Windows once it has a runner.
+- One job runs longer than any of the shards it replaces: `Test (Windows)` took about an hour, so a run's wall-clock time followed Windows, until it became a check over jobs of its own on 2027-01-02 ([Test (Windows) on Blacksmith, in parts](2027-01-02-windows-on-blacksmith.md)).
 - A failure shows as a failed step inside a system's job rather than as a named check; the step names and `::error::` lines carry what the job names used to.
 - Race conditions, fuzz crashes, benchmark and size regressions and smoke-run failures surface the night after a merge rather than on the pull request; whoever reads the nightly run's failure finds the day's commits in its comparison commit.
 - Branch protection, if added later, can require `Test (Linux)`, `Check and examples (Linux)`, `Test (Windows)` and `Test (macOS)`; on a documentation-only pull request the last three are skipped, which GitHub counts as passing.

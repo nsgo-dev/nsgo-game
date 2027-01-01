@@ -232,7 +232,7 @@ jobs:
             shard: packages 3/4
           - os: windows-2025
             shard: packages 4/4
-    # Linux runs on Blacksmith (matrix.runner); the job's name keeps the system's. NSGO_WINDOWS_RUNNER (cirun-windows) moves the Windows shards to GCP Spot VMs, as in ci.yml; unset, they stay on the hosted windows-2025.
+    # Linux runs on Blacksmith (matrix.runner); the job's name keeps the system's. NSGO_WINDOWS_RUNNER (cirun-windows) moves the Windows shards to GCP Spot VMs; unset, they stay on the hosted windows-2025.
     runs-on: ${{ matrix.os == 'windows-2025' && vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || matrix.runner || matrix.os }}
     # Over the last 5 to 10 releases macOS took at most 88 minutes, Linux 60 and a Windows shard 34.
     timeout-minutes: ${{ matrix.os == 'macos-15' && 120 || matrix.os == 'ubuntu-24.04' && 75 || 50 }}
