@@ -159,6 +159,7 @@ type Assets struct {
 	packedImages         bool
 	maxTexDim            int
 	maxTexDimFor         func(modelPath, imageName string) int
+	maxDecodedBytes      uint64
 
 	primMu                sync.RWMutex
 	primCacheGen          uint64
@@ -212,6 +213,16 @@ func (a *Assets) MaxTextureDimension(maxDim int) *Assets {
 		maxDim = 0
 	}
 	a.maxTexDim = maxDim
+	return a
+}
+
+// MaxDecodedBytes caps the decoded geometry of each glTF model a loads at n bytes, as [gltf.LoadOptions.MaxDecodedBytes] does, and returns a. Zero, the default, keeps [gltf.DefaultMaxDecodedBytes]; raise it for models you trust that are larger, such as a baked simulation with a mesh for every frame.
+//
+// Call it before the first Build. A model a holds already stays loaded.
+func (a *Assets) MaxDecodedBytes(n uint64) *Assets {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.maxDecodedBytes = n
 	return a
 }
 
@@ -385,6 +396,7 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 		a.modelInflight = make(map[string]*modelLoadCall)
 	}
 	a.modelInflight[path] = call
+	maxDecodedBytes := a.maxDecodedBytes
 	a.mu.Unlock()
 
 	var (
@@ -417,7 +429,7 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 		completed = true
 		return nil, err
 	}
-	doc, err = gltf.LoadModelFSWithOptions(a.fsys, path, gltf.LoadOptions{CompactBuffers: true})
+	doc, err = gltf.LoadModelFSWithOptions(a.fsys, path, gltf.LoadOptions{MaxDecodedBytes: maxDecodedBytes, CompactBuffers: true})
 	completed = true
 	if err != nil {
 		return nil, err
