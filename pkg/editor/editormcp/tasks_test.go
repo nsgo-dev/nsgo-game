@@ -37,7 +37,7 @@ func connectTaskClient(t *testing.T, s *editormcp.Server, taskID string) *mcp.Cl
 	if err != nil {
 		t.Fatalf("client Connect(%s): %v", taskID, err)
 	}
-	t.Cleanup(func() { _ = cs.Close() })
+	t.Cleanup(func() { closeClient(s, cs) })
 	return cs
 }
 
@@ -534,8 +534,8 @@ func TestParallelRevertTaskPreservesOtherTasksKeptEditsOverMCP(t *testing.T) {
 	}
 }
 
-// taskRunnerWait bounds each wait on the default task runner's goroutines, which only guards against a hang.
-const taskRunnerWait = 10 * time.Second
+// agentWait bounds each wait for an agent or a task runner, which work on goroutines of their own. It only guards against a hang: a machine busy with other packages can take many times what an idle one does.
+const agentWait = 30 * time.Second
 
 // #1507: Built-in agent tasks run through the default AgentTaskRunner (AgentTaskRunner == nil)
 // with editormcp per-object holds, Needs you permission prompts, and separate TaskReviews/AgentTurns.
@@ -699,7 +699,7 @@ func TestDefaultTaskRunnerBuiltInAgentHoldsPermissionsAndSeparateReviews(t *test
 	if submitErr != nil {
 		t.Fatalf("SubmitTask b1: %v", submitErr)
 	}
-	awaitSettling(t, app, task1Held, taskRunnerWait, "b1 to acquire slime_02")
+	awaitSettling(t, app, task1Held, agentWait, "b1 to acquire slime_02")
 
 	// Submit parallel task 2; it must hold waiting on slime_02 held by b1.
 	app.Post(func() {
@@ -714,11 +714,11 @@ func TestDefaultTaskRunnerBuiltInAgentHoldsPermissionsAndSeparateReviews(t *test
 	if submitErr != nil {
 		t.Fatalf("SubmitTask b2: %v", submitErr)
 	}
-	awaitSettling(t, app, task2Blocked, taskRunnerWait, "b2 to block on slime_02")
+	awaitSettling(t, app, task2Blocked, agentWait, "b2 to block on slime_02")
 
 	// Release task 1 -> both finish as separate Ready to review tasks with distinct reviews and turns.
 	release()
-	app.WaitUntil(taskRunnerWait, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		t1, _ := ed.Task("b1")
 		t2, _ := ed.Task("b2")
 		return t1.State == editor.TaskReadyToReview && t2.State == editor.TaskReadyToReview
@@ -751,14 +751,14 @@ func TestDefaultTaskRunnerBuiltInAgentHoldsPermissionsAndSeparateReviews(t *test
 	if submitErr != nil {
 		t.Fatalf("SubmitTask b-perm: %v", submitErr)
 	}
-	app.WaitUntil(taskRunnerWait, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		tp, _ := ed.Task("b-perm")
 		return tp.State == editor.TaskNeedsYou
 	})
 	app.Post(func() {
 		_ = ed.ResolveTaskPermission("b-perm", true)
 	})
-	app.WaitUntil(taskRunnerWait, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		tp, _ := ed.Task("b-perm")
 		return tp.State == editor.TaskReadyToReview
 	})

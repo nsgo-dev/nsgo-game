@@ -190,7 +190,7 @@ layers:
 	}()
 
 	// Wait until the proposed plan is staged in Draft phase in the editor.
-	app.WaitUntil(3*time.Second, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		pl := ed.ActivePlan()
 		return pl != nil && pl.Phase == editor.PlanPhaseDraft
 	})

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
@@ -165,7 +164,7 @@ func TestBuiltInAgentEndToEndWithNSGoTestSecretsAndMCPTools(t *testing.T) {
 	if err := f.ed.SubmitAgentPrompt("Add a slime at 180, 120"); err != nil {
 		t.Fatalf("SubmitAgentPrompt: %v", err)
 	}
-	app.WaitUntil(5*time.Second, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		return !f.ed.AgentWorking() && len(f.ed.AgentTurns()) == 1 && f.ed.AgentTurns()[0].Done
 	})
 	app.Settle()
@@ -321,7 +320,7 @@ func TestBuiltInAgentRespectsDisabledToolsAndPrivacy(t *testing.T) {
 	if err := f.ed.SubmitAgentTaskPrompt(editor.AgentTaskPlaytest, "Inspect main.go and delete scene"); err != nil {
 		t.Fatalf("SubmitAgentTaskPrompt: %v", err)
 	}
-	app.WaitUntil(5*time.Second, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		return !f.ed.AgentWorking() && len(f.ed.AgentTurns()) == 1 && f.ed.AgentTurns()[0].Done
 	})
 

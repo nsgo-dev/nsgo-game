@@ -283,7 +283,7 @@ func connect(t testing.TB, s *editormcp.Server, opts *mcp.ClientOptions) *mcp.Cl
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cs.Close() })
+	t.Cleanup(func() { closeClient(s, cs) })
 	if acked != nil {
 		select {
 		case <-acked:
@@ -292,6 +292,21 @@ func connect(t testing.TB, s *editormcp.Server, opts *mcp.ClientOptions) *mcp.Cl
 		}
 	}
 	return cs
+}
+
+// closeClient closes cs at the end of a test. Closing waits for the calls in progress, and after a failure one can be parked in the queue of an app that no longer settles (see awaitSettling), which held the package until go test's timeout, so closing the server then ends it.
+func closeClient(s *editormcp.Server, cs *mcp.ClientSession) {
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = cs.Close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		_ = s.Close()
+		<-closed
+	}
 }
 
 // awaitSettling receives from ch while it settles app, failing the test with what after timeout. A server built with Options{Run: app.Post} (or a scope's Post) hands each editor call to the app's queue, which nsgotest runs only inside a step, so a test that waits in a plain select leaves the tool call it waits on parked in that queue: the hold-blocked hook, a tool's result and the default task runner's next request all come after at least one more editor call.

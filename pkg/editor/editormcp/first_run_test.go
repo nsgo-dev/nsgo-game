@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
@@ -269,7 +268,7 @@ func TestFirstRunBuiltInAgentEndToEndWithRealMCPTools(t *testing.T) {
 
 	// Step 2 -> Step 3 (Plan via real editormcp plan_propose on UI scope).
 	app.Press("id:first-run-connect-done")
-	app.WaitUntil(5*time.Second, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		return !ed.FirstRunPlanLoading() && ed.FirstRunPlan() != nil
 	})
 	app.Settle()
@@ -296,7 +295,7 @@ func TestFirstRunBuiltInAgentEndToEndWithRealMCPTools(t *testing.T) {
 	app.Press("id:first-run-plan-answer-oval")
 	app.Settle()
 	app.Press("id:first-run-plan-approve")
-	app.WaitUntil(5*time.Second, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		return ed.FirstRunStage() == editor.FirstRunStageReview
 	})
 	app.Settle()

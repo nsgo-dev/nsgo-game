@@ -170,7 +170,7 @@ func TestPrivacySwitchesEnforcedForEveryAgent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("client connect %s: %v", name, err)
 		}
-		t.Cleanup(func() { _ = cs.Close() })
+		t.Cleanup(func() { closeClient(s, cs) })
 		return cs
 	}
 	agentA := connectNamed("claude-code")

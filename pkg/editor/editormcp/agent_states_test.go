@@ -162,7 +162,7 @@ func TestScriptedMCPDroppedConnectionLeavesReviewAndNoHalfWrittenFile(t *testing
 	// Drop the MCP client connection abruptly mid-request!
 	_ = cs.Close()
 
-	app.WaitUntil(3*time.Second, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		turns := f.ed.AgentTurns()
 		return len(turns) > 0 && turns[len(turns)-1].Lost != nil
 	})
@@ -369,7 +369,7 @@ func TestScriptedMCPResumeAfterStopSkipsDoneSteps(t *testing.T) {
 			t.Errorf("SubmitAgentPrompt: %v", err)
 		}
 	})
-	app.WaitUntil(5*time.Second, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		select {
 		case <-stoppedGate:
 			turns := f.ed.AgentTurns()
@@ -386,7 +386,7 @@ func TestScriptedMCPResumeAfterStopSkipsDoneSteps(t *testing.T) {
 			t.Errorf("ResumeAgentTurn: %v", err)
 		}
 	})
-	app.WaitUntil(5*time.Second, func() bool {
+	app.WaitUntil(agentWait, func() bool {
 		stepMu.Lock()
 		n := len(executedSteps)
 		stepMu.Unlock()
