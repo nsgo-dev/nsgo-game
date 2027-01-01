@@ -1,4 +1,4 @@
-//go:build nsgo_noflac && nsgo_noopus
+//go:build nsgo_noflac && nsgo_noopus && nsgo_novorbis
 
 package sound_test
 
@@ -14,7 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 )
 
-// TestLeftOutDecodersFallBackToThePlatform checks that a build without the FLAC and Ogg Opus decoders hands those sources to the platform decoder unchanged, on every path that would have decoded them.
+// TestLeftOutDecodersFallBackToThePlatform checks that a build without the FLAC, Ogg Opus and Ogg Vorbis decoders hands those sources to the platform decoder unchanged, on every path that would have decoded them.
 func TestLeftOutDecodersFallBackToThePlatform(t *testing.T) {
 	for _, tc := range []struct {
 		name, data string
@@ -22,6 +22,7 @@ func TestLeftOutDecodersFallBackToThePlatform(t *testing.T) {
 	}{
 		{"flac", "fLaC\x00\x00\x00\x22", sound.DecodeFLAC},
 		{"opus", "OggS\x00\x02" + strings.Repeat("\x00", 20) + "\x01\x13OpusHead", sound.DecodeOpus},
+		{"vorbis", "OggS\x00\x02" + strings.Repeat("\x00", 20) + "\x01\x1e\x01vorbis", sound.DecodeOgg},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := audio.Source{Data: []byte(tc.data)}

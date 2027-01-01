@@ -9,7 +9,7 @@ A link that no import list shows made every game's release larger. `sprite.Batch
 ## Decision
 
 - The shaders this module ships live as `shaders/*.kage` beside the package that draws them, with the `.nsgoir` that `go tool nsgo shader` compiles from each (`go generate` rebuilds them). The package embeds the IR and loads it with `core.LoadShaderIR` on first use. They now also draw under `nsgo_nokage`, which leaves only the compiler out.
-- `game release` passes `-release` to `nsgo build`, so `build.release_tags` holds for every target and channel. Cave Run, whose audio is all WAV, builds its releases with `nsgo_noflac` and `nsgo_noopus`, as the sound guide tells such games to.
+- `game release` passes `-release` to `nsgo build`, so `build.release_tags` holds for every target and channel. Cave Run, whose audio is all WAV, builds its releases with `nsgo_noflac`, `nsgo_noopus` and `nsgo_novorbis`, as the sound guide tells such games to.
 - `pkg/postfx` keeps compiling at run time: a chain fuses effects, the game's own among them, into a program that does not exist before the game runs.
 
 `internal/repocheck` holds the shaders to this: `TestBuiltInShadersArePrecompiled` and `TestPrecompiledShadersAreCurrent`.

@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-game/internal/oggvorbis"
 	"github.com/nsgo-dev/nsgo/audio/sequence"
 )
 
@@ -29,15 +28,15 @@ type oggSource struct {
 
 // newOggSource checks that data opens as Ogg Vorbis and records its format.
 func newOggSource(data []byte) (*oggSource, error) {
-	rd, err := oggvorbis.NewReader(bytes.NewReader(data))
+	rd, err := newVorbisReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("sound: decode Ogg Vorbis: %w", err)
 	}
 	return &oggSource{data: data, sampleRate: rd.SampleRate(), channels: rd.Channels()}, nil
 }
 
-func (s *oggSource) open() (*oggvorbis.Reader, error) {
-	return oggvorbis.NewReader(bytes.NewReader(s.data))
+func (s *oggSource) open() (*vorbisReader, error) {
+	return newVorbisReader(bytes.NewReader(s.data))
 }
 
 // rtStream is one software voice's decoded audio: a goroutine decodes the source into a single-producer, single-consumer ring of mono or stereo frames that the audio thread reads without locks. It loops back to loopStart at loopEnd, or at the end of the source when loopEnd is 0, when loop is set.
@@ -62,7 +61,7 @@ type rtStream struct {
 	done   chan struct{}
 
 	// Producer-only decoding state; pass counts the frames of the current pass through the source, so a loop over a source with none ends instead of spinning, and at is the source frame rd reads next.
-	rd          *oggvorbis.Reader
+	rd          *vorbisReader
 	audioTrack  sequence.Reader // when non-nil, streams pre-resampled frames (StreamTrack or MultiStemStream)
 	chunkFrames uint64
 	scratch     []float32
@@ -203,7 +202,7 @@ func (s *rtStream) fill(frames uint64) bool {
 		n, err := s.rd.Read(s.scratch)
 		samples := s.scratch[:n]
 		if s.src.channels > 2 {
-			samples = s.folded[:oggvorbis.Stereo(s.folded, samples, s.src.channels)]
+			samples = s.folded[:foldVorbis(s.folded, samples, s.src.channels)]
 		}
 		got := uint64(len(samples)) / ch
 		// A loop end ends the pass there, as the end of the source would.

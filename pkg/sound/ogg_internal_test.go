@@ -1,3 +1,5 @@
+//go:build !nsgo_novorbis
+
 package sound
 
 import (

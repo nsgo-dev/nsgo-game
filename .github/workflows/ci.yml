@@ -715,7 +715,7 @@ jobs:
           done
       - name: Test pkg/sound without its FLAC and Ogg Opus decoders
         if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'fieldmedic') }}
-        run: GOFLAGS=-tags=nsgo_noflac,nsgo_noopus go tool nsgo test ./pkg/sound
+        run: GOFLAGS=-tags=nsgo_noflac,nsgo_noopus,nsgo_novorbis go tool nsgo test ./pkg/sound
 
   # The root module's tests on Windows. A pull request tests here only the packages scope selects (internal/ciscope/windows.go): those whose tests load a changed Go file that can behave differently on Windows (built for only one of Windows and Linux, or importing the file system, processes, the runtime, sockets or NSGo's GPU and system packages), or everything when the toolchain, a dependency, this workflow, an action or the classifier changes; Test (Linux) runs both modules' whole suites on every change. Pushes to main, manual runs and the nightly run test every package, in the two parts Test (Linux) has.
   windows-packages:

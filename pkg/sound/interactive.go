@@ -614,8 +614,10 @@ func (im *InteractiveMusic) canStreamPath(path string, rawSrc audio.Source) bool
 		return flacLinked
 	case isOggOpus(data):
 		return opusLinked
+	case isOgg(data):
+		return vorbisLinked
 	default:
-		return isWAV(data) || isOgg(data)
+		return isWAV(data)
 	}
 }
 

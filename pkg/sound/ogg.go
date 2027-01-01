@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
-	"github.com/nsgo-dev/nsgo-game/internal/oggvorbis"
 )
 
 // DecodeOgg decodes an Ogg Vorbis file into interleaved normalized PCM in [-1, 1], keeping every channel in Vorbis order (mono; left, right; then 3 to 8 channels as OggStream.Channels lists them). Chained files decode as one when every link has the same sample rate and channel count. Use OggStream to decode a long file without holding all of it in memory.
 func DecodeOgg(data []byte) (PCM, error) {
-	samples, rate, channels, err := oggvorbis.DecodeAll(bytes.NewReader(data))
+	samples, rate, channels, err := decodeVorbis(bytes.NewReader(data))
 	if err != nil {
 		return PCM{}, fmt.Errorf("sound: decode Ogg Vorbis: %w", err)
 	}
@@ -25,7 +23,7 @@ func DecodeOgg(data []byte) (PCM, error) {
 
 // OggStream decodes an Ogg Vorbis stream as it is read, holding about a page of compressed data and a few packets of PCM at a time, so a track of any length decodes in bounded memory. It reads the headers when made and refuses data that is not Ogg Vorbis. OggStream implements AudioStream.
 type OggStream struct {
-	r        *oggvorbis.Reader
+	r        *vorbisReader
 	rs       io.ReadSeeker
 	startPos int64
 	closer   io.Closer
@@ -50,7 +48,7 @@ func NewOggStream(r io.Reader) (*OggStream, error) {
 			startPos = pos
 		}
 	}
-	rd, err := oggvorbis.NewReader(r)
+	rd, err := newVorbisReader(r)
 	if err != nil {
 		return nil, &StreamError{Format: "ogg", Op: "open", Err: err}
 	}
@@ -104,7 +102,7 @@ func (s *OggStream) SeekFrame(frame int64) error {
 	if _, err := s.rs.Seek(s.startPos, io.SeekStart); err != nil {
 		return &StreamError{Format: "ogg", Op: "seek", Err: err}
 	}
-	rd, err := oggvorbis.NewReader(s.rs)
+	rd, err := newVorbisReader(s.rs)
 	if err != nil {
 		return &StreamError{Format: "ogg", Op: "seek", Err: err}
 	}
@@ -147,11 +145,11 @@ func (s *OggStream) Close() error {
 }
 
 // isOgg reports whether src holds in-memory Ogg data.
-func isOgg(data []byte) bool { return oggvorbis.IsOgg(data) }
+func isOgg(data []byte) bool { return len(data) >= 4 && string(data[:4]) == "OggS" }
 
 // decodeOggToRTPCM decodes an in-memory Ogg Vorbis file into software-mixer PCM, folding more than two channels to stereo.
 func decodeOggToRTPCM(data []byte) (*rtPCM, error) {
-	samples, rate, channels, err := oggvorbis.DecodeAll(bytes.NewReader(data))
+	samples, rate, channels, err := decodeVorbis(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("sound: decode Ogg Vorbis: %w", err)
 	}
@@ -161,7 +159,7 @@ func decodeOggToRTPCM(data []byte) (*rtPCM, error) {
 	}
 	if channels > 2 {
 		stereo := make([]float32, frames*2)
-		oggvorbis.Stereo(stereo, samples, channels)
+		foldVorbis(stereo, samples, channels)
 		samples, channels = stereo, 2
 	}
 	return &rtPCM{samples: samples, frames: frames, sampleRate: rate, channels: channels}, nil
@@ -169,7 +167,7 @@ func decodeOggToRTPCM(data []byte) (*rtPCM, error) {
 
 // oggToWAV decodes an in-memory Ogg Vorbis file to a 16-bit PCM WAV for the platform's players, which do not all decode Vorbis, folding more than two channels to stereo. It decodes as it writes, so it holds the WAV and a few packets of PCM rather than the whole file as floats.
 func oggToWAV(data []byte) ([]byte, error) {
-	rd, err := oggvorbis.NewReader(bytes.NewReader(data))
+	rd, err := newVorbisReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("sound: decode Ogg Vorbis: %w", err)
 	}
@@ -182,7 +180,7 @@ func oggToWAV(data []byte) ([]byte, error) {
 		n, err := rd.Read(chunk)
 		samples := chunk[:n]
 		if ch > 2 {
-			samples = stereo[:oggvorbis.Stereo(stereo, samples, ch)]
+			samples = stereo[:foldVorbis(stereo, samples, ch)]
 		}
 		for _, v := range samples {
 			out = binary.LittleEndian.AppendUint16(out, uint16(floatToPCM16(float64(v))))
