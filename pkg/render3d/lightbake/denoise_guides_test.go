@@ -37,7 +37,7 @@ func TestDenoiseGuidesLeaveImage(t *testing.T) {
 			for i, d := range g.Diffuse {
 				// The two sums round apart, and clamps keep light positive.
 				rest := img.Pix[i].Sub(d)
-				if eps := 1e-4 * (1 + luminance(img.Pix[i])); min(d.X, d.Y, d.Z) < 0 || min(rest.X, rest.Y, rest.Z) < -eps {
+				if eps := 1e-4 * (1 + luminance(img.Pix[i])); !(min(d.X, d.Y, d.Z) >= 0) || !(min(rest.X, rest.Y, rest.Z) >= -eps) {
 					t.Fatalf("pixel %d of %v has %v diffuse light", i, img.Pix[i], d)
 				}
 				for _, v := range []float32{g.DiffuseVariance[i], g.RestVariance[i], g.Distance[i], g.Coverage[i]} {
@@ -63,8 +63,10 @@ func TestDenoiseGuidesOfRoughSurfaces(t *testing.T) {
 		if g.Coverage[i] != p.Coverage[i] {
 			t.Fatalf("pixel %d: coverage %v, want %v", i, g.Coverage[i], p.Coverage[i])
 		}
-		if d := g.Normal[i].Sub(p.Normal[i]); g.Coverage[i] > 0 && d.Len() > 1e-5 {
-			t.Fatalf("pixel %d: normal %v, want %v", i, g.Normal[i], p.Normal[i])
+		if g.Coverage[i] > 0 {
+			if d := g.Normal[i].Sub(p.Normal[i]); !(d.Len() <= 1e-5) {
+				t.Fatalf("pixel %d: normal %v, want %v", i, g.Normal[i], p.Normal[i])
+			}
 		}
 		if lobeLight(&p.Diffuse, i) != (math3d.Vec3{}) {
 			assertSum(t, "albedo", i, g.Albedo[i], p.Diffuse.Color[i])
@@ -161,7 +163,7 @@ func TestDenoiseGuidesOnRayQuery(t *testing.T) {
 					return math.Sqrt(sum / float64(len(x)))
 				}
 				for what, v := range vectors {
-					if noise, off := rms(v[0], v[1]), rms(v[0], v[2]); off > 1.6*noise+0.01 {
+					if noise, off := rms(v[0], v[1]), rms(v[0], v[2]); !(off <= 1.6*noise+0.01) {
 						t.Errorf("%s: %s is %.4f from the CPU's, whose noise is %.4f", name, what, off, noise)
 					}
 				}
@@ -185,7 +187,7 @@ func TestDenoiseGuidesOnRayQuery(t *testing.T) {
 					if strings.HasSuffix(what, "variance") {
 						part = 0.4
 					}
-					if math.Abs(md-(m0+m1)/2) > part*(m0+m1)/2+3*math.Abs(m0-m1)+1e-5 {
+					if !(math.Abs(md-(m0+m1)/2) <= part*(m0+m1)/2+3*math.Abs(m0-m1)+1e-5) {
 						t.Errorf("%s: mean %s is %.6f, on the CPU %.6f and %.6f", name, what, md, m0, m1)
 					}
 				}
@@ -215,7 +217,7 @@ func TestDenoiseGuidesVariance(t *testing.T) {
 		}
 		last = g.Diffuse
 	}
-	if r := diffuse / spread; r < 0.75 || r > 1.35 {
+	if r := diffuse / spread; !(r >= 0.75) || !(r <= 1.35) {
 		t.Fatalf("the variance is estimated as %.5f where images differ by %.5f", diffuse, spread)
 	}
 }
