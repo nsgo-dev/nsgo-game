@@ -331,6 +331,19 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 	}, nil
 }
 
+// volumeAttenuation returns the tracer's AttenuationDistance and AttenuationColor for v, or zeros where v absorbs nothing: a thin wall has no inside, and an infinite distance or a white color takes no light away.
+func volumeAttenuation(v scenemodel.MaterialVolume) (float32, math3d.Vec3) {
+	c := v.AttenuationColor
+	if !(v.ThicknessFactor > 0) || !(v.AttenuationDistance > 0) || !isFinite32(v.AttenuationDistance) || c.X >= 1 && c.Y >= 1 && c.Z >= 1 {
+		return 0, math3d.Vec3{}
+	}
+	if c == (math3d.Vec3{}) {
+		// The tracer takes a zero color for no absorption, where a black volume lets next to nothing through.
+		c = math3d.Vec3{X: 1e-6, Y: 1e-6, Z: 1e-6}
+	}
+	return v.AttenuationDistance, c
+}
+
 // partMaterial converts a built part's material into the tracer's Material.
 func partMaterial(p *scenemodel.Part) Material {
 	mat := Material{
@@ -367,6 +380,7 @@ func partMaterial(p *scenemodel.Part) Material {
 		mat.Dispersion = p.Material.Dispersion
 		// A volume always has an attenuation distance, so one without a thickness says that the surface is thin.
 		mat.ThinWalled = p.Material.Volume.AttenuationDistance > 0 && p.Material.Volume.ThicknessFactor == 0
+		mat.AttenuationDistance, mat.AttenuationColor = volumeAttenuation(p.Material.Volume)
 	}
 	sampler := func(t *scenemodel.Texture) *render3d.SamplerOptions {
 		s := t.Sampler
