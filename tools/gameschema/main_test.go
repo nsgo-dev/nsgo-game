@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,10 +63,13 @@ func sceneSchema(t testing.TB) *jsonschema.Schema {
 	return schemaAt(t, sceneformat.SchemaURL)
 }
 
-// schemaAt returns the generated schema published at url.
+// generated is every schema, generated once for the tests that only read them: each generation parses the doc comments of every format's packages.
+var generated = sync.OnceValues(func() ([]schemaFile, error) { return generate(root) })
+
+// schemaAt returns the generated schema published at url, which every test shares and none changes.
 func schemaAt(t testing.TB, url string) *jsonschema.Schema {
 	t.Helper()
-	files, err := generate(root)
+	files, err := generated()
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
@@ -1914,8 +1918,7 @@ func TestMergegameSchemasAcceptTestdataAndRefuseBadValues(t *testing.T) {
 			"version: 2\norders:\n  - {id: a, level: 1, items: [{chain: plants, tier: seed, count: 1}], coins: 1, xp: 1}\n",
 		}},
 	}
-	// Generate once: each generation parses every package's doc comments.
-	files, err := generate(root)
+	files, err := generated()
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
@@ -1978,19 +1981,7 @@ func TestCropsSchemaAcceptsTestdataAndRefusesBadValues(t *testing.T) {
 }
 
 func TestAssetGroupsSchemaAcceptsTestdataAndRefusesBadValues(t *testing.T) {
-	files, err := generate(root)
-	if err != nil {
-		t.Fatalf("generate: %v", err)
-	}
-	var s *jsonschema.Schema
-	for _, f := range files {
-		if f.schema.ID == assets.GroupsSchemaURL {
-			s = f.schema
-		}
-	}
-	if s == nil {
-		t.Fatalf("no schema for %s", assets.GroupsSchemaURL)
-	}
+	s := schemaAt(t, assets.GroupsSchemaURL)
 	data, err := os.ReadFile(filepath.Join(root, "pkg", "assets", "testdata", "groups.yaml"))
 	if err != nil {
 		t.Fatal(err)
