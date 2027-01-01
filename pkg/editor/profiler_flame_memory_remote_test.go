@@ -309,22 +309,15 @@ func TestRemoteInspectorAIAndNetworkTabs(t *testing.T) {
 
 	// Switch to Remote AI tab: immediate fetch triggers automatically and Net stays nil.
 	app.Press("id:remote-inspector-tab-ai")
-	aiDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(aiDeadline) {
-		app.Settle()
-		if ed.RemoteSnapshot().AI != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// The fetch stores the snapshot before it posts the refresh to the UI, so wait for the panel, not for the snapshot.
+	app.WaitUntil(2*time.Second, func() bool {
+		return app.Exists("id:remote-ai-panel") && strings.Contains(allText(app.Find("id:remote-ai-panel")), "guard-1")
+	})
 	if ed.RemoteInspectorTab() != editor.RemoteTabAI {
 		t.Fatalf("RemoteInspectorTab() = %v, want AI", ed.RemoteInspectorTab())
 	}
 	if ed.RemoteSnapshot().Net != nil {
 		t.Fatalf("expected Net still nil while on AI tab, got %+v", ed.RemoteSnapshot().Net)
-	}
-	if !app.Exists("id:remote-ai-panel") {
-		t.Fatal("expected remote-ai-panel mounted")
 	}
 	aiText := allText(app.Find("id:remote-ai-panel"))
 	for _, want := range []string{"guard-1", "engage", "Running", "combat", "sight_trigger", "enemy_spotted", "ammo"} {
@@ -335,22 +328,14 @@ func TestRemoteInspectorAIAndNetworkTabs(t *testing.T) {
 
 	// Switch to Remote Network tab: immediate fetch triggers automatically and preserves AI snapshot.
 	app.Press("id:remote-inspector-tab-network")
-	netDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(netDeadline) {
-		app.Settle()
-		if ed.RemoteSnapshot().Net != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	app.WaitUntil(2*time.Second, func() bool {
+		return app.Exists("id:remote-net-panel") && strings.Contains(allText(app.Find("id:remote-net-panel")), "peer 1")
+	})
 	if ed.RemoteInspectorTab() != editor.RemoteTabNetwork {
 		t.Fatalf("RemoteInspectorTab() = %v, want Network", ed.RemoteInspectorTab())
 	}
 	if ed.RemoteSnapshot().AI == nil {
 		t.Fatal("expected AI snapshot preserved when switching to Network tab")
-	}
-	if !app.Exists("id:remote-net-panel") {
-		t.Fatal("expected remote-net-panel mounted")
 	}
 	netText := allText(app.Find("id:remote-net-panel"))
 	for _, want := range []string{"peer 1", "connected", "28.0", "2.0%", "reliable-ordered", "entities 24", "deltas 320", "replication.delta"} {
