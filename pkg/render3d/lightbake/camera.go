@@ -487,6 +487,7 @@ func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOption
 	rt := &rayTracer{
 		bvh:                     bvh,
 		unready:                 geo.readyHost,
+		device:                  kept.onDevice(),
 		tris:                    tris,
 		maps:                    bvh.maps,
 		triData:                 bvh.triData,

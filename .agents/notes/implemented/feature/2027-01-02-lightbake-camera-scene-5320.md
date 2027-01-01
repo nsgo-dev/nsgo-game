@@ -14,6 +14,8 @@ Status: implemented
 
 Arrays are told apart by address and length, since comparing vertices would cost what it saves. Positions, normals and tangents are the exception: posing and simulation write to them in place, so the scene keeps copies of them and compares contents at each `Update`.
 
+A ray-query device keeps its side too: one scene per way of tracing (whole paths, or rays for the host to shade) and every pipeline used. A scene on the device belongs to one prepared geometry and is freed as soon as that is replaced, before the next one is uploaded, so two never share the device's memory. Each render gives it the lights, the sky and the portals anew, which are small, and leaves out those it already has. A light cookie lives in the texture table with the materials' maps, so one the table does not have uploads everything again. Pipelines depend on the features a picture needs rather than on the scene, and stay until the scene is closed or renders on another device. A render that fails on the device frees what was there, since a lost or suspended device may hold buffers that were never filled.
+
 `RenderCamera` runs the same code with nothing kept, which is what makes the two agree to the byte.
 
 ## Alternatives considered

@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
-// CameraScene is a built scene prepared for several renders. Its renders share what [RenderCamera] does over for each: posing and displacing the meshes, decoding their textures and building the structure rays are traced through. It is experimental.
+// CameraScene is a built scene prepared for several renders. Its renders share what [RenderCamera] does over for each: posing and displacing the meshes, decoding their textures and building the structure rays are traced through. On a device with ray queries that structure, the textures and the compiled shaders stay there between them, until a render uses another device or Close. It is experimental.
 //
 // A CameraScene is for one goroutine at a time.
 type CameraScene struct {
@@ -90,7 +90,8 @@ func (s *CameraScene) render(cam *scene3d.Camera, opts CameraRenderOptions, kept
 	return renderKeptCamera(&scene, cam, opts, kept)
 }
 
-// Close lets go of everything the scene holds. It may be called twice.
+// Close lets go of everything the scene holds, on a device too, so call it before the device's own. It may be called twice.
 func (s *CameraScene) Close() {
+	s.kept.device.close()
 	*s = CameraScene{}
 }

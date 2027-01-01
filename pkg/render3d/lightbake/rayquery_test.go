@@ -1733,6 +1733,7 @@ func TestRayQueryFullCameraMatchesCPU(t *testing.T) {
 				e2: math3d.Vec3{X: 0, Y: 1, Z: 0},
 			}},
 			materials: []Material{{BaseColor: math3d.Vec3One(), Roughness: 1}},
+			device:    &rqKept{},
 		}
 		out := &CameraImage{Width: 4, Height: 4, Pix: make([]math3d.Vec3, 16)}
 		used, err := badRT.renderCameraFullRayQuery(out, math3d.Mat4Identity(), CameraRenderOptions{

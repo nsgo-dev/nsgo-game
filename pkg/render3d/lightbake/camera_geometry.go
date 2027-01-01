@@ -183,6 +183,15 @@ func (s *surfaceMaps) reuse(decoded map[cameraTexKey]*rgbaTexture) {
 type keptCamera struct {
 	geometry *cameraGeometry
 	skies    skyDistributions
+	// device has the geometry on a ray-query device.
+	device rqKept
+}
+
+func (k *keptCamera) onDevice() *rqKept {
+	if k == nil {
+		return nil
+	}
+	return &k.device
 }
 
 // geometryOf returns the geometry of scene for a render through cam with opts: the one k has, if nothing it was made from is another now, or a new one.
@@ -212,6 +221,7 @@ func (k *keptCamera) geometryOf(scene *Scene, cam *scene3d.Camera, pano *panoram
 	}
 	// Two geometries of a large scene need not be in memory at once.
 	k.geometry = nil
+	k.device.closeScenes()
 	g, err := newCameraGeometry(scene, cam, pano, opts, decoded)
 	if err != nil {
 		return nil, err

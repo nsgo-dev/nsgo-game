@@ -1077,7 +1077,9 @@ func (r *texelRNG) float32() float32 {
 type rayTracer struct {
 	bvh *BVH
 	// unready is what is left to do before the host can trace, for a render the device may do alone; see readyHost.
-	unready           func()
+	unready func()
+	// device is where a ray-query device's part of the scene stays, nil for none that outlives the render.
+	device            *rqKept
 	tris              []bvhTriangle
 	materials         []Material
 	lights            []StaticLight

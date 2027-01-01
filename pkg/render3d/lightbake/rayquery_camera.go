@@ -360,7 +360,7 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 	if pixels > rqMaxWorkItems(dev, 0, uint64(stride)) {
 		return false, nil
 	}
-	sc, err := buildRayQuerySceneWithMode(dev, wait, lastErr, rt, rqSceneCameraFull)
+	sc, err := rt.device.scene(dev, wait, lastErr, rt, rqSceneCameraFull)
 	if err != nil {
 		if errors.Is(err, errRQStorageBudget) {
 			return false, nil
@@ -377,7 +377,6 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 		}
 		return true, nil
 	}
-	defer sc.Close()
 	m := sc.camera
 	f.layered, f.normalMaps, f.triplanar, f.glass, f.alphaTest = m.layered, m.normalMaps, m.triplanar, m.glass, sc.hasAlphaMasks
 	rays := int(sc.numLights)
@@ -398,7 +397,11 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 			binary.LittleEndian.PutUint32(film[i*stride+12:], n)
 		}
 	}
-	run, err := sc.newCameraRun(f, film)
+	pipe, err := rt.device.pipeline(rqPipelineKey{mode: rqSceneCameraFull, features: f})
+	if err != nil {
+		return false, err
+	}
+	run, err := sc.newCameraRun(pipe, film)
 	if err != nil {
 		return false, err
 	}
@@ -536,11 +539,10 @@ func (rt *rayTracer) cameraWork(inv math3d.Mat4, opts CameraRenderOptions, lens 
 	return w
 }
 
-// rqCameraRun is the pipeline and the buffers of one image.
+// rqCameraRun is the buffers of one image.
 type rqCameraRun struct {
 	sc                 *rqScene
-	layout             *gpu.BindGroupLayout
-	pipe               *gpu.ComputePipeline
+	pipe               *rqPipeline
 	group              *gpu.BindGroup
 	params, work, film *gpu.Buffer
 	filmSize           uint64
@@ -555,47 +557,16 @@ func (r *rqCameraRun) close() {
 			_ = b.Close()
 		}
 	}
-	if r.pipe != nil {
-		_ = r.pipe.Close()
-	}
-	if r.layout != nil {
-		_ = r.layout.Close()
-	}
 }
 
-func (sc *rqScene) newCameraRun(f rqCameraFeatures, film []byte) (_ *rqCameraRun, err error) {
+func (sc *rqScene) newCameraRun(pipe *rqPipeline, film []byte) (_ *rqCameraRun, err error) {
 	dev := sc.dev
-	r := &rqCameraRun{sc: sc, filmSize: uint64(len(film))}
+	r := &rqCameraRun{sc: sc, pipe: pipe, filmSize: uint64(len(film))}
 	defer func() {
 		if err != nil {
 			r.close()
 		}
 	}()
-	mod, err := gpu.CompileWGSL(f.wgsl())
-	if err != nil {
-		return nil, fmt.Errorf("lightbake: rayquery full camera shader: %w", err)
-	}
-	if r.layout, err = dev.CreateBindGroupLayout(nil, []gpu.BindGroupLayoutEntry{
-		{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingAccelerationStructure},
-		{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-		{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-		{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-	}); err != nil {
-		return nil, err
-	}
-	if r.pipe, err = dev.CreateComputePipeline(nil, gpu.ComputePipelineDesc{
-		Label:   "lightbake.rq.camera.full",
-		Compute: gpu.ShaderStage{Module: mod, EntryPoint: "render_camera_full"},
-		Layouts: []*gpu.BindGroupLayout{r.layout},
-	}); err != nil {
-		return nil, err
-	}
 	if r.params, err = dev.CreateBuffer(nil, gpu.BufferDesc{Label: "lightbake.rq.camera.full.params", Usage: gpu.UsageUniform | gpu.UsageCopyDst, Size: rqParamsSize}); err != nil {
 		return nil, err
 	}
@@ -605,7 +576,7 @@ func (sc *rqScene) newCameraRun(f rqCameraFeatures, film []byte) (_ *rqCameraRun
 	if r.film, err = dev.CreateBuffer(nil, gpu.BufferDesc{Label: "lightbake.rq.camera.full.film", Usage: gpu.UsageStorage | gpu.UsageCopySrc, Data: film}); err != nil {
 		return nil, err
 	}
-	r.group, err = dev.CreateBindGroup(nil, r.layout, []gpu.BindGroupEntry{
+	r.group, err = dev.CreateBindGroup(nil, pipe.layout, []gpu.BindGroupEntry{
 		{Binding: 0, TLAS: sc.tlas},
 		{Binding: 1, Buffer: r.params},
 		{Binding: 2, Buffer: sc.triBuf},
@@ -629,7 +600,7 @@ func (r *rqCameraRun) dispatch(work [rqCamWorkVec4s * 16]byte, w, h int) (time.D
 	dev.WriteBuffer(r.work, 0, work[:])
 	enc := dev.BeginEncoder()
 	pass := enc.BeginComputePass()
-	pass.SetPipeline(r.pipe)
+	pass.SetPipeline(r.pipe.pipe)
 	pass.SetBindGroup(0, r.group)
 	pass.Dispatch(uint32(w+7)/8, uint32(h+7)/8, 1)
 	pass.End()

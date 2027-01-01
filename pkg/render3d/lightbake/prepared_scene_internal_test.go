@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // texturedRow builds count spheres in a row, each a mesh of its own with about 4*rings*rings triangles and a noise of size x size pixels for its color and its roughness.
@@ -128,32 +129,41 @@ func TestCameraSceneKeepsGeometry(t *testing.T) {
 	}
 }
 
-// BenchmarkCameraViews renders eight small views of a scene with 2K textures and 200 000 triangles, each on its own and from one prepared scene.
+// BenchmarkCameraViews renders eight small views of a scene with 2K textures and 200 000 triangles, each on its own and from one prepared scene, on the CPU and on the machine's GPU where that has ray queries.
 func BenchmarkCameraViews(b *testing.B) {
 	built := texturedRow(b, 4, 160, 2048)
 	cams := camerasAround(8)
-	opts := CameraRenderOptions{Width: 96, Height: 64, Samples: 4, Bounces: 2, EnvironmentSampling: true}
-	b.Run("RenderCamera", func(b *testing.B) {
-		for b.Loop() {
-			for _, cam := range cams {
-				if _, err := RenderCamera(built, cam, opts); err != nil {
-					b.Fatal(err)
+	devices := map[string]CameraRenderOptions{"CPU": {}}
+	if hw, err := gpu.NewComputeRenderer(); err == nil {
+		defer hw.Close()
+		if hw.Device().SupportsHardwareRayQuery() && hw.Device().SupportsCompute() {
+			devices["GPU"] = CameraRenderOptions{Hardware: hw, HardwareRayQuery: true}
+		}
+	}
+	for name, opts := range devices {
+		opts.Width, opts.Height, opts.Samples, opts.Bounces, opts.EnvironmentSampling = 96, 64, 4, 2, true
+		b.Run(name+"/RenderCamera", func(b *testing.B) {
+			for b.Loop() {
+				for _, cam := range cams {
+					if _, err := RenderCamera(built, cam, opts); err != nil {
+						b.Fatal(err)
+					}
 				}
 			}
-		}
-	})
-	b.Run("CameraScene", func(b *testing.B) {
-		for b.Loop() {
-			scene, err := PrepareCameraScene(built)
-			if err != nil {
-				b.Fatal(err)
-			}
-			for _, cam := range cams {
-				if _, err := scene.Render(cam, opts); err != nil {
+		})
+		b.Run(name+"/CameraScene", func(b *testing.B) {
+			for b.Loop() {
+				scene, err := PrepareCameraScene(built)
+				if err != nil {
 					b.Fatal(err)
 				}
+				for _, cam := range cams {
+					if _, err := scene.Render(cam, opts); err != nil {
+						b.Fatal(err)
+					}
+				}
+				scene.Close()
 			}
-			scene.Close()
-		}
-	})
+		})
+	}
 }

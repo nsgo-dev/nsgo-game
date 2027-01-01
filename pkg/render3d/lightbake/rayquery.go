@@ -296,8 +296,12 @@ func (t *rqTextureTable) addImage(img image.Image) (int32, bool) {
 	return texIdx, true
 }
 
-func (t *rqTextureTable) addCookie(sc *spotCookie, img image.Image) (int32, bool) {
-	if sc == nil || len(sc.pixels) == 0 || sc.w <= 0 || sc.h <= 0 || len(sc.pixels) < sc.w*sc.h*4 {
+// cookie returns the index of sc, the pixels of img, or false where the table does not have it.
+func (t *rqTextureTable) cookie(sc *spotCookie, img image.Image) (int32, bool) {
+	if sc == nil || sc.point {
+		return -2, true
+	}
+	if len(sc.pixels) == 0 || sc.w <= 0 || sc.h <= 0 || len(sc.pixels) < sc.w*sc.h*4 {
 		return -1, true
 	}
 	if !isNilImage(img) && reflect.ValueOf(img).Comparable() {
@@ -305,8 +309,12 @@ func (t *rqTextureTable) addCookie(sc *spotCookie, img image.Image) (int32, bool
 			return idx, true
 		}
 	}
-	pixKey := &sc.pixels[0]
-	if idx, ok := t.cookieCache[pixKey]; ok {
+	idx, ok := t.cookieCache[&sc.pixels[0]]
+	return idx, ok
+}
+
+func (t *rqTextureTable) addCookie(sc *spotCookie, img image.Image) (int32, bool) {
+	if idx, ok := t.cookie(sc, img); ok {
 		return idx, true
 	}
 	dst, texIdx, ok := t.add(sc.w, sc.h)
@@ -314,7 +322,7 @@ func (t *rqTextureTable) addCookie(sc *spotCookie, img image.Image) (int32, bool
 		return -1, false
 	}
 	copy(dst, sc.pixels)
-	t.cookieCache[pixKey] = texIdx
+	t.cookieCache[&sc.pixels[0]] = texIdx
 	if !isNilImage(img) && reflect.ValueOf(img).Comparable() {
 		t.imgCache[img] = texIdx
 	}
@@ -367,6 +375,7 @@ func (t *rqTextureTable) packBytes() []byte {
 
 type rqScene struct {
 	dev     *gpu.Device
+	mode    rqSceneMode
 	wait    func()
 	lastErr func() error
 
@@ -380,6 +389,10 @@ type rqScene struct {
 	texBuf      *gpu.Buffer
 	skyCubeBuf  *gpu.Buffer
 	matAuxBuf   *gpu.Buffer
+
+	// textures says where in texBuf an image is, without its pixels, and lit what lightBuf and skyCubeBuf were filled with.
+	textures *rqTextureTable
+	lit      rqLit
 
 	// origToGPU maps original bvhTriangle index -> contiguous GPU triangle index (-1 if excluded).
 	origToGPU []int32
@@ -452,6 +465,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 	}
 	sc := &rqScene{
 		dev:       dev,
+		mode:      mode,
 		wait:      wait,
 		lastErr:   lastErr,
 		origToGPU: make([]int32, len(rt.tris)),
@@ -478,6 +492,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		}
 	}
 	texTable := newRQTextureTable(maxTexPixels)
+	sc.textures = texTable
 
 	wavefrontMode := mode == rqSceneCameraWavefront
 	fullShading := mode == rqSceneBake || mode == rqSceneCameraFull
@@ -609,30 +624,12 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		}
 	}
 
-	var cookieTexIdx []int32
-	if fullShading && len(rt.spotCookies) > 0 {
-		cookieTexIdx = make([]int32, len(rt.lights))
-		for i := range cookieTexIdx {
-			cookieTexIdx[i] = -2
-		}
-		for i, c := range rt.spotCookies {
-			if i >= len(cookieTexIdx) || c == nil || c.point {
-				continue
-			}
-			if len(c.pixels) == 0 || c.w <= 0 || c.h <= 0 {
-				cookieTexIdx[i] = -1
-				continue
-			}
-			var img image.Image
-			if i < len(rt.lights) {
-				img = rt.lights[i].Projector
-			}
-			idx, ok := texTable.addCookie(c, img)
-			if !ok {
-				sc.Close()
-				return nil, fmt.Errorf("lightbake: rayquery light %d cookie: %w", i, errRQStorageBudget)
-			}
-			cookieTexIdx[i] = idx
+	cookieTexIdx := make([]int32, len(rt.lights))
+	for i := range rt.lights {
+		var ok bool
+		if cookieTexIdx[i], ok = texTable.addCookie(rt.cookieOf(i, mode)); !ok {
+			sc.Close()
+			return nil, fmt.Errorf("lightbake: rayquery light %d cookie: %w", i, errRQStorageBudget)
 		}
 	}
 
@@ -873,6 +870,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 	}
 
 	texBytes := texTable.packBytes()
+	texTable.pixels = nil
 	if uint64(len(triBytes)) > maxBind {
 		sc.Close()
 		return nil, fmt.Errorf("lightbake: rayquery triangle buffer (%d bytes > %d bytes): %w", len(triBytes), maxBind, errRQStorageBudget)
@@ -897,18 +895,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		return nil, err
 	}
 
-	// Upload static lights buffer.
-	lightBytes := packRQLights(rt.lights, rt.spotCookies, cookieTexIdx)
-	sc.numLights = uint32(len(rt.lights))
-	if len(lightBytes) == 0 {
-		lightBytes = make([]byte, rqLightStride)
-	}
-	sc.lightBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
-		Label: "lightbake.rq.lights",
-		Usage: gpu.UsageStorage,
-		Data:  lightBytes,
-	})
-	if err != nil {
+	if err := sc.uploadLights(rt, cookieTexIdx); err != nil {
 		sc.Close()
 		return nil, err
 	}
@@ -941,18 +928,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		return nil, err
 	}
 
-	// Upload sky HDR cubemap (if present).
-	skyBytes, skySz := packRQSkyCubemap(rt.sky)
-	sc.skyCubeSize = skySz
-	if mode == rqSceneCameraFull {
-		skyBytes, sc.environment = packRQEnvironment(skyBytes, rt.environment)
-	}
-	sc.skyCubeBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
-		Label: "lightbake.rq.skycube",
-		Usage: gpu.UsageStorage,
-		Data:  skyBytes,
-	})
-	if err != nil {
+	if err := sc.uploadSky(rt); err != nil {
 		sc.Close()
 		return nil, err
 	}
@@ -3301,7 +3277,7 @@ func (rt *rayTracer) renderCameraRayQuery(
 	dev *gpu.Device,
 	wait func(),
 	lastErr func() error,
-) (bool, error) {
+) (_ bool, err error) {
 	if len(out.Pix) == 0 {
 		return true, nil
 	}
@@ -3309,6 +3285,19 @@ func (rt *rayTracer) renderCameraRayQuery(
 		// Only the sky is left, which costs the CPU next to nothing. It is no fallback, so a clip that starts empty keeps its device.
 		return false, nil
 	}
+	if rt.device == nil {
+		rt.device = &rqKept{}
+		defer func() {
+			rt.device.close()
+			rt.device = nil
+		}()
+	}
+	defer func() {
+		if err != nil {
+			// What a failing device was left with is nothing to start the next render from.
+			rt.device.closeScenes()
+		}
+	}()
 	out.FallbackReason = rt.rayQueryCameraFallbackReason(opts, lens)
 	if out.FallbackReason == "" {
 		used, err := rt.renderCameraFullRayQuery(out, inv, opts, lens, dev, wait, lastErr)
@@ -3317,6 +3306,7 @@ func (rt *rayTracer) renderCameraRayQuery(
 			// The CPU can still draw the scene that this driver cannot compile or run the shader for.
 			out.FallbackReason = "the GPU failed: " + err.Error()
 			out.HardwareReadbacks = 0
+			rt.device.closeScenes()
 		case err != nil || used:
 			return used, err
 		default:
@@ -3403,7 +3393,7 @@ func (rt *rayTracer) renderCameraWavefrontRayQuery(
 	wait func(),
 	lastErr func() error,
 ) error {
-	sc, err := buildRayQuerySceneWithMode(dev, wait, lastErr, rt, rqSceneCameraWavefront)
+	sc, err := rt.device.scene(dev, wait, lastErr, rt, rqSceneCameraWavefront)
 	if err != nil {
 		return err
 	}
@@ -3416,38 +3406,11 @@ func (rt *rayTracer) renderCameraWavefrontRayQuery(
 		}
 		return nil
 	}
-	defer sc.Close()
 
-	mod, err := gpu.CompileWGSL(rqCameraBatchWGSL)
-	if err != nil {
-		return fmt.Errorf("lightbake: rayquery camera shader: %w", err)
-	}
-	layout, err := dev.CreateBindGroupLayout(nil, []gpu.BindGroupLayoutEntry{
-		{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingAccelerationStructure},
-		{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-		{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-		{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-	})
+	pipe, err := rt.device.pipeline(rqPipelineKey{mode: rqSceneCameraWavefront})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = layout.Close() }()
-
-	pipe, err := dev.CreateComputePipeline(nil, gpu.ComputePipelineDesc{
-		Label:   "lightbake.rq.camera",
-		Compute: gpu.ShaderStage{Module: mod, EntryPoint: "trace_camera_rays"},
-		Layouts: []*gpu.BindGroupLayout{layout},
-	})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pipe.Close() }()
 
 	totalPixels := len(out.Pix)
 	maxItems := rqMaxWorkItems(dev, rqCamRayStride, rqCamHitStride)
@@ -3519,7 +3482,7 @@ func (rt *rayTracer) renderCameraWavefrontRayQuery(
 		if err != nil {
 			return err
 		}
-		sl.bg, err = dev.CreateBindGroup(nil, layout, []gpu.BindGroupEntry{
+		sl.bg, err = dev.CreateBindGroup(nil, pipe.layout, []gpu.BindGroupEntry{
 			{Binding: 0, TLAS: sc.tlas},
 			{Binding: 1, Buffer: sl.paramBuf},
 			{Binding: 2, Buffer: sc.triBuf},
@@ -3701,7 +3664,7 @@ func (rt *rayTracer) renderCameraWavefrontRayQuery(
 		dev.WriteBuffer(sl.rayBuf, 0, sl.input)
 		enc := dev.BeginEncoder()
 		pass := enc.BeginComputePass()
-		pass.SetPipeline(pipe)
+		pass.SetPipeline(pipe.pipe)
 		pass.SetBindGroup(0, sl.bg)
 		pass.Dispatch(sl.wgX, sl.wgY, 1)
 		pass.End()
