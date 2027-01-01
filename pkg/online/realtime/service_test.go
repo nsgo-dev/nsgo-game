@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -417,6 +418,65 @@ func TestDuplicateSessionPoliciesAndMultiDevice(t *testing.T) {
 			t.Fatalf("duplicate dial err = %v, want 409", err)
 		}
 	})
+}
+
+// closeAnswerListener runs onAnswer each time the server is about to write a close frame to a connection it accepted.
+type closeAnswerListener struct {
+	net.Listener
+	onAnswer func()
+}
+
+func (l *closeAnswerListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &closeAnswerConn{Conn: conn, onAnswer: l.onAnswer}, nil
+}
+
+type closeAnswerConn struct {
+	net.Conn
+	onAnswer func()
+}
+
+func (c *closeAnswerConn) Write(p []byte) (int, error) {
+	if len(p) > 0 && p[0] == 0x88 {
+		c.onAnswer()
+	}
+	return c.Conn.Write(p)
+}
+
+// A client whose Close has returned may connect again at once, so DuplicateRejectNew must not refuse it for the session it has just ended.
+func TestSessionEndsBeforeCloseFrameIsAnswered(t *testing.T) {
+	svc, err := realtime.NewService(realtime.Config{Verify: testVerifier, DuplicatePolicy: realtime.DuplicateRejectNew})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	active := make(chan int, 4)
+	srv := httptest.NewUnstartedServer(svc.Handler())
+	srv.Listener = &closeAnswerListener{Listener: srv.Listener, onAnswer: func() { active <- svc.ActiveSessions() }}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	ws := dialRealtime(t, srv.URL, "tok:alice", "dev-1", false)
+	_ = recvEnvelope(t, ws, 2*time.Second)
+	if err := ws.Close(wsclient.CloseNormal, ""); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case n := <-active:
+		if n != 0 {
+			t.Fatalf("sessions while the server answers the close frame = %d, want 0", n)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server never answered the close frame")
+	}
+	again := dialRealtime(t, srv.URL, "tok:alice", "dev-1", false)
+	if env := recvEnvelope(t, again, 2*time.Second); env.Type != realtime.TypeWelcome {
+		t.Fatalf("second connection got %+v, want the welcome", env)
+	}
 }
 
 func TestTwoServicesOverSharedBusIncludingLargeRefAndBackendMount(t *testing.T) {

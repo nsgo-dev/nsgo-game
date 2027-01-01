@@ -424,10 +424,8 @@ func (s *Service) handleSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	s.readLoop(sess)
-	sess.closeWith(1000, "")
-	writerWG.Wait()
-	_ = conn.Close()
 
+	// End the session before answering the client's close frame: the client takes the answer as done and may connect again at once, and DuplicateRejectNew must not refuse it for the session it has just ended.
 	publishOffline, emitOffline, offlineEv, offFollowers := s.unregisterSession(sess)
 	if emitOffline {
 		s.pushStatusToSessions(offFollowers, offlineEv)
@@ -446,6 +444,10 @@ func (s *Service) handleSocket(w http.ResponseWriter, r *http.Request) {
 		})
 		pubCancel()
 	}
+
+	sess.closeWith(1000, "")
+	writerWG.Wait()
+	_ = conn.Close()
 }
 
 func (s *Service) writeLoop(sess *wsSession) {
@@ -523,8 +525,7 @@ func (s *Service) readLoop(sess *wsSession) {
 		case wsproto.OpPong:
 			// Read deadline already refreshed on next iteration.
 		case wsproto.OpClose:
-			sess.closeWith(1000, "")
-			return
+			return // handleSocket answers once the session has ended
 		case wsproto.OpBinary:
 			sess.closeWith(1003, "text frames only")
 			return

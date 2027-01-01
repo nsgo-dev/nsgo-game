@@ -1398,8 +1398,8 @@ func (s *WebSocketServer) admit(h hello, c *wsClientConn) ([]byte, bool) {
 	return reply, true
 }
 
-// clientGone ends a client's connection: a close frame is a leave unless it carries wsCloseReconnect, and anything else is a drop that keeps the session for the grace period. A connection that a resume already replaced reports nothing.
-func (s *WebSocketServer) clientGone(c *wsClientConn, goodbye bool) {
+// endSession takes a client off its session: a goodbye is a leave, and anything else is a drop that keeps the session for the grace period. A connection that is no longer its session's link, because endSession already ran or a resume or kick replaced it, reports nothing.
+func (s *WebSocketServer) endSession(c *wsClientConn, goodbye bool) {
 	s.mu.Lock()
 	if !s.closed {
 		if sess := s.table.sessions[c.id]; sess != nil && sess.link == c {
@@ -1411,8 +1411,13 @@ func (s *WebSocketServer) clientGone(c *wsClientConn, goodbye bool) {
 		}
 	}
 	s.mu.Unlock()
-	_ = c.conn.Close()
 	s.notify()
+}
+
+// clientGone ends a client's session, unless it has ended already, and its connection.
+func (s *WebSocketServer) clientGone(c *wsClientConn, goodbye bool) {
+	s.endSession(c, goodbye)
+	_ = c.conn.Close()
 }
 
 func (s *WebSocketServer) readClientLoop(c *wsClientConn) {
@@ -1457,11 +1462,20 @@ func (s *WebSocketServer) readClientLoop(c *wsClientConn) {
 		case wsOpPong:
 			c.metrics.handlePong(payload, time.Now())
 		case wsOpClose:
+			// A browser cannot drop its socket without a close frame, so a client that closes to reconnect says so with its close code.
+			goodbye = wsCloseCode(payload) != wsCloseReconnect
+			// End the session before answering: the client takes the answer as done and may dial again at once, and must not be refused for the seat, the account or the MaxActivePerIP slot it has just given up.
+			s.endSession(c, goodbye)
+			// Kick and Close no longer see this connection, so cut it off here as they would when the client does not read its answer.
+			cut := time.AfterFunc(wsCloseFlushTimeout, func() {
+				c.closing.Store(true)
+				_ = c.conn.SetWriteDeadline(time.Now())
+				_ = c.conn.Close()
+			})
 			c.writeMu.Lock()
 			_ = writeWSFrameDeadline(c.conn, &c.closing, wsOpClose, false, nil)
 			c.writeMu.Unlock()
-			// A browser cannot drop its socket without a close frame, so a client that closes to reconnect says so with its close code.
-			goodbye = wsCloseCode(payload) != wsCloseReconnect
+			cut.Stop()
 			return
 		case wsOpBinary, wsOpText:
 			if inFrag {
