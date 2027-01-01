@@ -326,7 +326,7 @@ func TestColorMatrixOnSpriteAndBatchGPUAndCPUFallback(t *testing.T) {
 		// Trailing unshaded draw to confirm zero shader leak.
 		d.DrawImageFrom(atlas.Image, 0, 0, 16, 16, 40, 0, 16, 16)
 
-		if hasShaderCompiler {
+		if hasShaders {
 			if !d.Shaded() {
 				t.Fatal("expected Batch.ColorMatrix to use GPU shader when shaders are available")
 			}
@@ -456,14 +456,14 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 		var d core.Drawing
 		batch.Draw(&d)
 
-		if !hasShaderCompiler {
+		if !hasShaders {
 			if d.Shaded() {
 				t.Fatal("nsgo_noshader DropShadowFilter must not emit shader ops")
 			}
 		} else if !d.Shaded() {
 			t.Fatal("expected DropShadowFilter to record GPU shader op")
 		}
-		if hasShaderCompiler && canRenderCanvasShaders(t) {
+		if hasShaders && canRenderCanvasShaders(t) {
 			plainSp := sp
 			plainSp.Filters = nil
 			plainBatch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&plainSp}}
@@ -516,7 +516,7 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 		var d core.Drawing
 		batch.Draw(&d)
 
-		if hasShaderCompiler && canRenderCanvasShaders(t) {
+		if hasShaders && canRenderCanvasShaders(t) {
 			plainSp := sp
 			plainSp.Filters = nil
 			plainBatch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&plainSp}}
@@ -578,7 +578,7 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 		batch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&sp}}
 		var d core.Drawing
 		batch.Draw(&d)
-		if hasShaderCompiler && canRenderCanvasShaders(t) {
+		if hasShaders && canRenderCanvasShaders(t) {
 			plainSp := sp
 			plainSp.Filters = nil
 			plainBatch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&plainSp}}
@@ -593,7 +593,7 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 		sp.Filters = cfFS
 		d.Reset()
 		batch.Draw(&d)
-		if hasShaderCompiler && canRenderCanvasShaders(t) {
+		if hasShaders && canRenderCanvasShaders(t) {
 			plainSp := sp
 			plainSp.Filters = nil
 			plainBatch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&plainSp}}
@@ -612,7 +612,7 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 		if len(d.Ops) == 0 {
 			t.Fatal("BlurFilter recorded 0 ops")
 		}
-		if !hasShaderCompiler && d.Shaded() {
+		if !hasShaders && d.Shaded() {
 			t.Fatal("nsgo_noshader BlurFilter must not record shader ops")
 		}
 
@@ -628,7 +628,7 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 		if len(d.Ops) == 0 {
 			t.Fatal("NewPipelineFilter recorded 0 ops")
 		}
-		if !hasShaderCompiler && d.Shaded() {
+		if !hasShaders && d.Shaded() {
 			t.Fatal("nsgo_noshader NewPipelineFilter must not record shader ops")
 		}
 		sp.Filters.Dispose()
@@ -675,7 +675,7 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 			t.Fatalf("steady-state ResizeCount = %d, want 1", fs.ResizeCount())
 		}
 
-		if !hasShaderCompiler {
+		if !hasShaders {
 			id1, v1 := extractCaptureID(&d1)
 			id2, v2 := extractCaptureID(&d2)
 			id3, v3 := extractCaptureID(&d3)
@@ -949,7 +949,7 @@ func TestRotatedFlippedGPUEffectAndThickOutlineFallback(t *testing.T) {
 		}
 
 		// URI-only atlas with Thickness > 4 still runs on GPU shader when available (no CPU pixels).
-		if hasShaderCompiler {
+		if hasShaders {
 			uriAtlas := &sprite.Atlas{
 				Image: core.ImageSource{URI: "https://example.com/bar.png", Size: core.Size{Width: 20, Height: 20}},
 				Frames: map[string]sprite.Frame{

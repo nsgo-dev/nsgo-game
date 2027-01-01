@@ -87,7 +87,7 @@ quit := &gameui.Button{Text: "Quit", Variation: "danger_button"}
 
 ### 着色器材质（`UIMaterial` 与 `StyleBoxShader`）
 
-将 `*gameui.UIMaterial` 绑定到 `StyleBox.Material`（配合 `StyleBoxShader`、`StyleBoxImage` 或 `StyleBoxFlat`）或直接赋给 `Panel`、`Button`、`ProgressBar`、`ImageProgress`、`Image`、`ColorRect`、`VBox`、`HBox`、`ScreenCanvas`，即可在 `Save`/`Restore` 中发出 `Drawing.DrawShader`（过程化填充与边框）或 `Drawing.SetShader`/`Drawing.ClearShader`（着色精灵与九宫格）。内置五个按需经 `PresetShader` 编译的 Kage 预设：`SheenSweep`、`NeonGlowBorder`、`Dissolve`、`ChromaticGlitch` 与 `RadialCooldownGlow`，uniform 同时支持 `core.AnimatedNode` 帧时钟值。设置 `UIMaterial.Disabled` 或 `Theme.DisableShaders` 可回退到纯色/图像绘制（不支持着色器的构建目标会自动回退）。
+将 `*gameui.UIMaterial` 绑定到 `StyleBox.Material`（配合 `StyleBoxShader`、`StyleBoxImage` 或 `StyleBoxFlat`）或直接赋给 `Panel`、`Button`、`ProgressBar`、`ImageProgress`、`Image`、`ColorRect`、`VBox`、`HBox`、`ScreenCanvas`，即可在 `Save`/`Restore` 中发出 `Drawing.DrawShader`（过程化填充与边框）或 `Drawing.SetShader`/`Drawing.ClearShader`（着色精灵与九宫格）。内置五个预编译的 Kage 预设，首次使用时经 `PresetShader` 加载：`SheenSweep`、`NeonGlowBorder`、`Dissolve`、`ChromaticGlitch` 与 `RadialCooldownGlow`，uniform 同时支持 `core.AnimatedNode` 帧时钟值。设置 `UIMaterial.Disabled` 或 `Theme.DisableShaders` 可回退到纯色/图像绘制（不支持着色器的构建目标会自动回退）。
 
 ```go
 cardBox := &gameui.StyleBox{

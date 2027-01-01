@@ -1,6 +1,7 @@
 package sprite
 
 import (
+	_ "embed"
 	"image"
 	"math"
 	"reflect"
@@ -457,57 +458,8 @@ func (f *DropShadowFilter) Apply(d *core.Drawing, src core.ImageSource, x, y, w,
 	return true
 }
 
-const dropShadowShaderSource = `package main
-
-var Offset vec2
-var Blur float
-var ShadowColor vec4
-
-func sampleAlpha(p vec2, sz vec2) float {
-	if p.x < 0.0 || p.y < 0.0 || p.x >= sz.x || p.y >= sz.y {
-		return 0.0
-	}
-	return image0At(p).a
-}
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	rSize := max(rectSize(), vec2(1.0))
-	iSize := image0Size()
-	scale := iSize / rSize
-	p := pos * scale
-	fg := image0At(p)
-
-	sp := (pos - Offset) * scale
-	var sa float
-	if Blur <= 0.0 {
-		sa = sampleAlpha(sp, iSize)
-	} else {
-		r := min(Blur, 64.0) * max(scale.x, scale.y)
-		step := max(1.0, r/4.0)
-		sigma := max(r*0.5, 0.25)
-		invTwoS2 := 0.5 / (sigma * sigma)
-		acc := 0.0
-		wSum := 0.0
-		for iy := 0; iy < 9; iy++ {
-			dy := (float(iy) - 4.0) * step
-			wy := exp(-dy * dy * invTwoS2)
-			for ix := 0; ix < 9; ix++ {
-				dx := (float(ix) - 4.0) * step
-				w := wy * exp(-dx*dx*invTwoS2)
-				acc += sampleAlpha(sp+vec2(dx, dy), iSize) * w
-				wSum += w
-			}
-		}
-		if wSum > 0.0 {
-			sa = acc / wSum
-		}
-	}
-
-	shA := clamp(sa*ShadowColor.a, 0.0, 1.0)
-	shadow := vec4(ShadowColor.rgb*shA, shA)
-	return fg + shadow*(1.0-fg.a)
-}
-`
+//go:embed shaders/drop_shadow.nsgoir
+var dropShadowShaderIR []byte
 
 var (
 	dropShadowProgMu   sync.Mutex
@@ -520,7 +472,7 @@ func dropShadowProgram() (*core.ShaderProgram, error) {
 	dropShadowProgMu.Lock()
 	defer dropShadowProgMu.Unlock()
 	if !dropShadowProgDone {
-		dropShadowProg, dropShadowProgErr = core.CompileShader(dropShadowShaderSource)
+		dropShadowProg, dropShadowProgErr = core.LoadShaderIR(dropShadowShaderIR)
 		dropShadowProgDone = true
 	}
 	return dropShadowProg, dropShadowProgErr
@@ -597,62 +549,8 @@ func (f *GlowFilter) Apply(d *core.Drawing, src core.ImageSource, x, y, w, h flo
 	return true
 }
 
-const glowShaderSource = `package main
-
-var Radius float
-var GlowColor vec4
-var Intensity float
-var Inner float
-
-func sampleAlpha(p vec2, sz vec2) float {
-	if p.x < 0.0 || p.y < 0.0 || p.x >= sz.x || p.y >= sz.y {
-		return 0.0
-	}
-	return image0At(p).a
-}
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	rSize := max(rectSize(), vec2(1.0))
-	iSize := image0Size()
-	scale := iSize / rSize
-	p := pos * scale
-	fg := image0At(p)
-
-	r := min(max(Radius, 0.0), 64.0) * max(scale.x, scale.y)
-	if !(r > 0.0) || !(Intensity > 0.0) {
-		return fg
-	}
-	step := max(1.0, r/4.0)
-	sigma := max(r*0.5, 0.25)
-	invTwoS2 := 0.5 / (sigma * sigma)
-	acc := 0.0
-	wSum := 0.0
-	for iy := 0; iy < 9; iy++ {
-		dy := (float(iy) - 4.0) * step
-		wy := exp(-dy * dy * invTwoS2)
-		for ix := 0; ix < 9; ix++ {
-			dx := (float(ix) - 4.0) * step
-			w := wy * exp(-dx*dx*invTwoS2)
-			acc += sampleAlpha(p+vec2(dx, dy), iSize) * w
-			wSum += w
-		}
-	}
-	ga := 0.0
-	if wSum > 0.0 {
-		ga = acc / wSum
-	}
-	if Inner > 0.5 {
-		if fg.a <= 0.0 {
-			return vec4(0.0)
-		}
-		edge := clamp((1.0-ga)*Intensity, 0.0, 1.0)
-		return vec4(mix(fg.rgb, GlowColor.rgb*fg.a, edge), fg.a)
-	}
-	strength := clamp(ga*Intensity, 0.0, 1.0)
-	glow := vec4(GlowColor.rgb*strength, strength)
-	return fg + glow*(1.0-fg.a)
-}
-`
+//go:embed shaders/glow.nsgoir
+var glowShaderIR []byte
 
 var (
 	glowProgMu   sync.Mutex
@@ -665,7 +563,7 @@ func glowProgram() (*core.ShaderProgram, error) {
 	glowProgMu.Lock()
 	defer glowProgMu.Unlock()
 	if !glowProgDone {
-		glowProg, glowProgErr = core.CompileShader(glowShaderSource)
+		glowProg, glowProgErr = core.LoadShaderIR(glowShaderIR)
 		glowProgDone = true
 	}
 	return glowProg, glowProgErr
@@ -798,47 +696,8 @@ func (f *BlurFilter) Apply(d *core.Drawing, src core.ImageSource, x, y, w, h flo
 	return true
 }
 
-const blur1DShaderSource = `package main
-
-var Radius float
-var Direction vec2
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	rSize := max(rectSize(), vec2(1.0))
-	iSize := image0Size()
-	scale := iSize / rSize
-	p := pos * scale
-	c := image0At(p)
-	r := min(max(Radius, 0.0), 64.0) * max(scale.x, scale.y)
-	if !(r > 0.0) {
-		return c
-	}
-	step := 1.0
-	if r > 6.0 {
-		step = r / 6.0
-	}
-	sigma := max(r*0.5, 0.25)
-	invTwoS2 := 0.5 / (sigma * sigma)
-	lo := vec2(0.5, 0.5)
-	hi := max(iSize-vec2(0.5, 0.5), lo)
-	acc := vec4(0.0)
-	wSum := 0.0
-	for i := 0; i < 13; i++ {
-		k := float(i) - 6.0
-		d := k * step
-		wt := exp(-d * d * invTwoS2)
-		sp := clamp(p+Direction*d, lo, hi)
-		acc += image0At(sp) * wt
-		wSum += wt
-	}
-	if !(wSum > 0.0) {
-		return c
-	}
-	out := acc / wSum
-	a := clamp(out.a, 0.0, 1.0)
-	return vec4(clamp(out.rgb, vec3(0.0), vec3(a)), a)
-}
-`
+//go:embed shaders/blur_1d.nsgoir
+var blur1DShaderIR []byte
 
 var (
 	blur1DProgMu   sync.Mutex
@@ -851,7 +710,7 @@ func blur1DProgram() (*core.ShaderProgram, error) {
 	blur1DProgMu.Lock()
 	defer blur1DProgMu.Unlock()
 	if !blur1DProgDone {
-		blur1DProg, blur1DProgErr = core.CompileShader(blur1DShaderSource)
+		blur1DProg, blur1DProgErr = core.LoadShaderIR(blur1DShaderIR)
 		blur1DProgDone = true
 	}
 	return blur1DProg, blur1DProgErr

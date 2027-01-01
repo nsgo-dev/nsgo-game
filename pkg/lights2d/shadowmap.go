@@ -1,6 +1,7 @@
 package lights2d
 
 import (
+	_ "embed"
 	"image"
 	"image/color"
 	"math"
@@ -684,277 +685,31 @@ func sampleDirectionalShadowCPU(data *dirShadowData, wx, wy float64, filter Shad
 	return clamp01(sum)
 }
 
-// pointLightShadowKageSource renders a single point, spot, or cookie light with
+// pointLightShadowShaderIR renders a single point, spot, or cookie light with
 // 1D polar shadow-distance map (image0) and optional cookie texture (image1),
 // supporting ShadowFilterNone, ShadowFilterPCF5, and ShadowFilterPCF13 with
 // seamless ±pi wrap-around.
-const pointLightShadowKageSource = `package main
+//
+//go:embed shaders/point_light_shadow.nsgoir
+var pointLightShadowShaderIR []byte
 
-var RectOrigin vec2
-var LightPosRadiusFalloff vec4
-var LightColorScale vec4
-var ConeParams vec4
-var CookieParams vec4
-var CookieOffset vec2
-var ShadowParams vec4
-
-func wrapAngle(a float) float {
-	return a - 6.2831853*floor((a+3.14159265)/6.2831853)
-}
-
-func wrapIdx(idx float, w float) float {
-	r := idx - w*floor(idx/w)
-	if r < 0.0 || r >= w {
-		r = 0.0
-	}
-	return r
-}
-
-func decodeDist16(tex vec4) float {
-	return (tex.r*65280.0 + tex.g*255.0) / 65535.0
-}
-
-func cmpPolarBin(idx float, w float, fragDist float, bias float) float {
-	tx := wrapIdx(idx, w) + 0.5
-	occDist := decodeDist16(image0At(vec2(tx, 0.5)))
-	if fragDist <= occDist+bias {
-		return 1.0
-	}
-	return 0.0
-}
-
-func samplePolarLinear(sx float, w float, fragDist float, bias float) float {
-	shifted := sx - 0.5
-	x0 := floor(shifted)
-	f := shifted - x0
-	v0 := cmpPolarBin(x0, w, fragDist, bias)
-	v1 := cmpPolarBin(x0+1.0, w, fragDist, bias)
-	return mix(v0, v1, f)
-}
-
-func samplePolarShadow(dx float, dy float, reach float, mode float, smoothStep float, bias float) float {
-	dist := sqrt(dx*dx + dy*dy)
-	if dist <= 0.0001 || reach <= 0.0 {
-		return 1.0
-	}
-	fragDist := dist / reach
-	if fragDist >= 1.0 {
-		return 1.0
-	}
-	w := image0Size().x
-	ang := atan2(dy, dx)
-	u := (ang + 3.14159265) / 6.2831853
-	u = u - floor(u)
-	baseX := u * w
-
-	if mode < 0.5 {
-		return cmpPolarBin(floor(baseX), w, fragDist, bias)
-	}
-	if mode < 1.5 {
-		vis := 0.0
-		vis = vis + 0.13*samplePolarLinear(baseX-2.0*smoothStep, w, fragDist, bias)
-		vis = vis + 0.22*samplePolarLinear(baseX-1.0*smoothStep, w, fragDist, bias)
-		vis = vis + 0.30*samplePolarLinear(baseX, w, fragDist, bias)
-		vis = vis + 0.22*samplePolarLinear(baseX+1.0*smoothStep, w, fragDist, bias)
-		vis = vis + 0.13*samplePolarLinear(baseX+2.0*smoothStep, w, fragDist, bias)
-		return clamp(vis, 0.0, 1.0)
-	}
-	vis := 0.0
-	vis = vis + 0.010831*samplePolarLinear(baseX-6.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.024437*samplePolarLinear(baseX-5.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.047552*samplePolarLinear(baseX-4.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.079805*samplePolarLinear(baseX-3.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.115517*samplePolarLinear(baseX-2.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.144215*samplePolarLinear(baseX-1.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.155286*samplePolarLinear(baseX, w, fragDist, bias)
-	vis = vis + 0.144215*samplePolarLinear(baseX+1.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.115517*samplePolarLinear(baseX+2.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.079805*samplePolarLinear(baseX+3.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.047552*samplePolarLinear(baseX+4.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.024437*samplePolarLinear(baseX+5.0*smoothStep, w, fragDist, bias)
-	vis = vis + 0.010831*samplePolarLinear(baseX+6.0*smoothStep, w, fragDist, bias)
-	return clamp(vis, 0.0, 1.0)
-}
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	worldPos := RectOrigin + pos
-	dxy := worldPos - LightPosRadiusFalloff.xy
-	distSq := dot(dxy, dxy)
-	reach := ShadowParams.w
-	if reach <= 0.0 || distSq >= reach*reach {
-		return vec4(0.0)
-	}
-	vis := samplePolarShadow(dxy.x, dxy.y, reach, ShadowParams.x, ShadowParams.y, ShadowParams.z)
-
-	if ConeParams.w > 0.5 {
-		// ShadowColor tint pass: tint occluded regions within light reach.
-		r := LightPosRadiusFalloff.z
-		if r <= 0.0 {
-			r = reach
-		}
-		if distSq >= r*r {
-			return vec4(0.0)
-		}
-		dist := sqrt(distSq)
-		t := clamp(1.0-dist/r, 0.0, 1.0)
-		atten := pow(t, LightPosRadiusFalloff.w)
-		spread := ConeParams.y
-		if spread > 0.0 && spread < 6.2831853 && dist > 0.0001 {
-			halfSpread := spread * 0.5
-			ang := atan2(dxy.y, dxy.x)
-			diff := abs(wrapAngle(ang - ConeParams.x))
-			if diff >= halfSpread {
-				return vec4(0.0)
-			}
-			u := clamp(diff/halfSpread, 0.0, 1.0)
-			atten = atten * (1.0 - u*u*(3.0-2.0*u))
-		}
-		a := clamp((1.0-vis)*atten*LightColorScale.a, 0.0, 1.0)
-		return vec4(LightColorScale.rgb*a, a)
-	}
-
-	if ConeParams.z > 0.5 {
-		// Textured cookie light pass.
-		lx := dxy.x*CookieParams.z - dxy.y*CookieParams.w - CookieOffset.x
-		ly := dxy.x*CookieParams.w + dxy.y*CookieParams.z - CookieOffset.y
-		uv := vec2(lx*CookieParams.x+0.5, ly*CookieParams.y+0.5)
-		if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
-			return vec4(0.0)
-		}
-		c := image1At(uv * image1Size())
-		s := clamp(LightColorScale.a*vis, 0.0, 1.0)
-		return vec4(c.rgb*LightColorScale.rgb*s, c.a*s)
-	}
-
-	radius := LightPosRadiusFalloff.z
-	if radius <= 0.0 || distSq >= radius*radius {
-		return vec4(0.0)
-	}
-	dist := sqrt(distSq)
-	t := clamp(1.0-dist/radius, 0.0, 1.0)
-	atten := pow(t, LightPosRadiusFalloff.w)
-
-	spread := ConeParams.y
-	if spread > 0.0 && spread < 6.2831853 && dist > 0.0001 {
-		halfSpread := spread * 0.5
-		ang := atan2(dxy.y, dxy.x)
-		diff := abs(wrapAngle(ang - ConeParams.x))
-		if diff >= halfSpread {
-			return vec4(0.0)
-		}
-		u := clamp(diff/halfSpread, 0.0, 1.0)
-		atten = atten * (1.0 - u*u*(3.0-2.0*u))
-	}
-
-	a := clamp(atten*LightColorScale.a*vis, 0.0, 1.0)
-	return vec4(LightColorScale.rgb*a, a)
-}
-`
-
-// dirLightShadowKageSource renders a single DirectionalLight with its 2-row 1D
+// dirLightShadowShaderIR renders a single DirectionalLight with its 2-row 1D
 // linear shadow-distance map (image0) using ShadowFilterNone, PCF5, or PCF13
 // in a single GPU pass with zero offscreen viewport canvases.
-const dirLightShadowKageSource = `package main
-
-var RectOrigin vec2
-var LightColorScale vec4
-var DirProj vec4
-var DirDepth vec4
-var ShadowParams vec4
-
-func decodeDist16(tex vec4) float {
-	return (tex.r*65280.0 + tex.g*255.0) / 65535.0
-}
-
-func cmpDirBin(idx float, w float, fNorm float, bias float, maxDistNorm float) float {
-	if idx < 0.0 || idx >= w {
-		return 1.0
-	}
-	tx := idx + 0.5
-	fStart := decodeDist16(image0At(vec2(tx, 0.5)))
-	if fStart >= 0.999 {
-		return 1.0
-	}
-	if fNorm <= fStart+bias {
-		return 1.0
-	}
-	if maxDistNorm > 0.0 {
-		fEnd := decodeDist16(image0At(vec2(tx, 1.5)))
-		if fNorm > fEnd+maxDistNorm {
-			return 1.0
-		}
-	}
-	return 0.0
-}
-
-func sampleDirLinear(sx float, w float, fNorm float, bias float, maxDistNorm float) float {
-	shifted := sx - 0.5
-	x0 := floor(shifted)
-	f := shifted - x0
-	v0 := cmpDirBin(x0, w, fNorm, bias, maxDistNorm)
-	v1 := cmpDirBin(x0+1.0, w, fNorm, bias, maxDistNorm)
-	return mix(v0, v1, f)
-}
-
-func sampleDirShadow(u float, fNorm float, bias float, maxDistNorm float, mode float, smoothStep float) float {
-	w := image0Size().x
-	baseX := u * w
-	if mode < 0.5 {
-		return cmpDirBin(floor(baseX), w, fNorm, bias, maxDistNorm)
-	}
-	if mode < 1.5 {
-		vis := 0.0
-		vis = vis + 0.13*sampleDirLinear(baseX-2.0*smoothStep, w, fNorm, bias, maxDistNorm)
-		vis = vis + 0.22*sampleDirLinear(baseX-1.0*smoothStep, w, fNorm, bias, maxDistNorm)
-		vis = vis + 0.30*sampleDirLinear(baseX, w, fNorm, bias, maxDistNorm)
-		vis = vis + 0.22*sampleDirLinear(baseX+1.0*smoothStep, w, fNorm, bias, maxDistNorm)
-		vis = vis + 0.13*sampleDirLinear(baseX+2.0*smoothStep, w, fNorm, bias, maxDistNorm)
-		return clamp(vis, 0.0, 1.0)
-	}
-	vis := 0.0
-	vis = vis + 0.010831*sampleDirLinear(baseX-6.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.024437*sampleDirLinear(baseX-5.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.047552*sampleDirLinear(baseX-4.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.079805*sampleDirLinear(baseX-3.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.115517*sampleDirLinear(baseX-2.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.144215*sampleDirLinear(baseX-1.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.155286*sampleDirLinear(baseX, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.144215*sampleDirLinear(baseX+1.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.115517*sampleDirLinear(baseX+2.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.079805*sampleDirLinear(baseX+3.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.047552*sampleDirLinear(baseX+4.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.024437*sampleDirLinear(baseX+5.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	vis = vis + 0.010831*sampleDirLinear(baseX+6.0*smoothStep, w, fNorm, bias, maxDistNorm)
-	return clamp(vis, 0.0, 1.0)
-}
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	worldPos := RectOrigin + pos
-	p := -worldPos.x*DirProj.y + worldPos.y*DirProj.x
-	f := worldPos.x*DirProj.x + worldPos.y*DirProj.y
-	u := (p - DirProj.z) * DirProj.w
-	fNorm := (f - DirDepth.x) * DirDepth.y
-	vis := sampleDirShadow(u, fNorm, DirDepth.z, DirDepth.w, ShadowParams.x, ShadowParams.y)
-
-	if ShadowParams.z > 0.5 {
-		a := clamp((1.0-vis)*LightColorScale.a, 0.0, 1.0)
-		return vec4(LightColorScale.rgb*a, a)
-	}
-	a := clamp(vis*LightColorScale.a, 0.0, 1.0)
-	return vec4(LightColorScale.rgb*a, a)
-}
-`
+//
+//go:embed shaders/dir_light_shadow.nsgoir
+var dirLightShadowShaderIR []byte
 
 func pointLightShadowShader() (*core.ShaderProgram, error) {
 	pointShadowShaderOnce.Do(func() {
-		pointShadowShaderProg, pointShadowShaderErr = core.CompileShader(pointLightShadowKageSource)
+		pointShadowShaderProg, pointShadowShaderErr = core.LoadShaderIR(pointLightShadowShaderIR)
 	})
 	return pointShadowShaderProg, pointShadowShaderErr
 }
 
 func dirLightShadowShader() (*core.ShaderProgram, error) {
 	dirShadowShaderOnce.Do(func() {
-		dirShadowShaderProg, dirShadowShaderErr = core.CompileShader(dirLightShadowKageSource)
+		dirShadowShaderProg, dirShadowShaderErr = core.LoadShaderIR(dirLightShadowShaderIR)
 	})
 	return dirShadowShaderProg, dirShadowShaderErr
 }

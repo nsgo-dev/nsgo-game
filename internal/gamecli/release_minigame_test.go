@@ -56,7 +56,7 @@ export:
 	if code := run([]string{"release", dir}, a); code != 0 {
 		t.Fatalf("exit %d (stderr: %s)", code, stderr)
 	}
-	if want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-target", "minigame_wechat,minigame_douyin"}}; !reflect.DeepEqual(*calls, want) {
+	if want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "minigame_wechat,minigame_douyin"}}; !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("ran %q, want %q", *calls, want)
 	}
 	if want := []project.NSGoMiniGameSubpackage{{Name: "chapter1", Resources: []string{"level1"}}}; !reflect.DeepEqual(during, want) {

@@ -392,7 +392,7 @@ assets:
 		t.Fatalf("ExportLastError = %v, want nil", err)
 	}
 	wantOutDir := filepath.Join(dir, "build", "release")
-	wantArgs := []string{"-C", dir, "tool", "nsgo", "build", "-target", "web", "-output", filepath.FromSlash("build/release")}
+	wantArgs := []string{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "web", "-output", filepath.FromSlash("build/release")}
 	mu.Lock()
 	if len(ranArgs) != 1 || !reflect.DeepEqual(ranArgs[0], wantArgs) {
 		t.Fatalf("runner args = %q, want [%q]", ranArgs, wantArgs)

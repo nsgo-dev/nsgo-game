@@ -60,7 +60,7 @@ func TestReleaseBuildsEveryPlatformByDefault(t *testing.T) {
 	if code := run([]string{"release", dir}, a); code != 0 {
 		t.Fatalf("exit %d (stderr: %s)", code, stderr)
 	}
-	want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-target", "macos,windows,linux,web,ios,android"}}
+	want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "macos,windows,linux,web,ios,android"}}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("ran %q, want %q", *calls, want)
 	}
@@ -91,7 +91,7 @@ export:
 	if code := run([]string{"release", "-channel", "store", "-jobs", "3", dir}, a); code != 0 {
 		t.Fatalf("exit %d (stderr: %s)", code, stderr)
 	}
-	want := [][]string{{"-C", dir, "tool", "nsgo", "build",
+	want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release",
 		"-target", "macos,windows_x64,windows_arm64,web,ios,android_arm64,linux",
 		"-output", filepath.FromSlash("build/release"),
 		"-channel", "store",
@@ -124,7 +124,7 @@ func TestReleaseFlagsOverrideGameYAML(t *testing.T) {
 		t.Fatalf("exit %d (stderr: %s)", code, stderr)
 	}
 	want := [][]string{{
-		"-C", dir, "tool", "nsgo", "build",
+		"-C", dir, "tool", "nsgo", "build", "-release",
 		"-target", "macos_arm64,android",
 		"-output", out,
 		"-version", "1.2.3",
@@ -149,7 +149,7 @@ func TestReleaseIgnoresNSGoBuildTargets(t *testing.T) {
 	if code := run([]string{"release", dir}, a); code != 0 {
 		t.Fatalf("exit %d (stderr: %s)", code, stderr)
 	}
-	want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-target", "macos,windows,linux,web,ios,android"}}
+	want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "macos,windows,linux,web,ios,android"}}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("ran %q, want %q", *calls, want)
 	}
@@ -178,7 +178,7 @@ func TestReleaseBuildsDesktopForSteam(t *testing.T) {
 			if code := run(append(append([]string{"release"}, tc.args...), dir), a); code != 0 {
 				t.Fatalf("exit %d (stderr: %s)", code, stderr)
 			}
-			want := [][]string{append([]string{"-C", dir, "tool", "nsgo", "build"}, tc.want...)}
+			want := [][]string{append([]string{"-C", dir, "tool", "nsgo", "build", "-release"}, tc.want...)}
 			if !reflect.DeepEqual(*calls, want) {
 				t.Fatalf("ran %q, want %q", *calls, want)
 			}
@@ -203,8 +203,8 @@ func TestReleaseWithoutPresetsKeepsTheDefaultPlatforms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if args[6] != "macos,windows,linux,web,ios,android" {
-			t.Errorf("%q: -target %q", gameYAML, args[6])
+		if i := slices.Index(args, "-target"); i < 0 || args[i+1] != "macos,windows,linux,web,ios,android" {
+			t.Errorf("%q: arguments %q", gameYAML, args)
 		}
 	}
 }
@@ -219,7 +219,7 @@ func TestReleaseDryRunPrintsTheCommand(t *testing.T) {
 	if len(*calls) != 0 {
 		t.Fatalf("-dry-run ran %q", *calls)
 	}
-	want := "GOFLAGS=-tags=release go -C " + shellQuote([]string{dir}) + " tool nsgo build -target web -output 'my dist'\n"
+	want := "GOFLAGS=-tags=release go -C " + shellQuote([]string{dir}) + " tool nsgo build -release -target web -output 'my dist'\n"
 	if stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", stdout, want)
 	}
@@ -344,7 +344,7 @@ export:
 		if code := run([]string{"release", dir}, a); code != 0 {
 			t.Fatalf("exit %d (stderr: %s)", code, stderr)
 		}
-		want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-target", "windows_x64,linux_x64,linux_arm64,android_arm64,web", "-output", "dist"}}
+		want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "windows_x64,linux_x64,linux_arm64,android_arm64,web", "-output", "dist"}}
 		if !reflect.DeepEqual(*calls, want) {
 			t.Fatalf("ran %q, want %q", *calls, want)
 		}
@@ -375,7 +375,7 @@ export:
 		if code := run([]string{"release", dir}, a); code != 0 {
 			t.Fatalf("exit %d (stderr: %s)", code, stderr)
 		}
-		want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-target", "macos_arm64,windows_x64,linux_x64,linux_arm64,android_arm64,web", "-output", "dist"}}
+		want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "macos_arm64,windows_x64,linux_x64,linux_arm64,android_arm64,web", "-output", "dist"}}
 		if !reflect.DeepEqual(*calls, want) {
 			t.Fatalf("ran %q, want %q", *calls, want)
 		}
@@ -418,7 +418,7 @@ export:
 		if code := run([]string{"release", dir}, a); code != 0 {
 			t.Fatalf("exit %d (stderr: %s)", code, stderr)
 		}
-		want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-target", "macos_arm64,windows_x64,linux_x64,linux_arm64,ios,android_arm64,web", "-output", "dist"}}
+		want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "macos_arm64,windows_x64,linux_x64,linux_arm64,ios,android_arm64,web", "-output", "dist"}}
 		if !reflect.DeepEqual(*calls, want) {
 			t.Fatalf("ran %q, want %q", *calls, want)
 		}
@@ -584,7 +584,7 @@ export:
 		if code := run([]string{"release", dir}, a); code != 0 {
 			t.Fatalf("exit %d (stderr: %s)", code, stderr)
 		}
-		wantCalls := [][]string{{"-C", dir, "tool", "nsgo", "build", "-target", "web,tvos,tvos_simulator,miniprogram_wechat,miniprogram_qq"}}
+		wantCalls := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "web,tvos,tvos_simulator,miniprogram_wechat,miniprogram_qq"}}
 		if !reflect.DeepEqual(*calls, wantCalls) {
 			t.Fatalf("ran %q, want %q", *calls, wantCalls)
 		}
@@ -652,7 +652,7 @@ export:
 		if len(*calls) != 0 {
 			t.Fatalf("-dry-run ran %q", *calls)
 		}
-		wantStdout := "GOFLAGS=-tags=release go -C " + shellQuote([]string{dir}) + " tool nsgo build -target tvos\n"
+		wantStdout := "GOFLAGS=-tags=release go -C " + shellQuote([]string{dir}) + " tool nsgo build -release -target tvos\n"
 		if stdout.String() != wantStdout {
 			t.Fatalf("stdout = %q, want %q", stdout, wantStdout)
 		}

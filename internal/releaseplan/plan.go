@@ -26,7 +26,7 @@ import (
 )
 
 // ReleaseTag is the Go build tag passed to nsgo build so development-only code (pkg/mcp, pkg/tooling/gamedebug, pkg/tooling/hotreload, pkg/tooling/devstate, and physics/AI debug drawing) compiles its release stubs.
-// Templates also set build.release_tags: [release] in nsgo.yaml so `nsgo build -release` (and store/steam builds) apply it automatically.
+// Templates also set build.release_tags: [release] in nsgo.yaml so `nsgo build -release` (which game release runs, and store/steam builds) apply it automatically.
 const ReleaseTag = "release"
 
 // DefaultPlatforms are what game release builds when neither -target nor game.yaml's export presets say otherwise, as nsgo build -target names them: macos, windows, linux and android expand to their architectures, and ios and web are one target each.
@@ -619,7 +619,8 @@ func buildArgs(dir string, opts Options, settings Settings, targets []string) ([
 }
 
 func buildArgsWithExtra(dir string, opts Options, settings Settings, targets []string, presetOutput string, features []string) ([]string, error) {
-	args := []string{"-C", dir, "tool", "nsgo", "build", "-target", strings.Join(targets, ",")}
+	// -release adds nsgo.yaml's build.release_tags, which nsgo build adds by itself only for store and steam builds.
+	args := []string{"-C", dir, "tool", "nsgo", "build", "-release", "-target", strings.Join(targets, ",")}
 	switch {
 	case presetOutput != "":
 		args = append(args, "-output", presetOutput)

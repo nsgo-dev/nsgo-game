@@ -1,0 +1,50 @@
+package main
+
+var Time float
+var Intensity float
+var Shift float
+var Scanlines float
+var BaseColor vec4
+var AccentColor vec4
+var UseImage float
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	inten := clamp(Intensity, 0.0, 1.0)
+	bands := max(Scanlines, 1.0)
+	stepT := floor(Time * 15.0)
+	var uv vec2
+	if UseImage > 0.5 {
+		uv = dst.xy / max(image0Size(), vec2(1.0))
+	} else {
+		uv = pos / max(rectSize(), vec2(1.0))
+	}
+	row := floor(uv.y * bands)
+	rnd := fract(sin(row*127.1+stepT*311.7) * 43758.5453)
+	burst := step(0.65-0.35*inten, fract(sin(row*43.7+stepT*19.3)*9137.3))
+	jitter := (rnd*2.0 - 1.0) * max(Shift, 0.0) * inten
+	offset := jitter * (0.35 + 0.65*burst)
+	scan := 1.0 - 0.16*inten*step(0.5, fract(uv.y*bands*2.0))
+
+	if UseImage > 0.5 {
+		cR := image0At(dst.xy + vec2(offset, 0.0))
+		cG := image0At(dst.xy)
+		cB := image0At(dst.xy - vec2(offset, 0.0))
+		a := max(cG.a, max(cR.a, cB.a))
+		if a <= 0.0 {
+			return vec4(0.0)
+		}
+		rgb := min(vec3(cR.r, cG.g, cB.b)*scan, vec3(a))
+		return vec4(rgb, a)
+	}
+
+	a := clamp(BaseColor.a, 0.0, 1.0)
+	if a <= 0.0 {
+		return vec4(0.0)
+	}
+	edge := clamp(1.0-min(uv.x, 1.0-uv.x)*10.0, 0.0, 1.0)
+	splitMix := clamp((burst*0.75+edge*0.5)*inten, 0.0, 1.0)
+	fringe := vec3(BaseColor.r, mix(BaseColor.g, AccentColor.g, 0.8), mix(BaseColor.b, AccentColor.b, 0.9))
+	rgb := mix(BaseColor.rgb, fringe, splitMix) * scan
+	rgb = clamp(rgb, vec3(0.0), vec3(1.0))
+	return vec4(rgb*a, a)
+}

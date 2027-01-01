@@ -1,0 +1,55 @@
+package main
+
+var Time float
+var BaseColor vec4
+var GlowColor vec4
+var SecondaryColor vec4
+var BorderWidth float
+var GlowRadius float
+var CornerRadius float
+var PulseSpeed float
+var PulseAmount float
+var Intensity float
+var UseImage float
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	size := max(rectSize(), vec2(1.0))
+	p := pos
+	if UseImage > 0.5 {
+		scale := max(pixelScale(), 0.0001)
+		p = dst.xy / scale
+		size = max(image0Size()/scale, vec2(1.0))
+	}
+	half := size * 0.5
+	q := p - half
+	bw := max(BorderWidth, 0.5)
+	inset := max(bw*0.5, 1.0)
+	maxR := max(min(half.x, half.y)-inset, 0.0)
+	r := clamp(CornerRadius, 0.0, maxR)
+	b := max(half-vec2(r+inset), vec2(0.0))
+	dVec := abs(q) - b
+	sdf := length(max(dVec, vec2(0.0))) + min(max(dVec.x, dVec.y), 0.0) - r
+
+	inside := 1.0 - smoothstep(-0.75, 0.75, sdf)
+	coreMask := 1.0 - smoothstep(max(bw*0.5-0.75, 0.0), bw*0.5+0.75, abs(sdf))
+	gr := max(GlowRadius, 1.0)
+	glow := exp(-abs(sdf) / gr * 2.5)
+
+	ang := atan2(q.y, q.x)
+	wave := 0.5 + 0.5*sin(ang*2.0-Time*PulseSpeed*2.0)
+	pulse := 1.0 + clamp(PulseAmount, 0.0, 1.0)*sin(Time*PulseSpeed)
+	secMix := clamp(SecondaryColor.a, 0.0, 1.0) * wave
+	neonRGB := mix(GlowColor.rgb, SecondaryColor.rgb, secMix)
+	neonA := max(GlowColor.a, SecondaryColor.a*secMix)
+
+	var base vec4
+	if UseImage > 0.5 {
+		base = image0At(dst.xy)
+	} else {
+		base = vec4(BaseColor.rgb*BaseColor.a, BaseColor.a) * inside
+	}
+	ga := clamp((coreMask+glow*0.65)*max(Intensity, 0.0)*pulse*neonA, 0.0, 1.0)
+	outA := clamp(base.a+ga*(1.0-base.a), 0.0, 1.0)
+	outRGB := min(base.rgb*(1.0-coreMask*0.7)+neonRGB*ga, vec3(outA))
+	return vec4(outRGB, outA)
+}

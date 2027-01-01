@@ -19,7 +19,7 @@ Games need per-sprite solid-color flash and silhouette, alpha outline, dissolve,
 
 1. **In-batch pixel-buffer path (`Batch.Draw`)**: when an atlas exposes readable pixels (`Atlas.Image.Pixels` or lazily decoded `Atlas.Image.Data`), `Batch.Draw` evaluates the sprite's frame rectangle alone (never sampling outside the frame bounds, preventing atlas neighbor bleed) into a reused per-slot `*image.RGBA` in `Batch.fxPool`, expands the drawn rectangle by `ceil(Outline.Thickness)` pixels on each side when `Outline` is active, folds `Sprite.Tint` into the buffer, and records `DrawImageIn` with a monotonic process-unique `ImageSource.Version` (`nextEffectVersion`). Unchanged static effects hit the slot's cache key and skip pixel recomputation and version bumps; changing parameters reuse the slot's pixel slice in place (reslicing when capacity suffices) and trim idle tail slots back down so memory stays `O(active effected sprites in frame)`.
 2. **URI-only fallback (`Batch.Draw`)**: when an atlas only specifies a `URI` (`core.Src("asset:...")` with neither `Pixels` nor `Data`), full dissolve (`Threshold >= 1`) skips drawing, `Flash` falls back to `DrawTintedImageFrom` (lerping white toward `Flash.Color` by `Strength`, exact for black silhouettes and darkening flashes), and other stages draw the sprite untinted without changing canvas composite ops.
-3. **GPU Kage shader path (`EffectProgram`, `Effect.Uniforms`, `EffectShader`)**: compiles a Kage fragment shader on first call inside `EffectProgram()` (guarded by a mutex rather than a package-level `sync.OnceValues` variable, so Go's linker strips the shader compiler from binaries that never call it). This lets standalone `core.Shader` hero/boss sprites animate uniforms via `core.AnimatedNode` on the platform's frame clock even with `asset:` URI atlases on GPU-backed targets.
+3. **GPU Kage shader path (`EffectProgram`, `Effect.Uniforms`, `EffectShader`)**: loads a precompiled Kage fragment shader on first call inside `EffectProgram()`, so no binary links the shader compiler for it ([why](../architecture/2027-01-01-code-games-link-without-using.md)). This lets standalone `core.Shader` hero/boss sprites animate uniforms via `core.AnimatedNode` on the platform's frame clock even with `asset:` URI atlases on GPU-backed targets.
 
 ### Stage ordering and invariants
 
@@ -40,9 +40,9 @@ Drawing a solid rectangle with `CompositeSourceAtop` on the main canvas affects 
 
 `core.OffscreenImage` requires a `*core.Scope` to allocate and release, is not supported on Android yet, and only records 2D canvas ops — it still cannot perform per-pixel dissolve, palette swap, or solid-color outlines on arbitrary shapes.
 
-### Why not a package-level `sync.OnceValues` variable for `EffectProgram`?
+### Why not compile the shader at run time?
 
-A package-level `var compileEffectProgram = sync.OnceValues(...)` references `core.CompileShader` from package initialization, forcing Go's linker to retain the Kage compiler in every binary importing `sprite`. Measuring `./cmd/wasmprobe` showed this added 1.46 MiB raw / 248 KiB gzipped and breached `benchmarks/web-budget.json`. Moving the lazy check inside `EffectProgram()` with a `sync.Mutex` keeps `wasmprobe` within budget (`7.59 MiB` raw / `2.05 MiB` gzipped).
+A reference to `core.CompileShader` that the linker can reach keeps the Kage compiler in the binary. Keeping the call behind a function nothing calls by default held only until `Batch.Draw` itself drew effects on the GPU, when the compiler came back into every game that draws a sprite.
 
 ### Why not a single global or per-atlas LRU cache keyed by effect parameters?
 

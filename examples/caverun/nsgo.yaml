@@ -8,4 +8,5 @@ dev:
 build:
   output: dist
   targets: [macos, windows, linux, android, web, ios]
-  release_tags: [release]
+  # Its audio is all WAV: leave the FLAC and Ogg Opus decoders out.
+  release_tags: [release, nsgo_noflac, nsgo_noopus]

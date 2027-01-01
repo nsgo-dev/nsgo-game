@@ -1,6 +1,9 @@
 # Check every text file out with LF on every platform, whatever core.autocrlf says, so the canonical YAML checks pass on Windows.
 * text=auto eol=lf
 
+# Precompiled shaders are binary.
+*.nsgoir binary
+
 # The library index and packs are pinned by the SHA-256 of their exact bytes, so Git must never change their line endings.
 library/** -text
 

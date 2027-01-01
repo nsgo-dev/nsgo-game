@@ -1,0 +1,54 @@
+package main
+
+var Progress float
+var Time float
+var StartAngle float
+var Clockwise float
+var BaseColor vec4
+var CooldownColor vec4
+var GlowColor vec4
+var EdgeWidth float
+var Intensity float
+var UseImage float
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	var base vec4
+	var uv vec2
+	if UseImage > 0.5 {
+		base = image0At(dst.xy)
+		uv = dst.xy / max(image0Size(), vec2(1.0))
+	} else {
+		base = vec4(BaseColor.rgb*BaseColor.a, BaseColor.a)
+		uv = pos / max(rectSize(), vec2(1.0))
+	}
+	if base.a <= 0.0 {
+		return vec4(0.0)
+	}
+
+	p := clamp(Progress, 0.0, 1.0)
+	q := uv - vec2(0.5)
+	ang := atan2(q.y, q.x) - StartAngle
+	if Clockwise <= 0.5 {
+		ang = -ang
+	}
+	t := fract(ang / 6.283185307179586)
+
+	outRGB := base.rgb
+	if t > p {
+		ca := clamp(CooldownColor.a, 0.0, 1.0)
+		outRGB = mix(outRGB, CooldownColor.rgb*base.a, ca)
+	}
+
+	pulse := 0.85 + 0.15*sin(Time*6.0)
+	if p > 0.001 && p < 0.999 {
+		ew := max(EdgeWidth, 0.005)
+		dist := abs(t - p)
+		edge := clamp(1.0-dist/ew, 0.0, 1.0)
+		glow := edge * edge * max(Intensity, 0.0) * pulse * GlowColor.a
+		outRGB = min(outRGB+GlowColor.rgb*glow*base.a, vec3(base.a))
+	} else if p >= 0.999 {
+		rim := smoothstep(0.36, 0.5, length(q)) * 0.45 * max(Intensity, 0.0) * pulse * GlowColor.a
+		outRGB = min(outRGB+GlowColor.rgb*rim*base.a, vec3(base.a))
+	}
+	return vec4(outRGB, base.a)
+}

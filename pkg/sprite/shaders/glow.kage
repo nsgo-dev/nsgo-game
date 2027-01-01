@@ -1,0 +1,55 @@
+package main
+
+var Radius float
+var GlowColor vec4
+var Intensity float
+var Inner float
+
+func sampleAlpha(p vec2, sz vec2) float {
+	if p.x < 0.0 || p.y < 0.0 || p.x >= sz.x || p.y >= sz.y {
+		return 0.0
+	}
+	return image0At(p).a
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	rSize := max(rectSize(), vec2(1.0))
+	iSize := image0Size()
+	scale := iSize / rSize
+	p := pos * scale
+	fg := image0At(p)
+
+	r := min(max(Radius, 0.0), 64.0) * max(scale.x, scale.y)
+	if !(r > 0.0) || !(Intensity > 0.0) {
+		return fg
+	}
+	step := max(1.0, r/4.0)
+	sigma := max(r*0.5, 0.25)
+	invTwoS2 := 0.5 / (sigma * sigma)
+	acc := 0.0
+	wSum := 0.0
+	for iy := 0; iy < 9; iy++ {
+		dy := (float(iy) - 4.0) * step
+		wy := exp(-dy * dy * invTwoS2)
+		for ix := 0; ix < 9; ix++ {
+			dx := (float(ix) - 4.0) * step
+			w := wy * exp(-dx*dx*invTwoS2)
+			acc += sampleAlpha(p+vec2(dx, dy), iSize) * w
+			wSum += w
+		}
+	}
+	ga := 0.0
+	if wSum > 0.0 {
+		ga = acc / wSum
+	}
+	if Inner > 0.5 {
+		if fg.a <= 0.0 {
+			return vec4(0.0)
+		}
+		edge := clamp((1.0-ga)*Intensity, 0.0, 1.0)
+		return vec4(mix(fg.rgb, GlowColor.rgb*fg.a, edge), fg.a)
+	}
+	strength := clamp(ga*Intensity, 0.0, 1.0)
+	glow := vec4(GlowColor.rgb*strength, strength)
+	return fg + glow*(1.0-fg.a)
+}

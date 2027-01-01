@@ -1,6 +1,9 @@
 package scene
 
+//go:generate go tool nsgo shader shaders/dissolve.kage
+
 import (
+	_ "embed"
 	"image"
 	"math"
 	"reflect"
@@ -763,33 +766,8 @@ func clamp01(v float64) float64 {
 	return v
 }
 
-const dissolveShaderSource = `package main
-
-var Progress float
-var Feather float
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	sz := max(rectSize(), vec2(1))
-	uv := clamp(pos/sz, vec2(0), vec2(0.999999))
-	oldC := image0At(uv * image0Size())
-	newC := image1At(uv * image1Size())
-	m := image2At(uv * image2Size()).r
-	t := 0.0
-	if Progress <= 0.0 {
-		t = 0.0
-	} else if Progress >= 1.0 {
-		t = 1.0
-	} else if Feather <= 0.0 {
-		if m <= Progress {
-			t = 1.0
-		}
-	} else {
-		u := clamp((Progress*(1.0+Feather)-m)/Feather, 0.0, 1.0)
-		t = u * u * (3.0 - 2.0*u)
-	}
-	return mix(oldC, newC, t)
-}
-`
+//go:embed shaders/dissolve.nsgoir
+var dissolveShaderIR []byte
 
 var (
 	dissolveProgOnce sync.Once
@@ -802,7 +780,7 @@ var (
 
 func dissolveProgram() (*core.ShaderProgram, error) {
 	dissolveProgOnce.Do(func() {
-		dissolveProg, dissolveProgErr = core.CompileShader(dissolveShaderSource)
+		dissolveProg, dissolveProgErr = core.LoadShaderIR(dissolveShaderIR)
 	})
 	return dissolveProg, dissolveProgErr
 }

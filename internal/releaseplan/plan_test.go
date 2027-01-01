@@ -38,7 +38,7 @@ export:
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	wantArgs := []string{"-C", dir, "tool", "nsgo", "build", "-target", "macos_arm64,web", "-output", filepath.FromSlash("build/out"), "-channel", "store"}
+	wantArgs := []string{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "macos_arm64,web", "-output", filepath.FromSlash("build/out"), "-channel", "store"}
 	if !reflect.DeepEqual(plan.Args, wantArgs) {
 		t.Fatalf("Args = %q, want %q", plan.Args, wantArgs)
 	}
@@ -508,7 +508,7 @@ func TestBuildVersionAndSigningOverrides(t *testing.T) {
 		t.Fatalf("AppVersion = %q, want 0.2.0", plan.AppVersion)
 	}
 	wantArgs := []string{
-		"-C", dir, "tool", "nsgo", "build",
+		"-C", dir, "tool", "nsgo", "build", "-release",
 		"-target", "android_arm64,macos_arm64",
 		"-channel", "direct",
 		"-version", "0.2.0",

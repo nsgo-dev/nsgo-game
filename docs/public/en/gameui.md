@@ -87,7 +87,7 @@ quit := &gameui.Button{Text: "Quit", Variation: "danger_button"}
 
 ### Shader materials (`UIMaterial` and `StyleBoxShader`)
 
-Attach a `*gameui.UIMaterial` to `StyleBox.Material` (with `StyleBoxShader`, `StyleBoxImage`, or `StyleBoxFlat`) or directly to `Panel`, `Button`, `ProgressBar`, `ImageProgress`, `Image`, `ColorRect`, `VBox`, `HBox`, or `ScreenCanvas` to emit `Drawing.DrawShader` (procedural fills and borders) or `Drawing.SetShader`/`Drawing.ClearShader` (shading sprites and nine-slices) inside `Save`/`Restore`. Five built-in Kage presets compile lazily via `PresetShader`: `SheenSweep`, `NeonGlowBorder`, `Dissolve`, `ChromaticGlitch`, and `RadialCooldownGlow`; uniforms also accept `core.AnimatedNode` frame-clock values. Set `UIMaterial.Disabled` or `Theme.DisableShaders` to fall back to flat/image drawing (targets built without shaders fall back automatically).
+Attach a `*gameui.UIMaterial` to `StyleBox.Material` (with `StyleBoxShader`, `StyleBoxImage`, or `StyleBoxFlat`) or directly to `Panel`, `Button`, `ProgressBar`, `ImageProgress`, `Image`, `ColorRect`, `VBox`, `HBox`, or `ScreenCanvas` to emit `Drawing.DrawShader` (procedural fills and borders) or `Drawing.SetShader`/`Drawing.ClearShader` (shading sprites and nine-slices) inside `Save`/`Restore`. Five built-in Kage presets ship precompiled and load on first use via `PresetShader`: `SheenSweep`, `NeonGlowBorder`, `Dissolve`, `ChromaticGlitch`, and `RadialCooldownGlow`; uniforms also accept `core.AnimatedNode` frame-clock values. Set `UIMaterial.Disabled` or `Theme.DisableShaders` to fall back to flat/image drawing (targets built without shaders fall back automatically).
 
 ```go
 cardBox := &gameui.StyleBox{

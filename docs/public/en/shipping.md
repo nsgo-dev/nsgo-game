@@ -197,7 +197,7 @@ bunx --bun --package=playwright@1.65.1 node tools/startupcheck/smoke-web.mjs <we
 
 ## Build release packages
 
-`go tool game release` (and the scene editor's Export / Build and Release screens) runs `nsgo build` with `GOFLAGS=-tags=release`, compiling out development-only packages (`pkg/mcp`, `pkg/tooling/gamedebug`, `pkg/tooling/hotreload`, `pkg/tooling/devstate`, and physics/AI debug drawing), verifying built desktop binaries against leaked debug symbols, and writing `CREDITS.md` beside the packages:
+`go tool game release` (and the scene editor's Export / Build and Release screens) runs `nsgo build -release` with `GOFLAGS=-tags=release`, applying `build.release_tags` of `nsgo.yaml` on every channel, compiling out development-only packages (`pkg/mcp`, `pkg/tooling/gamedebug`, `pkg/tooling/hotreload`, `pkg/tooling/devstate`, and physics/AI debug drawing), verifying built desktop binaries against leaked debug symbols, and writing `CREDITS.md` beside the packages:
 
 ```sh
 # Build every export preset in game.yaml (or all six primary targets by default)

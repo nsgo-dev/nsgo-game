@@ -197,7 +197,7 @@ bunx --bun --package=playwright@1.65.1 node tools/startupcheck/smoke-web.mjs <we
 
 ## 构建发布包
 
-`go tool game release`（以及场景编辑器的导出面板 / 构建与发布界面）会自动以 `GOFLAGS=-tags=release` 调用 `nsgo build`，从而把仅限开发期的包（`pkg/mcp`、`pkg/tooling/gamedebug`、`pkg/tooling/hotreload`、`pkg/tooling/devstate` 以及物理与 AI 调试绘制）替换为零开销空实现，并在构建完成后校验桌面端二进制未链接调试符号，同时在产物旁写出 `CREDITS.md`：
+`go tool game release`（以及场景编辑器的导出面板 / 构建与发布界面）会自动以 `GOFLAGS=-tags=release` 调用 `nsgo build -release`，在所有通道都应用 `nsgo.yaml` 的 `build.release_tags`，从而把仅限开发期的包（`pkg/mcp`、`pkg/tooling/gamedebug`、`pkg/tooling/hotreload`、`pkg/tooling/devstate` 以及物理与 AI 调试绘制）替换为零开销空实现，并在构建完成后校验桌面端二进制未链接调试符号，同时在产物旁写出 `CREDITS.md`：
 
 ```sh
 # 按 game.yaml 的导出预设构建（未配置时默认构建全部六个主要平台）

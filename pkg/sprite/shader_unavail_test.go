@@ -1,5 +1,8 @@
-//go:build nsgo_noshader || nsgo_nokage
+//go:build nsgo_noshader
 
 package sprite_test
 
-const hasShaderCompiler = false
+const (
+	hasShaders        = false
+	hasShaderCompiler = false
+)

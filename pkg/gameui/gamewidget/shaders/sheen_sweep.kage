@@ -1,0 +1,34 @@
+package main
+
+var Time float
+var Speed float
+var Angle float
+var Width float
+var Intensity float
+var BaseColor vec4
+var SheenColor vec4
+var UseImage float
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	var base vec4
+	var uv vec2
+	if UseImage > 0.5 {
+		base = image0At(dst.xy)
+		uv = dst.xy / max(image0Size(), vec2(1.0))
+	} else {
+		base = vec4(BaseColor.rgb*BaseColor.a, BaseColor.a)
+		uv = pos / max(rectSize(), vec2(1.0))
+	}
+	if base.a <= 0.0 {
+		return vec4(0.0)
+	}
+	dir := vec2(cos(Angle), sin(Angle))
+	proj := dot(uv-vec2(0.5), dir)
+	center := fract(Time*Speed)*2.4 - 1.2
+	w := max(Width, 0.01)
+	d := abs(proj-center) / w
+	band := clamp(1.0-d, 0.0, 1.0)
+	sheen := band * band * (3.0 - 2.0*band) * max(Intensity, 0.0) * SheenColor.a
+	rgb := min(base.rgb+SheenColor.rgb*sheen*base.a, vec3(base.a))
+	return vec4(rgb, base.a)
+}

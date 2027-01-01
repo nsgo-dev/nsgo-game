@@ -118,7 +118,7 @@ func TestReleaseDryRunListsPluginBuildHooks(t *testing.T) {
 	if len(*hooks) != 2 || !(*hooks)[0].info.DryRun || !(*hooks)[1].info.DryRun {
 		t.Fatalf("hooks = %+v, want before and after as dry runs", *hooks)
 	}
-	command := "GOFLAGS=-tags=release go -C " + shellQuote([]string{dir}) + " tool nsgo build -target web -output dist\n"
+	command := "GOFLAGS=-tags=release go -C " + shellQuote([]string{dir}) + " tool nsgo build -release -target web -output dist\n"
 	if want := "build hooks before: levels\n" + command + "build hooks after: levels\n"; stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", stdout, want)
 	}

@@ -1,0 +1,79 @@
+package main
+
+var Progress float
+var EdgeWidth float
+var EdgeColor vec4
+var BaseColor vec4
+var NoiseScale float
+var Seed float
+var HasNoiseTex float
+var UseImage float
+
+func hash2(cell vec2) float {
+	v := dot(cell, vec2(127.1, 311.7)) + Seed*17.13
+	return fract(sin(v) * 43758.5453)
+}
+
+func valueNoise(uv vec2) float {
+	sc := max(NoiseScale, 1.0)
+	g := uv * sc
+	i := floor(g)
+	f := fract(g)
+	u := f * f * (vec2(3.0) - 2.0*f)
+	n00 := hash2(i)
+	n10 := hash2(i + vec2(1.0, 0.0))
+	n01 := hash2(i + vec2(0.0, 1.0))
+	n11 := hash2(i + vec2(1.0, 1.0))
+	return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y)
+}
+
+func noiseAt(uv vec2) float {
+	if HasNoiseTex > 0.5 {
+		clamped := clamp(uv, vec2(0.0), vec2(0.9999))
+		var nc vec4
+		if UseImage > 0.5 {
+			nc = image1At(clamped * image1Size())
+		} else {
+			nc = image0At(clamped * image0Size())
+		}
+		rgb := nc.rgb
+		if nc.a > 0.001 {
+			rgb = rgb / nc.a
+		}
+		return clamp(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0)
+	}
+	return valueNoise(uv)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	var base vec4
+	var uv vec2
+	if UseImage > 0.5 {
+		base = image0At(dst.xy)
+		uv = dst.xy / max(image0Size(), vec2(1.0))
+	} else {
+		base = vec4(BaseColor.rgb*BaseColor.a, BaseColor.a)
+		uv = pos / max(rectSize(), vec2(1.0))
+	}
+	if base.a <= 0.0 {
+		return vec4(0.0)
+	}
+	p := clamp(Progress, 0.0, 1.0)
+	if p >= 1.0 {
+		return vec4(0.0)
+	}
+	if p <= 0.0 {
+		return base
+	}
+	n := noiseAt(uv)
+	if n < p {
+		return vec4(0.0)
+	}
+	if EdgeWidth > 0.0 && n < p+EdgeWidth && EdgeColor.a > 0.0 {
+		edgeT := 1.0 - clamp((n-p)/max(EdgeWidth, 0.0001), 0.0, 1.0)
+		k := clamp(edgeT*EdgeColor.a, 0.0, 1.0)
+		rgb := mix(base.rgb, EdgeColor.rgb*base.a, k)
+		return vec4(min(rgb, vec3(base.a)), base.a)
+	}
+	return base
+}

@@ -242,7 +242,7 @@ func TestOneGameYAMLServesReleaseEditorAndAssets(t *testing.T) {
 	if code := run([]string{"release", dir}, a); code != 0 {
 		t.Fatalf("release exit %d (stderr: %s)", code, stderr)
 	}
-	want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-target", "web", "-output", filepath.FromSlash("build/release")}}
+	want := [][]string{{"-C", dir, "tool", "nsgo", "build", "-release", "-target", "web", "-output", filepath.FromSlash("build/release")}}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("release ran %q, want %q", *calls, want)
 	}

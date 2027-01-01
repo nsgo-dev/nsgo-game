@@ -1,0 +1,89 @@
+package main
+
+var RectOrigin vec2
+var LightColorScale vec4
+var DirProj vec4
+var DirDepth vec4
+var ShadowParams vec4
+
+func decodeDist16(tex vec4) float {
+	return (tex.r*65280.0 + tex.g*255.0) / 65535.0
+}
+
+func cmpDirBin(idx float, w float, fNorm float, bias float, maxDistNorm float) float {
+	if idx < 0.0 || idx >= w {
+		return 1.0
+	}
+	tx := idx + 0.5
+	fStart := decodeDist16(image0At(vec2(tx, 0.5)))
+	if fStart >= 0.999 {
+		return 1.0
+	}
+	if fNorm <= fStart+bias {
+		return 1.0
+	}
+	if maxDistNorm > 0.0 {
+		fEnd := decodeDist16(image0At(vec2(tx, 1.5)))
+		if fNorm > fEnd+maxDistNorm {
+			return 1.0
+		}
+	}
+	return 0.0
+}
+
+func sampleDirLinear(sx float, w float, fNorm float, bias float, maxDistNorm float) float {
+	shifted := sx - 0.5
+	x0 := floor(shifted)
+	f := shifted - x0
+	v0 := cmpDirBin(x0, w, fNorm, bias, maxDistNorm)
+	v1 := cmpDirBin(x0+1.0, w, fNorm, bias, maxDistNorm)
+	return mix(v0, v1, f)
+}
+
+func sampleDirShadow(u float, fNorm float, bias float, maxDistNorm float, mode float, smoothStep float) float {
+	w := image0Size().x
+	baseX := u * w
+	if mode < 0.5 {
+		return cmpDirBin(floor(baseX), w, fNorm, bias, maxDistNorm)
+	}
+	if mode < 1.5 {
+		vis := 0.0
+		vis = vis + 0.13*sampleDirLinear(baseX-2.0*smoothStep, w, fNorm, bias, maxDistNorm)
+		vis = vis + 0.22*sampleDirLinear(baseX-1.0*smoothStep, w, fNorm, bias, maxDistNorm)
+		vis = vis + 0.30*sampleDirLinear(baseX, w, fNorm, bias, maxDistNorm)
+		vis = vis + 0.22*sampleDirLinear(baseX+1.0*smoothStep, w, fNorm, bias, maxDistNorm)
+		vis = vis + 0.13*sampleDirLinear(baseX+2.0*smoothStep, w, fNorm, bias, maxDistNorm)
+		return clamp(vis, 0.0, 1.0)
+	}
+	vis := 0.0
+	vis = vis + 0.010831*sampleDirLinear(baseX-6.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.024437*sampleDirLinear(baseX-5.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.047552*sampleDirLinear(baseX-4.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.079805*sampleDirLinear(baseX-3.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.115517*sampleDirLinear(baseX-2.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.144215*sampleDirLinear(baseX-1.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.155286*sampleDirLinear(baseX, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.144215*sampleDirLinear(baseX+1.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.115517*sampleDirLinear(baseX+2.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.079805*sampleDirLinear(baseX+3.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.047552*sampleDirLinear(baseX+4.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.024437*sampleDirLinear(baseX+5.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	vis = vis + 0.010831*sampleDirLinear(baseX+6.0*smoothStep, w, fNorm, bias, maxDistNorm)
+	return clamp(vis, 0.0, 1.0)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	worldPos := RectOrigin + pos
+	p := -worldPos.x*DirProj.y + worldPos.y*DirProj.x
+	f := worldPos.x*DirProj.x + worldPos.y*DirProj.y
+	u := (p - DirProj.z) * DirProj.w
+	fNorm := (f - DirDepth.x) * DirDepth.y
+	vis := sampleDirShadow(u, fNorm, DirDepth.z, DirDepth.w, ShadowParams.x, ShadowParams.y)
+
+	if ShadowParams.z > 0.5 {
+		a := clamp((1.0-vis)*LightColorScale.a, 0.0, 1.0)
+		return vec4(LightColorScale.rgb*a, a)
+	}
+	a := clamp(vis*LightColorScale.a, 0.0, 1.0)
+	return vec4(LightColorScale.rgb*a, a)
+}

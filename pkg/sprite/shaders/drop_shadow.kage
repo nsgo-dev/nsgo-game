@@ -1,0 +1,50 @@
+package main
+
+var Offset vec2
+var Blur float
+var ShadowColor vec4
+
+func sampleAlpha(p vec2, sz vec2) float {
+	if p.x < 0.0 || p.y < 0.0 || p.x >= sz.x || p.y >= sz.y {
+		return 0.0
+	}
+	return image0At(p).a
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	rSize := max(rectSize(), vec2(1.0))
+	iSize := image0Size()
+	scale := iSize / rSize
+	p := pos * scale
+	fg := image0At(p)
+
+	sp := (pos - Offset) * scale
+	var sa float
+	if Blur <= 0.0 {
+		sa = sampleAlpha(sp, iSize)
+	} else {
+		r := min(Blur, 64.0) * max(scale.x, scale.y)
+		step := max(1.0, r/4.0)
+		sigma := max(r*0.5, 0.25)
+		invTwoS2 := 0.5 / (sigma * sigma)
+		acc := 0.0
+		wSum := 0.0
+		for iy := 0; iy < 9; iy++ {
+			dy := (float(iy) - 4.0) * step
+			wy := exp(-dy * dy * invTwoS2)
+			for ix := 0; ix < 9; ix++ {
+				dx := (float(ix) - 4.0) * step
+				w := wy * exp(-dx*dx*invTwoS2)
+				acc += sampleAlpha(sp+vec2(dx, dy), iSize) * w
+				wSum += w
+			}
+		}
+		if wSum > 0.0 {
+			sa = acc / wSum
+		}
+	}
+
+	shA := clamp(sa*ShadowColor.a, 0.0, 1.0)
+	shadow := vec4(ShadowColor.rgb*shA, shA)
+	return fg + shadow*(1.0-fg.a)
+}

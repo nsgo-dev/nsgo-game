@@ -491,7 +491,7 @@ func TestEffectParametersChangeEveryFrameWithoutLeaks(t *testing.T) {
 		if len(draws) != 2 {
 			t.Fatalf("frame %d: got %d image draws, want 2", frame, len(draws))
 		}
-		if hasShaderCompiler {
+		if hasShaders {
 			// GPU path binds the atlas directly via Drawing.SetShader with zero CPU buffer upload.
 			if !d.Shaded() {
 				t.Fatalf("frame %d: expected GPU shaded Drawing for Dissolve", frame)
@@ -523,11 +523,11 @@ func TestEffectParametersChangeEveryFrameWithoutLeaks(t *testing.T) {
 			prevOpaque = opaque
 		}
 	}
-	if (!hasShaderCompiler || canRenderCanvasShaders(t)) && prevOpaque >= 100 {
+	if (!hasShaders || canRenderCanvasShaders(t)) && prevOpaque >= 100 {
 		t.Fatalf("expected dissolve to erode pixels over 20 frames, still had %d opaque pixels", prevOpaque)
 	}
 
-	if !hasShaderCompiler {
+	if !hasShaders {
 		// Unchanged parameters across consecutive frames must reuse the exact same Version (no re-render / upload).
 		d.Reset()
 		batch.Draw(&d)
@@ -562,7 +562,7 @@ func TestEffectParametersChangeEveryFrameWithoutLeaks(t *testing.T) {
 			prevBrightness = b
 		}
 	}
-	if (!hasShaderCompiler || canRenderCanvasShaders(t)) && prevBrightness != 255 {
+	if (!hasShaders || canRenderCanvasShaders(t)) && prevBrightness != 255 {
 		t.Fatalf("final flash strength=1 brightness = %d, want 255", prevBrightness)
 	}
 
@@ -707,7 +707,7 @@ func TestEffectURIOnlyFallback(t *testing.T) {
 	if len(draws) != 4 {
 		t.Fatalf("got %d image draws, want 4 (fully dissolved skipped)", len(draws))
 	}
-	if hasShaderCompiler {
+	if hasShaders {
 		// On GPU builds, URI-only atlases run EffectProgram via Drawing.SetShader without leaking shader state.
 		if !d.Shaded() {
 			t.Fatal("expected URI-only atlas Effect to use GPU Drawing.SetShader when shaders are available")
@@ -801,7 +801,7 @@ func TestEffectApplyHelperAndEdgeCases(t *testing.T) {
 
 func TestEffectShaderProgramCompilesAndBindsUniforms(t *testing.T) {
 	prog, err := sprite.EffectProgram()
-	if !hasShaderCompiler {
+	if !hasShaders {
 		if !errors.Is(err, errors.ErrUnsupported) || prog != nil {
 			t.Fatalf("nsgo_noshader EffectProgram() = (%v, %v), want (nil, ErrUnsupported)", prog, err)
 		}

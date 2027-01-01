@@ -1,6 +1,7 @@
 package sprite
 
 import (
+	_ "embed"
 	"math"
 	"sync"
 
@@ -144,57 +145,15 @@ func applyColorMatrixPremul(pr, pg, pb, pa float64, m ColorMatrix) (float64, flo
 	return outR * outA, outG * outA, outB * outA, outA
 }
 
-// colorMatrixSetShaderSource shades DrawAtlas/DrawImage ops under Drawing.SetShader.
-const colorMatrixSetShaderSource = `package main
+// colorMatrixSetShaderIR shades DrawAtlas/DrawImage ops under Drawing.SetShader.
+//
+//go:embed shaders/color_matrix.nsgoir
+var colorMatrixSetShaderIR []byte
 
-var Row0 vec4
-var Row1 vec4
-var Row2 vec4
-var Row3 vec4
-var Offset vec4
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	c := image0At(dst.xy)
-	a := clamp(c.a, 0.0, 1.0)
-	rgb := vec3(0.0)
-	if a > 0.00001 {
-		rgb = clamp(c.rgb/a, 0.0, 1.0)
-	}
-	src := vec4(rgb, a)
-	outR := clamp(dot(Row0, src)+Offset.x, 0.0, 1.0)
-	outG := clamp(dot(Row1, src)+Offset.y, 0.0, 1.0)
-	outB := clamp(dot(Row2, src)+Offset.z, 0.0, 1.0)
-	outA := clamp(dot(Row3, src)+Offset.w, 0.0, 1.0)
-	return vec4(outR*outA, outG*outA, outB*outA, outA)
-}
-`
-
-// colorMatrixDrawShaderSource shades full-rect DrawShader passes (used by ColorMatrixFilter).
-const colorMatrixDrawShaderSource = `package main
-
-var Row0 vec4
-var Row1 vec4
-var Row2 vec4
-var Row3 vec4
-var Offset vec4
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	sz := max(rectSize(), vec2(1.0))
-	uv := pos / sz
-	c := image0At(uv * image0Size())
-	a := clamp(c.a, 0.0, 1.0)
-	rgb := vec3(0.0)
-	if a > 0.00001 {
-		rgb = clamp(c.rgb/a, 0.0, 1.0)
-	}
-	src := vec4(rgb, a)
-	outR := clamp(dot(Row0, src)+Offset.x, 0.0, 1.0)
-	outG := clamp(dot(Row1, src)+Offset.y, 0.0, 1.0)
-	outB := clamp(dot(Row2, src)+Offset.z, 0.0, 1.0)
-	outA := clamp(dot(Row3, src)+Offset.w, 0.0, 1.0)
-	return vec4(outR*outA, outG*outA, outB*outA, outA)
-}
-`
+// colorMatrixDrawShaderIR shades full-rect DrawShader passes (used by ColorMatrixFilter).
+//
+//go:embed shaders/color_matrix_rect.nsgoir
+var colorMatrixDrawShaderIR []byte
 
 var (
 	colorMatrixSetProgMu   sync.Mutex
@@ -208,14 +167,14 @@ var (
 	colorMatrixDrawProgDone bool
 )
 
-// ColorMatrixProgram returns the compiled Kage GPU shader program used by
+// ColorMatrixProgram returns the Kage GPU shader program used by
 // Batch.Draw via Drawing.SetShader to apply a 4x5 ColorMatrix to sprites and
-// DrawAtlas runs. It compiles lazily on first call.
+// DrawAtlas runs. It is decoded from its precompiled IR on first call.
 func ColorMatrixProgram() (*core.ShaderProgram, error) {
 	colorMatrixSetProgMu.Lock()
 	defer colorMatrixSetProgMu.Unlock()
 	if !colorMatrixSetProgDone {
-		colorMatrixSetProg, colorMatrixSetProgErr = core.CompileShader(colorMatrixSetShaderSource)
+		colorMatrixSetProg, colorMatrixSetProgErr = core.LoadShaderIR(colorMatrixSetShaderIR)
 		colorMatrixSetProgDone = true
 	}
 	return colorMatrixSetProg, colorMatrixSetProgErr
@@ -225,7 +184,7 @@ func colorMatrixDrawProgram() (*core.ShaderProgram, error) {
 	colorMatrixDrawProgMu.Lock()
 	defer colorMatrixDrawProgMu.Unlock()
 	if !colorMatrixDrawProgDone {
-		colorMatrixDrawProg, colorMatrixDrawProgErr = core.CompileShader(colorMatrixDrawShaderSource)
+		colorMatrixDrawProg, colorMatrixDrawProgErr = core.LoadShaderIR(colorMatrixDrawShaderIR)
 		colorMatrixDrawProgDone = true
 	}
 	return colorMatrixDrawProg, colorMatrixDrawProgErr

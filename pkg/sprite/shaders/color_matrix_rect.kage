@@ -1,0 +1,24 @@
+package main
+
+var Row0 vec4
+var Row1 vec4
+var Row2 vec4
+var Row3 vec4
+var Offset vec4
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	sz := max(rectSize(), vec2(1.0))
+	uv := pos / sz
+	c := image0At(uv * image0Size())
+	a := clamp(c.a, 0.0, 1.0)
+	rgb := vec3(0.0)
+	if a > 0.00001 {
+		rgb = clamp(c.rgb/a, 0.0, 1.0)
+	}
+	src := vec4(rgb, a)
+	outR := clamp(dot(Row0, src)+Offset.x, 0.0, 1.0)
+	outG := clamp(dot(Row1, src)+Offset.y, 0.0, 1.0)
+	outB := clamp(dot(Row2, src)+Offset.z, 0.0, 1.0)
+	outA := clamp(dot(Row3, src)+Offset.w, 0.0, 1.0)
+	return vec4(outR*outA, outG*outA, outB*outA, outA)
+}

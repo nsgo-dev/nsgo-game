@@ -2,4 +2,9 @@
 
 package sprite_test
 
-const hasShaderCompiler = true
+const (
+	// hasShaders reports whether the built-in shaders, which are precompiled, can be loaded.
+	hasShaders = true
+	// hasShaderCompiler reports whether Kage source can be compiled at run time.
+	hasShaderCompiler = true
+)

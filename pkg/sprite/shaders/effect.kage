@@ -1,0 +1,225 @@
+package main
+
+// FrameRect is the frame's source rectangle (x, y, w, h) in atlas pixels.
+var FrameRect vec4
+
+// Pad is the transparent border in atlas pixels added on each side for Outline.
+var Pad float
+
+// FlashColor is the solid flash or silhouette RGB color, not premultiplied.
+var FlashColor vec3
+
+// FlashStrength blends sprite RGB toward FlashColor in [0, 1].
+var FlashStrength float
+
+// OutlineColor is the straight RGBA outline color.
+var OutlineColor vec4
+
+// OutlineThickness is the outline width in atlas pixels.
+var OutlineThickness float
+
+// OutlineThreshold is the minimum pixel alpha in (0, 1] treated as inside the silhouette.
+var OutlineThreshold float
+
+// DissolveThreshold erodes pixels whose noise value is below it, in [0, 1].
+var DissolveThreshold float
+
+// DissolveEdgeWidth is the glowing band width above DissolveThreshold.
+var DissolveEdgeWidth float
+
+// DissolveEdgeColor is the straight RGBA color of the dissolve edge.
+var DissolveEdgeColor vec4
+
+// DissolveSeed offsets the built-in hash noise when HasNoiseMap is 0.
+var DissolveSeed float
+
+// DissolveScale is the built-in noise cell size in atlas pixels (>= 1).
+var DissolveScale float
+
+// HasNoiseMap is > 0.5 when image1 holds a custom dissolve noise map.
+var HasNoiseMap float
+
+// SwapCount is the number of active entries in SwapFrom and SwapTo (0..8).
+var SwapCount int
+
+// SwapTolerance is the maximum per-channel sRGB difference in [0, 1] for a match.
+var SwapTolerance float
+
+// SwapFrom holds straight sRGB source colors in .rgb.
+var SwapFrom [8]vec4
+
+// SwapTo holds straight RGBA replacement colors.
+var SwapTo [8]vec4
+
+// Tint multiplies the sprite's straight RGBA channels (1,1,1,1 is identity).
+var Tint vec4
+
+// Alpha multiplies the final output opacity in [0, 1].
+var Alpha float
+
+// UseAtlasCoords is > 0.5 when invoked via Drawing.SetShader (where dst.xy is in
+// atlas pixels and FrameRect is in atlas points). When <= 0.5 (Drawing.DrawShader
+// or core.Shader), pos is in [0, rectSize] and FrameRect is already in atlas pixels.
+var UseAtlasCoords float
+
+// HasColorMatrix is > 0.5 when CMRow0..CMRow3 and CMOffset apply a 4x5
+// straight-alpha color transform after Effect stages.
+var HasColorMatrix float
+
+var CMRow0 vec4
+var CMRow1 vec4
+var CMRow2 vec4
+var CMRow3 vec4
+var CMOffset vec4
+
+func frameRectPx() vec4 {
+	if UseAtlasCoords > 0.5 {
+		ts := image0Size() / max(rectSize(), vec2(1))
+		return vec4(FrameRect.xy*ts, FrameRect.zw*ts)
+	}
+	return FrameRect
+}
+
+func sampleFrame(p vec2, fr vec4) vec4 {
+	if p.x < 0 || p.y < 0 || p.x >= fr.z || p.y >= fr.w {
+		return vec4(0)
+	}
+	return image0At(fr.xy + p)
+}
+
+func hash2(cell vec2) float {
+	v := dot(cell, vec2(127.1, 311.7)) + DissolveSeed*17.13
+	return fract(sin(v) * 43758.5453)
+}
+
+func noiseAt(p vec2, fr vec4) float {
+	if HasNoiseMap > 0.5 {
+		uv := clamp(p/max(fr.zw, vec2(1)), vec2(0), vec2(0.999999))
+		nc := image1At(uv * image1Size())
+		return dot(nc.rgb, vec3(0.2126, 0.7152, 0.0722))
+	}
+	sc := max(DissolveScale, 1.0)
+	if sc <= 1.0 {
+		return hash2(floor(p))
+	}
+	g := p / sc
+	i := floor(g)
+	f := fract(g)
+	u := f * f * (vec2(3.0) - 2.0*f)
+	n00 := hash2(i)
+	n10 := hash2(i + vec2(1, 0))
+	n01 := hash2(i + vec2(0, 1))
+	n11 := hash2(i + vec2(1, 1))
+	return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y)
+}
+
+func evalSprite(p vec2, fr vec4) vec4 {
+	c := sampleFrame(p, fr)
+	if c.a <= 0 {
+		return vec4(0)
+	}
+	if SwapCount > 0 {
+		rgb := c.rgb / c.a
+		for i := 0; i < 8; i++ {
+			if i >= SwapCount {
+				break
+			}
+			diff := abs(rgb - SwapFrom[i].rgb)
+			if max(diff.x, max(diff.y, diff.z)) <= SwapTolerance+0.5/255.0 {
+				na := c.a * SwapTo[i].a
+				c = vec4(SwapTo[i].rgb*na, na)
+				break
+			}
+		}
+		if c.a <= 0 {
+			return vec4(0)
+		}
+	}
+	c = vec4(c.rgb*Tint.rgb*Tint.a, c.a*Tint.a)
+	if c.a <= 0 {
+		return vec4(0)
+	}
+	if DissolveThreshold > 0 {
+		if DissolveThreshold >= 1 {
+			return vec4(0)
+		}
+		n := noiseAt(p, fr)
+		if n < DissolveThreshold {
+			return vec4(0)
+		}
+		if DissolveEdgeWidth > 0 && n < DissolveThreshold+DissolveEdgeWidth && DissolveEdgeColor.a > 0 {
+			c = vec4(mix(c.rgb, DissolveEdgeColor.rgb*c.a, DissolveEdgeColor.a), c.a)
+		}
+	}
+	if FlashStrength > 0 {
+		k := clamp(FlashStrength, 0, 1)
+		c = vec4(mix(c.rgb, FlashColor*c.a, k), c.a)
+	}
+	return c
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	fr := frameRectPx()
+	var p vec2
+	if UseAtlasCoords > 0.5 {
+		p = dst.xy - fr.xy
+	} else {
+		size := max(rectSize(), vec2(1))
+		uv := pos / size
+		total := fr.zw + vec2(Pad*2)
+		p = uv*total - vec2(Pad)
+	}
+
+	c := evalSprite(p, fr)
+	if OutlineThickness > 0 && OutlineColor.a > 0 && c.a < 1 {
+		r := max(OutlineThickness, 1.0)
+		thresh := OutlineThreshold
+		if thresh <= 0 {
+			thresh = 1.0 / 255.0
+		}
+		hit := false
+		// Sample concentric rings at ~1px intervals up to 8 rings so even thin
+		// sprites with thick outlines stay solid on URI-only atlases; pixel-backed
+		// atlases with OutlineThickness > 4 fall back to exact CPU EDT in Batch.Draw.
+		rings := min(int(ceil(r)), 8)
+		if rings < 1 {
+			rings = 1
+		}
+		for i := 0; i < 16; i++ {
+			ang := float(i) * 0.39269908169872414
+			dir := vec2(cos(ang), sin(ang))
+			for ring := 1; ring <= 8; ring++ {
+				if ring > rings {
+					break
+				}
+				dist := r * float(ring) / float(rings)
+				if evalSprite(p+dir*dist, fr).a >= thresh {
+					hit = true
+					break
+				}
+			}
+			if hit {
+				break
+			}
+		}
+		if hit {
+			oa := OutlineColor.a * min(OutlineThickness, 1.0)
+			outC := vec4(OutlineColor.rgb*oa, oa)
+			c = c + outC*(1.0-c.a)
+		}
+	}
+	if HasColorMatrix > 0.5 {
+		a := clamp(c.a, 0.0, 1.0)
+		rgb := vec3(0.0)
+		if a > 0.00001 {
+			rgb = clamp(c.rgb/a, 0.0, 1.0)
+		}
+		src := vec4(rgb, a)
+		outR := clamp(dot(CMRow0, src)+CMOffset.x, 0.0, 1.0)
+		outG := clamp(dot(CMRow1, src)+CMOffset.y, 0.0, 1.0)
+		outB := clamp(dot(CMRow2, src)+CMOffset.z, 0.0, 1.0)
+		outA := clamp(dot(CMRow3, src)+CMOffset.w, 0.0, 1.0)
+		c = vec4(outR*outA, outG*outA, outB*outA, outA)
+	}
+	return c * clamp(Alpha, 0, 1)
+}

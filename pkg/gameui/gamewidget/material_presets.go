@@ -1,6 +1,9 @@
 package gamewidget
 
+//go:generate go tool nsgo shader shaders/chromatic_glitch.kage shaders/dissolve.kage shaders/neon_glow_border.kage shaders/radial_cooldown_glow.kage shaders/sheen_sweep.kage
+
 import (
+	_ "embed"
 	"fmt"
 	"math"
 	"sync"
@@ -74,295 +77,43 @@ type presetUniformSpec struct {
 }
 
 type presetDef struct {
-	source   string
+	ir       []byte
 	uniforms []presetUniformSpec
 }
 
-const sheenSweepKageSource = `package main
+//go:embed shaders/sheen_sweep.kage
+var sheenSweepKageSource string
 
-var Time float
-var Speed float
-var Angle float
-var Width float
-var Intensity float
-var BaseColor vec4
-var SheenColor vec4
-var UseImage float
+//go:embed shaders/sheen_sweep.nsgoir
+var sheenSweepShaderIR []byte
 
-func Fragment(dst vec4, pos vec2) vec4 {
-	var base vec4
-	var uv vec2
-	if UseImage > 0.5 {
-		base = image0At(dst.xy)
-		uv = dst.xy / max(image0Size(), vec2(1.0))
-	} else {
-		base = vec4(BaseColor.rgb*BaseColor.a, BaseColor.a)
-		uv = pos / max(rectSize(), vec2(1.0))
-	}
-	if base.a <= 0.0 {
-		return vec4(0.0)
-	}
-	dir := vec2(cos(Angle), sin(Angle))
-	proj := dot(uv-vec2(0.5), dir)
-	center := fract(Time*Speed)*2.4 - 1.2
-	w := max(Width, 0.01)
-	d := abs(proj-center) / w
-	band := clamp(1.0-d, 0.0, 1.0)
-	sheen := band * band * (3.0 - 2.0*band) * max(Intensity, 0.0) * SheenColor.a
-	rgb := min(base.rgb+SheenColor.rgb*sheen*base.a, vec3(base.a))
-	return vec4(rgb, base.a)
-}
-`
+//go:embed shaders/neon_glow_border.kage
+var neonGlowBorderKageSource string
 
-const neonGlowBorderKageSource = `package main
+//go:embed shaders/neon_glow_border.nsgoir
+var neonGlowBorderShaderIR []byte
 
-var Time float
-var BaseColor vec4
-var GlowColor vec4
-var SecondaryColor vec4
-var BorderWidth float
-var GlowRadius float
-var CornerRadius float
-var PulseSpeed float
-var PulseAmount float
-var Intensity float
-var UseImage float
+//go:embed shaders/dissolve.kage
+var dissolveKageSource string
 
-func Fragment(dst vec4, pos vec2) vec4 {
-	size := max(rectSize(), vec2(1.0))
-	p := pos
-	if UseImage > 0.5 {
-		scale := max(pixelScale(), 0.0001)
-		p = dst.xy / scale
-		size = max(image0Size()/scale, vec2(1.0))
-	}
-	half := size * 0.5
-	q := p - half
-	bw := max(BorderWidth, 0.5)
-	inset := max(bw*0.5, 1.0)
-	maxR := max(min(half.x, half.y)-inset, 0.0)
-	r := clamp(CornerRadius, 0.0, maxR)
-	b := max(half-vec2(r+inset), vec2(0.0))
-	dVec := abs(q) - b
-	sdf := length(max(dVec, vec2(0.0))) + min(max(dVec.x, dVec.y), 0.0) - r
+//go:embed shaders/dissolve.nsgoir
+var dissolveShaderIR []byte
 
-	inside := 1.0 - smoothstep(-0.75, 0.75, sdf)
-	coreMask := 1.0 - smoothstep(max(bw*0.5-0.75, 0.0), bw*0.5+0.75, abs(sdf))
-	gr := max(GlowRadius, 1.0)
-	glow := exp(-abs(sdf) / gr * 2.5)
+//go:embed shaders/chromatic_glitch.kage
+var chromaticGlitchKageSource string
 
-	ang := atan2(q.y, q.x)
-	wave := 0.5 + 0.5*sin(ang*2.0-Time*PulseSpeed*2.0)
-	pulse := 1.0 + clamp(PulseAmount, 0.0, 1.0)*sin(Time*PulseSpeed)
-	secMix := clamp(SecondaryColor.a, 0.0, 1.0) * wave
-	neonRGB := mix(GlowColor.rgb, SecondaryColor.rgb, secMix)
-	neonA := max(GlowColor.a, SecondaryColor.a*secMix)
+//go:embed shaders/chromatic_glitch.nsgoir
+var chromaticGlitchShaderIR []byte
 
-	var base vec4
-	if UseImage > 0.5 {
-		base = image0At(dst.xy)
-	} else {
-		base = vec4(BaseColor.rgb*BaseColor.a, BaseColor.a) * inside
-	}
-	ga := clamp((coreMask+glow*0.65)*max(Intensity, 0.0)*pulse*neonA, 0.0, 1.0)
-	outA := clamp(base.a+ga*(1.0-base.a), 0.0, 1.0)
-	outRGB := min(base.rgb*(1.0-coreMask*0.7)+neonRGB*ga, vec3(outA))
-	return vec4(outRGB, outA)
-}
-`
+//go:embed shaders/radial_cooldown_glow.kage
+var radialCooldownGlowKageSource string
 
-const dissolveKageSource = `package main
-
-var Progress float
-var EdgeWidth float
-var EdgeColor vec4
-var BaseColor vec4
-var NoiseScale float
-var Seed float
-var HasNoiseTex float
-var UseImage float
-
-func hash2(cell vec2) float {
-	v := dot(cell, vec2(127.1, 311.7)) + Seed*17.13
-	return fract(sin(v) * 43758.5453)
-}
-
-func valueNoise(uv vec2) float {
-	sc := max(NoiseScale, 1.0)
-	g := uv * sc
-	i := floor(g)
-	f := fract(g)
-	u := f * f * (vec2(3.0) - 2.0*f)
-	n00 := hash2(i)
-	n10 := hash2(i + vec2(1.0, 0.0))
-	n01 := hash2(i + vec2(0.0, 1.0))
-	n11 := hash2(i + vec2(1.0, 1.0))
-	return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y)
-}
-
-func noiseAt(uv vec2) float {
-	if HasNoiseTex > 0.5 {
-		clamped := clamp(uv, vec2(0.0), vec2(0.9999))
-		var nc vec4
-		if UseImage > 0.5 {
-			nc = image1At(clamped * image1Size())
-		} else {
-			nc = image0At(clamped * image0Size())
-		}
-		rgb := nc.rgb
-		if nc.a > 0.001 {
-			rgb = rgb / nc.a
-		}
-		return clamp(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0)
-	}
-	return valueNoise(uv)
-}
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	var base vec4
-	var uv vec2
-	if UseImage > 0.5 {
-		base = image0At(dst.xy)
-		uv = dst.xy / max(image0Size(), vec2(1.0))
-	} else {
-		base = vec4(BaseColor.rgb*BaseColor.a, BaseColor.a)
-		uv = pos / max(rectSize(), vec2(1.0))
-	}
-	if base.a <= 0.0 {
-		return vec4(0.0)
-	}
-	p := clamp(Progress, 0.0, 1.0)
-	if p >= 1.0 {
-		return vec4(0.0)
-	}
-	if p <= 0.0 {
-		return base
-	}
-	n := noiseAt(uv)
-	if n < p {
-		return vec4(0.0)
-	}
-	if EdgeWidth > 0.0 && n < p+EdgeWidth && EdgeColor.a > 0.0 {
-		edgeT := 1.0 - clamp((n-p)/max(EdgeWidth, 0.0001), 0.0, 1.0)
-		k := clamp(edgeT*EdgeColor.a, 0.0, 1.0)
-		rgb := mix(base.rgb, EdgeColor.rgb*base.a, k)
-		return vec4(min(rgb, vec3(base.a)), base.a)
-	}
-	return base
-}
-`
-
-const chromaticGlitchKageSource = `package main
-
-var Time float
-var Intensity float
-var Shift float
-var Scanlines float
-var BaseColor vec4
-var AccentColor vec4
-var UseImage float
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	inten := clamp(Intensity, 0.0, 1.0)
-	bands := max(Scanlines, 1.0)
-	stepT := floor(Time * 15.0)
-	var uv vec2
-	if UseImage > 0.5 {
-		uv = dst.xy / max(image0Size(), vec2(1.0))
-	} else {
-		uv = pos / max(rectSize(), vec2(1.0))
-	}
-	row := floor(uv.y * bands)
-	rnd := fract(sin(row*127.1+stepT*311.7) * 43758.5453)
-	burst := step(0.65-0.35*inten, fract(sin(row*43.7+stepT*19.3)*9137.3))
-	jitter := (rnd*2.0 - 1.0) * max(Shift, 0.0) * inten
-	offset := jitter * (0.35 + 0.65*burst)
-	scan := 1.0 - 0.16*inten*step(0.5, fract(uv.y*bands*2.0))
-
-	if UseImage > 0.5 {
-		cR := image0At(dst.xy + vec2(offset, 0.0))
-		cG := image0At(dst.xy)
-		cB := image0At(dst.xy - vec2(offset, 0.0))
-		a := max(cG.a, max(cR.a, cB.a))
-		if a <= 0.0 {
-			return vec4(0.0)
-		}
-		rgb := min(vec3(cR.r, cG.g, cB.b)*scan, vec3(a))
-		return vec4(rgb, a)
-	}
-
-	a := clamp(BaseColor.a, 0.0, 1.0)
-	if a <= 0.0 {
-		return vec4(0.0)
-	}
-	edge := clamp(1.0-min(uv.x, 1.0-uv.x)*10.0, 0.0, 1.0)
-	splitMix := clamp((burst*0.75+edge*0.5)*inten, 0.0, 1.0)
-	fringe := vec3(BaseColor.r, mix(BaseColor.g, AccentColor.g, 0.8), mix(BaseColor.b, AccentColor.b, 0.9))
-	rgb := mix(BaseColor.rgb, fringe, splitMix) * scan
-	rgb = clamp(rgb, vec3(0.0), vec3(1.0))
-	return vec4(rgb*a, a)
-}
-`
-
-const radialCooldownGlowKageSource = `package main
-
-var Progress float
-var Time float
-var StartAngle float
-var Clockwise float
-var BaseColor vec4
-var CooldownColor vec4
-var GlowColor vec4
-var EdgeWidth float
-var Intensity float
-var UseImage float
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	var base vec4
-	var uv vec2
-	if UseImage > 0.5 {
-		base = image0At(dst.xy)
-		uv = dst.xy / max(image0Size(), vec2(1.0))
-	} else {
-		base = vec4(BaseColor.rgb*BaseColor.a, BaseColor.a)
-		uv = pos / max(rectSize(), vec2(1.0))
-	}
-	if base.a <= 0.0 {
-		return vec4(0.0)
-	}
-
-	p := clamp(Progress, 0.0, 1.0)
-	q := uv - vec2(0.5)
-	ang := atan2(q.y, q.x) - StartAngle
-	if Clockwise <= 0.5 {
-		ang = -ang
-	}
-	t := fract(ang / 6.283185307179586)
-
-	outRGB := base.rgb
-	if t > p {
-		ca := clamp(CooldownColor.a, 0.0, 1.0)
-		outRGB = mix(outRGB, CooldownColor.rgb*base.a, ca)
-	}
-
-	pulse := 0.85 + 0.15*sin(Time*6.0)
-	if p > 0.001 && p < 0.999 {
-		ew := max(EdgeWidth, 0.005)
-		dist := abs(t - p)
-		edge := clamp(1.0-dist/ew, 0.0, 1.0)
-		glow := edge * edge * max(Intensity, 0.0) * pulse * GlowColor.a
-		outRGB = min(outRGB+GlowColor.rgb*glow*base.a, vec3(base.a))
-	} else if p >= 0.999 {
-		rim := smoothstep(0.36, 0.5, length(q)) * 0.45 * max(Intensity, 0.0) * pulse * GlowColor.a
-		outRGB = min(outRGB+GlowColor.rgb*rim*base.a, vec3(base.a))
-	}
-	return vec4(outRGB, base.a)
-}
-`
+//go:embed shaders/radial_cooldown_glow.nsgoir
+var radialCooldownGlowShaderIR []byte
 
 var uiMaterialPresetDefs = map[UIMaterialPreset]presetDef{
 	PresetSheenSweep: {
-		source: sheenSweepKageSource,
+		ir: sheenSweepShaderIR,
 		uniforms: []presetUniformSpec{
 			{yamlName: "time", kageName: "Time", kind: presetUniformFloat, defVal: 0.0},
 			{yamlName: "speed", kageName: "Speed", kind: presetUniformFloat, defVal: 0.6},
@@ -374,7 +125,7 @@ var uiMaterialPresetDefs = map[UIMaterialPreset]presetDef{
 		},
 	},
 	PresetNeonGlowBorder: {
-		source: neonGlowBorderKageSource,
+		ir: neonGlowBorderShaderIR,
 		uniforms: []presetUniformSpec{
 			{yamlName: "time", kageName: "Time", kind: presetUniformFloat, defVal: 0.0},
 			{yamlName: "baseColor", kageName: "BaseColor", kind: presetUniformColor, defVal: rgbaColor(0x0f172a, 0.92)},
@@ -389,7 +140,7 @@ var uiMaterialPresetDefs = map[UIMaterialPreset]presetDef{
 		},
 	},
 	PresetDissolve: {
-		source: dissolveKageSource,
+		ir: dissolveShaderIR,
 		uniforms: []presetUniformSpec{
 			{yamlName: "progress", kageName: "Progress", kind: presetUniformFloat, hasMin: true, minVal: 0, hasMax: true, maxVal: 1, defVal: 0.0},
 			{yamlName: "edgeWidth", kageName: "EdgeWidth", kind: presetUniformFloat, hasMin: true, minVal: 0, hasMax: true, maxVal: 1, defVal: 0.08},
@@ -400,7 +151,7 @@ var uiMaterialPresetDefs = map[UIMaterialPreset]presetDef{
 		},
 	},
 	PresetChromaticGlitch: {
-		source: chromaticGlitchKageSource,
+		ir: chromaticGlitchShaderIR,
 		uniforms: []presetUniformSpec{
 			{yamlName: "time", kageName: "Time", kind: presetUniformFloat, defVal: 0.0},
 			{yamlName: "intensity", kageName: "Intensity", kind: presetUniformFloat, hasMin: true, minVal: 0, hasMax: true, maxVal: 1, defVal: 0.6},
@@ -411,7 +162,7 @@ var uiMaterialPresetDefs = map[UIMaterialPreset]presetDef{
 		},
 	},
 	PresetRadialCooldownGlow: {
-		source: radialCooldownGlowKageSource,
+		ir: radialCooldownGlowShaderIR,
 		uniforms: []presetUniformSpec{
 			{yamlName: "progress", kageName: "Progress", kind: presetUniformFloat, hasMin: true, minVal: 0, hasMax: true, maxVal: 1, defVal: 0.5},
 			{yamlName: "time", kageName: "Time", kind: presetUniformFloat, defVal: 0.0},
@@ -439,16 +190,24 @@ var (
 
 // PresetShaderSource returns the Kage shader source for preset, or ("", false) when preset is unknown.
 func PresetShaderSource(preset UIMaterialPreset) (string, bool) {
-	def, ok := uiMaterialPresetDefs[preset]
-	if !ok {
+	switch preset {
+	case PresetSheenSweep:
+		return sheenSweepKageSource, true
+	case PresetNeonGlowBorder:
+		return neonGlowBorderKageSource, true
+	case PresetDissolve:
+		return dissolveKageSource, true
+	case PresetChromaticGlitch:
+		return chromaticGlitchKageSource, true
+	case PresetRadialCooldownGlow:
+		return radialCooldownGlowKageSource, true
+	default:
 		return "", false
 	}
-	return def.source, true
 }
 
-// PresetShader returns the lazily compiled core.ShaderProgram for preset.
-// Programs compile once on first use so builds without HUD shaders do not incur startup cost.
-// On builds without shader compilation (such as nsgo_noshader or nsgo_nokage), it returns (nil, err) matching errors.ErrUnsupported.
+// PresetShader returns the core.ShaderProgram for preset, decoded from its precompiled IR once on first use.
+// On builds without shaders (nsgo_noshader), it returns (nil, err) matching errors.ErrUnsupported.
 func PresetShader(preset UIMaterialPreset) (*core.ShaderProgram, error) {
 	def, ok := uiMaterialPresetDefs[preset]
 	if !ok {
@@ -463,7 +222,7 @@ func PresetShader(preset UIMaterialPreset) (*core.ShaderProgram, error) {
 	presetCacheMu.Unlock()
 
 	entry.once.Do(func() {
-		entry.prog, entry.err = core.CompileShader(def.source)
+		entry.prog, entry.err = core.LoadShaderIR(def.ir)
 	})
 	return entry.prog, entry.err
 }
