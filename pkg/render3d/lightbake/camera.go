@@ -688,7 +688,7 @@ func deviceMayTraceAlone(scene *Scene, opts *CameraRenderOptions) bool {
 	if _, _, _, ok := opts.rayQueryDevice(); !ok {
 		return false
 	}
-	if opts.Caustics != nil || opts.PathGuiding != nil || opts.EnvironmentSampling || opts.Hair != nil || opts.Volumes != nil || opts.Passes != 0 || opts.LightGroups != nil || scene.motion != nil {
+	if opts.Caustics != nil || opts.PathGuiding != nil || opts.EnvironmentSampling || opts.Hair != nil || opts.Volumes != nil || opts.Passes&^PassDenoise != 0 || opts.LightGroups != nil || scene.motion != nil {
 		return false
 	}
 	for i := range scene.Meshes {
@@ -1266,8 +1266,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		if matte {
 			s.dropGlossy()
 		}
-		rt.rec.surface(&hit, &sp, &s, dotRounded(n, v), throughput)
 		last := depth >= bounces || (ps != nil && ps.exhausted(&s, diffused))
+		rt.rec.surface(&hit, &sp, &s, dotRounded(n, v), throughput, last)
 		interreflected = depth > 0
 		if veiled && mat.Transmission > 0 {
 			// What shows through the glass brings the fog of its own distance, so the fog in front covers the rest: at the last vertex all but the sky it gathers, and everything when no refraction may follow.

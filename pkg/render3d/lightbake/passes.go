@@ -30,6 +30,8 @@ const (
 	PassAlbedo
 	PassObjectIndex
 	PassMaterialIndex
+	// PassDenoise records what a denoiser wants to know about each pixel; see [CameraDenoiseGuides]. Unlike the others it is also recorded where a ray-query device traces whole paths.
+	PassDenoise
 
 	// PassLight is every light pass, which together add up to the image, and PassData every data pass.
 	PassLight = PassDiffuse | PassGlossy | PassTransmission | PassEmission | PassEnvironment
@@ -87,6 +89,9 @@ type CameraPassImages struct {
 	// Objects lists the IDs of the scene's traced objects, and Materials its materials, each by the first object part that uses it, whether the camera sees them or not.
 	Objects   []string
 	Materials []CameraPassMaterial
+
+	// Denoise holds the guides PassDenoise asks for, nil without it.
+	Denoise *CameraDenoiseGuides
 }
 
 // CameraPassMaterial identifies a material by a part of an object that uses it.
@@ -105,12 +110,12 @@ func (o *CameraRenderOptions) lightGroups() CameraLightGroups {
 
 // lightPassesWanted reports whether o asks for anything that needs the light split by its path.
 func (o *CameraRenderOptions) lightPassesWanted() bool {
-	return o.Passes&PassLight != 0 || len(o.lightGroups()) > 0
+	return o.Passes&(PassLight|PassDenoise) != 0 || len(o.lightGroups()) > 0
 }
 
 // validatePasses checks the pass selection and the light groups of o.
 func (o *CameraRenderOptions) validatePasses() error {
-	if extra := o.Passes &^ (PassLight | PassData); extra != 0 {
+	if extra := o.Passes &^ (PassLight | PassData | PassDenoise); extra != 0 {
 		return fmt.Errorf("lightbake: unknown camera passes %#x", uint16(extra))
 	}
 	if o.Hardware != nil && o.HardwareShadows && o.HardwareShading && o.lightPassesWanted() {
@@ -203,6 +208,9 @@ func newPassFilm(scene *Scene, cam *scene3d.Camera, o *CameraRenderOptions) *pas
 	out.Diffuse, out.Glossy, out.Transmission = lobe(PassDiffuse), lobe(PassGlossy), lobe(PassTransmission)
 	out.Emission, out.Environment = vec(PassEmission), vec(PassEnvironment)
 	out.Normal, out.Position, out.Albedo = vec(PassNormal), vec(PassPosition), vec(PassAlbedo)
+	if f.sel&PassDenoise != 0 {
+		out.Denoise = newDenoiseGuides(n)
+	}
 	if f.data {
 		out.Coverage = make([]float32, n)
 	}
@@ -289,6 +297,9 @@ func (rt *rayTracer) recording() *rayTracer {
 		return &c
 	}
 	c.rec = &passPixel{film: rt.passes, light: rt.passes.light, groups: make([]rgbSum, rt.passes.groups+1)}
+	if rt.passes.sel&PassDenoise != 0 {
+		c.rec.denoise = &guidePixel{}
+	}
 	if rt.causticMap != nil {
 		cm := *rt.causticMap
 		cm.rec, c.causticMap = c.rec, &cm
@@ -370,6 +381,9 @@ type passPixel struct {
 	uv                       [2]float64
 	normal, position, albedo rgbSum
 	objects, materials       []idCount
+
+	// denoise records PassDenoise, nil without it.
+	denoise *guidePixel
 }
 
 // restart begins a new camera path.
@@ -378,6 +392,7 @@ func (p *passPixel) restart() {
 		p.scattered = false
 		p.sources.clear()
 		p.later.clear()
+		p.denoise.restart()
 	}
 }
 
@@ -391,6 +406,7 @@ func (p *passPixel) added(c math3d.Vec3, indirect bool) {
 func (p *passPixel) divide(c math3d.Vec3, indirect bool) {
 	src := &p.sources
 	if c != (math3d.Vec3{}) {
+		p.denoise.add(c, &src.kinds)
 		lobes := &p.direct
 		if indirect {
 			lobes = &p.indirect
@@ -454,7 +470,9 @@ func (p *passPixel) discard() {
 // emits reports the light that mesh mat emits at tc.
 func (p *passPixel) emits(rt *rayTracer, mat int, tc *texCoord) {
 	if p != nil && p.light {
-		p.sources.add(emissionPass, p.film.meshGroup[mat], rt.emission(mat, tc))
+		e := rt.emission(mat, tc)
+		p.sources.add(emissionPass, p.film.meshGroup[mat], e)
+		p.denoise.glows(e)
 	}
 }
 
@@ -469,6 +487,7 @@ func (p *passPixel) shows(rt *rayTracer, hit *Hit, tri *bvhTriangle) {
 func (p *passPixel) sky() {
 	if p != nil && p.light {
 		p.sources.add(environmentPass, p.film.skyGroup, math3d.Vec3One())
+		p.denoise.glows(math3d.Vec3One())
 	}
 }
 
@@ -550,7 +569,7 @@ func (p *passPixel) photon(cm *causticMap, idx uint32, f math3d.Vec3, kernel flo
 
 // scatters reports light c of a group that a surface scatters toward v from l, f being its BSDF there. hidden are the kinds of rays that do not see the source, whose lobes give nothing of f (see seenLobes).
 func (p *passPixel) scatters(group int32, c, f math3d.Vec3, hidden scenemodel.RayKinds, n, fn, v, l math3d.Vec3, s *surface, ms *microsurface) {
-	if p.scattered {
+	if p.scattered && !p.guiding() {
 		p.sources.addGroup(group, c)
 		return
 	}
@@ -573,23 +592,35 @@ func (p *passPixel) scatters(group int32, c, f math3d.Vec3, hidden scenemodel.Ra
 //
 //go:noinline
 func (p *passPixel) leaves(s *surface, ms *microsurface, n, fn, v, dir math3d.Vec3, diffuse, refracted bool) {
-	if p == nil || p.scattered {
+	if p == nil || (p.scattered && !p.guiding()) {
 		return
 	}
-	switch {
-	case !p.light:
+	if !p.light {
 		p.scattered = true
-	case dir.Dot(fn) < 0 && (refracted || (ms != nil && !diffuse)):
-		p.carry(transmissionPass)
+		return
+	}
+	below := dir.Dot(fn) < 0
+	var share [lobePasses]math3d.Vec3
+	switch {
+	case below && (refracted || (ms != nil && !diffuse)):
+		share[transmissionPass] = math3d.Vec3One()
 	case ms != nil && diffuse:
-		p.carry(diffusePass)
+		share[diffusePass] = math3d.Vec3One()
 	case ms != nil:
-		p.carry(glossyPass)
+		share[glossyPass] = math3d.Vec3One()
 	default:
 		d := s.diffuseShare(n, fn, v, dir)
-		p.scattered = true
-		p.share = [lobePasses]math3d.Vec3{diffusePass: d, glossyPass: math3d.Vec3One().Sub(d)}
+		share[diffusePass], share[glossyPass] = d, math3d.Vec3One().Sub(d)
 	}
+	p.denoise.leaves(share[diffusePass], below)
+	if !p.scattered {
+		p.scattered, p.share = true, share
+	}
+}
+
+// guiding tells that the path has yet to leave the surface PassDenoise describes.
+func (p *passPixel) guiding() bool {
+	return p.denoise != nil && !p.denoise.left
 }
 
 // willRefract tells whether rayTracer.scatter, called next with rng, refracts into a surface without a microsurface, whose reflections all stay outside it. scatter does not say so itself, because returning it would change how the compiler fuses its arithmetic.
@@ -603,7 +634,15 @@ func (p *passPixel) willRefract(s *surface, ms *microsurface, rng *texelRNG) boo
 
 // carries settles that the rest of the path is light of one lobe of the first surface, unless it has left that already.
 func (p *passPixel) carries(k passKind) {
-	if p != nil && !p.scattered {
+	if p == nil {
+		return
+	}
+	var share math3d.Vec3
+	if k == diffusePass {
+		share = math3d.Vec3One()
+	}
+	p.denoise.leaves(share, k == transmissionPass)
+	if !p.scattered {
 		p.carry(k)
 	}
 }
@@ -628,8 +667,12 @@ func (p *passPixel) leavesSolid(dir, fn math3d.Vec3) {
 // surface records the first surface of a camera path: its data, and the color of its lobes for what the effect surfaces before it let through.
 //
 //go:noinline
-func (p *passPixel) surface(hit *Hit, sp *shadingPoint, s *surface, ndotv float32, throughput math3d.Vec3) {
-	if p == nil || p.scattered {
+func (p *passPixel) surface(hit *Hit, sp *shadingPoint, s *surface, ndotv float32, throughput math3d.Vec3, last bool) {
+	if p == nil {
+		return
+	}
+	p.denoise.surface(hit, sp, s, ndotv, last)
+	if p.scattered {
 		return
 	}
 	p.record(hit, sp.n, sp.base)
@@ -640,9 +683,14 @@ func (p *passPixel) surface(hit *Hit, sp *shadingPoint, s *surface, ndotv float3
 
 // unlit is surface for an unlit one.
 func (p *passPixel) unlit(rt *rayTracer, hit *Hit, tri *bvhTriangle) {
-	if p != nil && !p.scattered {
-		tc := rt.hitTexCoord(hit, tri)
-		p.record(hit, hit.Normal, rt.texturedBase(hit, tri, &tc))
+	if p == nil || (p.scattered && !p.guiding()) {
+		return
+	}
+	tc := rt.hitTexCoord(hit, tri)
+	c := rt.texturedBase(hit, tri, &tc)
+	p.denoise.unlit(hit, c)
+	if !p.scattered {
+		p.record(hit, hit.Normal, c)
 	}
 }
 
@@ -650,10 +698,15 @@ func (p *passPixel) unlit(rt *rayTracer, hit *Hit, tri *bvhTriangle) {
 //
 //go:noinline
 func (p *passPixel) inside(rt *rayTracer, hit *Hit, tri *bvhTriangle, ndotv float32, throughput math3d.Vec3) {
-	if p == nil || p.scattered {
+	if p == nil {
 		return
 	}
-	p.unlit(rt, hit, tri)
+	p.denoise.inside(hit, &rt.materials[hit.MatIdx])
+	if p.scattered {
+		return
+	}
+	tc := rt.hitTexCoord(hit, tri)
+	p.record(hit, hit.Normal, rt.texturedBase(hit, tri, &tc))
 	f := fresnelDielectric(ndotv, 1/effectiveIOR(rt.materials[hit.MatIdx].IOR))
 	p.color[glossyPass].add(throughput.Scale(f))
 	p.color[transmissionPass].add(throughput.Scale(1 - f))
@@ -737,7 +790,8 @@ func (p *passPixel) resolve(pixel, samples int) {
 		return
 	}
 	p.store(pixel, float64(samples))
-	*p = passPixel{film: p.film, light: p.light, sources: p.sources, later: p.later, groups: p.groups, objects: p.objects[:0], materials: p.materials[:0]}
+	p.denoise.resolve(p.film.out.Denoise, pixel, samples)
+	*p = passPixel{film: p.film, light: p.light, denoise: p.denoise, sources: p.sources, later: p.later, groups: p.groups, objects: p.objects[:0], materials: p.materials[:0]}
 	clear(p.groups)
 }
 

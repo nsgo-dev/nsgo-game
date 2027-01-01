@@ -36,6 +36,9 @@ const (
 
 	rqCamWorkVec4s = 12
 
+	// rqCamGuideVec4s is the vec4s of a pixel's film that PassDenoise fills: diffuse light and its squared luminance, diffuse color and hits, the color of the rest and the squared luminance of its light, normal and distance.
+	rqCamGuideVec4s = 4
+
 	// A dispatch is sized to take rqCamDispatchTarget: other systems reset a GPU that one dispatch holds for about two seconds, and the desktop stutters long before that.
 	rqCamDispatchTarget  = 120 * time.Millisecond
 	rqCamFirstDispatch   = 1 << 16 // pixel samples
@@ -233,7 +236,7 @@ func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens
 	switch {
 	case rt == nil || len(rt.tris) == 0:
 		return "no geometry"
-	case opts.Passes != 0 || len(opts.lightGroups()) > 0:
+	case opts.Passes&^PassDenoise != 0 || len(opts.lightGroups()) > 0:
 		return "camera passes or light groups"
 	case opts.Sampler == CameraSamplerSobol:
 		return "Sobol sampler"
@@ -340,11 +343,8 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 	lastErr func() error,
 ) (bool, error) {
 	pixels := len(out.Pix)
-	f := rqCameraFeatures{adaptive: opts.AdaptiveError > 0, planned: opts.AdaptiveError <= 0 && opts.SamplePlan != nil, shadowView: rt.bvh.shadowFlagged, rayFlags: rt.vis != nil, strays: rt.vis != nil && rt.vis.strays, lens: lens != nil && lens.enabled}
-	stride := 16
-	if f.adaptive {
-		stride = 32
-	}
+	f := rqCameraFeatures{adaptive: opts.AdaptiveError > 0, planned: opts.AdaptiveError <= 0 && opts.SamplePlan != nil, guides: opts.Passes&PassDenoise != 0, shadowView: rt.bvh.shadowFlagged, rayFlags: rt.vis != nil, strays: rt.vis != nil && rt.vis.strays, lens: lens != nil && lens.enabled}
+	stride := f.filmStride()
 	if pixels > rqMaxWorkItems(dev, 0, uint64(stride)) {
 		return false, nil
 	}
@@ -438,6 +438,9 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 			return math.Float32frombits(binary.LittleEndian.Uint32(px[at:])) / float32(n)
 		}
 		out.Pix[i] = math3d.Vec3{X: ch(0), Y: ch(4), Z: ch(8)}
+		if f.guides {
+			out.Passes.Denoise.unpack(i, px[stride-16*rqCamGuideVec4s:], out.Pix[i], n)
+		}
 	}
 	return true, nil
 }
