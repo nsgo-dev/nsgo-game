@@ -102,7 +102,6 @@ func TestDenoiseGuidesSeePastMirrors(t *testing.T) {
 
 // TestDenoiseGuidesOnRayQuery holds the guides of devices that trace whole paths to the CPU's.
 func TestDenoiseGuidesOnRayQuery(t *testing.T) {
-	devices := parityDevices(t)
 	white, gold := math3d.Vec3One(), math3d.Vec3{X: 0.9, Y: 0.6, Z: 0.3}
 	for _, c := range []struct {
 		name string
@@ -120,6 +119,7 @@ func TestDenoiseGuidesOnRayQuery(t *testing.T) {
 		{"sampled sky", Material{BaseColor: gold, Roughness: 0.3}, func(o *CameraRenderOptions) { o.EnvironmentSampling, o.Sampler = true, CameraSamplerSobol }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			scene := cameraParityScene(t, c.m)
 			render := func(seed uint64, use func(*CameraRenderOptions)) *CameraImage {
 				t.Helper()
@@ -140,7 +140,7 @@ func TestDenoiseGuidesOnRayQuery(t *testing.T) {
 				return img
 			}
 			a, b := render(11, nil), render(911, nil)
-			for name, use := range devices {
+			for name, use := range parityDevices(t) {
 				img := render(77, use)
 				ga, gb, gd := a.Passes.Denoise, b.Passes.Denoise, img.Passes.Denoise
 				if gd == nil {

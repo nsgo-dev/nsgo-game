@@ -71,10 +71,11 @@ func oneLightScene(l StaticLight) *Scene {
 
 // TestRayQuerySoftLightsMatchCPU bakes each soft light on the ray-query device and holds it against the CPU at the same number of samples.
 func TestRayQuerySoftLightsMatchCPU(t *testing.T) {
-	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
-	defer sr.Close()
 	for _, tc := range softLightCases() {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+			defer sr.Close()
 			scene := oneLightScene(tc.light)
 			for _, pass := range []struct {
 				name string

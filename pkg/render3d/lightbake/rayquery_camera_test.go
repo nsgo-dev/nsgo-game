@@ -56,7 +56,7 @@ func cameraParityCamera() *scene3d.Camera {
 	return cam
 }
 
-// parityDevices are the ray-query devices to compare with the CPU: the software renderer, and the machine's own where it has one.
+// parityDevices are the ray-query devices to compare with the CPU: the software renderer, and the machine's own where it has one. The software renderer runs its shaders on one processor and one at a time, so cases that run side by side each take devices of their own.
 func parityDevices(t *testing.T) map[string]func(*CameraRenderOptions) {
 	t.Helper()
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
@@ -72,7 +72,7 @@ func parityDevices(t *testing.T) map[string]func(*CameraRenderOptions) {
 }
 
 // checkCameraParity renders scene on the CPU with two seeds and on every device, and fails when a device differs by more than noise explains or does not trace whole paths.
-func checkCameraParity(t *testing.T, scene *Scene, devices map[string]func(*CameraRenderOptions), edit func(*CameraRenderOptions)) {
+func checkCameraParity(t *testing.T, scene *Scene, edit func(*CameraRenderOptions)) {
 	t.Helper()
 	opts := CameraRenderOptions{Width: 20, Height: 15, Samples: 32, Bounces: 4, Seed: 11}
 	// NSGO_CAMERA_PARITY_SAMPLES measures the paths' bias more closely than a test has time for.
@@ -94,7 +94,7 @@ func checkCameraParity(t *testing.T, scene *Scene, devices map[string]func(*Came
 	other := opts
 	other.Seed = 911
 	second := render(other)
-	for name, use := range devices {
+	for name, use := range parityDevices(t) {
 		o := opts
 		o.Seed = 77
 		use(&o)
@@ -117,7 +117,6 @@ func checkCameraParity(t *testing.T, scene *Scene, devices map[string]func(*Came
 
 // TestRayQueryCameraMaterials holds every lobe and map the camera shader knows to the CPU tracer.
 func TestRayQueryCameraMaterials(t *testing.T) {
-	devices := parityDevices(t)
 	rgba := uvTestMap()
 	bumps := patternImage(16, func(x, y int) color.NRGBA {
 		n := math3d.Vec3{X: float32(0.55 * math.Sin(float64(x)*math.Pi/4)), Y: float32(0.55 * math.Cos(float64(y)*math.Pi/4)), Z: 1}.Norm()
@@ -159,27 +158,27 @@ func TestRayQueryCameraMaterials(t *testing.T) {
 		{"cut_out", Material{BaseColor: white, BaseColorTexture: alpha, Alpha: 1, AlphaMode: render3d.AlphaMask, AlphaCutoff: 0.4, Roughness: 0.5, DoubleSided: true, SlotUVs: render3d.MaterialSlotUVs{BaseColor: render3d.TextureUV{Transform: render3d.UVTransform{Scale: [2]float32{4, 4}}}}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			checkCameraParity(t, cameraParityScene(t, c.m), devices, nil)
+			t.Parallel()
+			checkCameraParity(t, cameraParityScene(t, c.m), nil)
 		})
 	}
 }
 
 // TestRayQueryCameraLights holds the lights of finite size and the narrowed ones, seen by reflection too, to the CPU tracer.
 func TestRayQueryCameraLights(t *testing.T) {
-	devices := parityDevices(t)
 	for _, c := range softLightCases() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			scene := cameraParityScene(t, Material{BaseColor: math3d.Vec3{X: 0.9, Y: 0.8, Z: 0.7}, Metallic: 0.7, Roughness: 0.3})
 			c.light.Position = c.light.Position.Add(math3d.Vec3{X: -1.2, Z: 0.5})
 			scene.Lights = []StaticLight{c.light}
-			checkCameraParity(t, scene, devices, nil)
+			checkCameraParity(t, scene, nil)
 		})
 	}
 }
 
 // TestRayQueryCameraOptions holds the ways a camera takes its samples, and the scene a shadow ray sees, to the CPU tracer.
 func TestRayQueryCameraOptions(t *testing.T) {
-	devices := parityDevices(t)
 	softSun := func(s *Scene) { s.Sky = softSunSky() }
 	m := Material{BaseColor: math3d.Vec3{X: 0.9, Y: 0.8, Z: 0.7}, Roughness: 0.4}
 	for _, c := range []struct {
@@ -250,11 +249,12 @@ func TestRayQueryCameraOptions(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			scene := cameraParityScene(t, m)
 			if c.scene != nil {
 				c.scene(scene)
 			}
-			checkCameraParity(t, scene, devices, c.edit)
+			checkCameraParity(t, scene, c.edit)
 		})
 	}
 }
