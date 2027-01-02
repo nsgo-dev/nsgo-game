@@ -2,11 +2,14 @@ package lightbake
 
 import (
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // TestDenoiseGuidesLeaveImage checks that recording the guides changes nothing else, on every path the tracer knows.
@@ -193,6 +196,43 @@ func TestDenoiseGuidesOnRayQuery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// slowWaiter holds each dispatch up, as a GPU busy with other programs does.
+type slowWaiter struct{ GPUWaiter }
+
+func (w slowWaiter) WaitIdle() {
+	w.GPUWaiter.WaitIdle()
+	time.Sleep(2 * rqCamDispatchTarget)
+}
+
+// TestDenoiseGuidesSameOnBusyGPU checks that an image and its guides do not depend on how many dispatches the samples were split into, which follows from how long the dispatches take.
+func TestDenoiseGuidesSameOnBusyGPU(t *testing.T) {
+	hw, err := gpu.NewComputeRenderer()
+	if err != nil {
+		t.Skip(err)
+	}
+	defer hw.Close()
+	if !hw.Device().SupportsRayQuery() || !hw.Device().SupportsCompute() {
+		t.Skip("the GPU traces no rays")
+	}
+	scene := cameraParityScene(t, Material{BaseColor: math3d.Vec3{X: 0.9, Y: 0.6, Z: 0.3}, Roughness: 0.4, Metallic: 0.5})
+	render := func(waiter GPUWaiter) *CameraImage {
+		t.Helper()
+		img, err := renderSceneCamera(scene, cameraParityCamera(), CameraRenderOptions{Width: 128, Height: 96, Samples: 64, Bounces: 3, Seed: 5, Passes: PassDenoise, GPUDevice: hw.Device(), GPUWaiter: waiter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.FallbackReason != "" {
+			t.Fatalf("falls back: %s", img.FallbackReason)
+		}
+		return img
+	}
+	idle, busy := render(hw), render(slowWaiter{hw})
+	assertImagesBitIdentical(t, idle, busy)
+	if !reflect.DeepEqual(idle.Passes.Denoise, busy.Passes.Denoise) {
+		t.Error("the guides of a busy GPU differ")
 	}
 }
 

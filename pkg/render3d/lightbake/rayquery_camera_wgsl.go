@@ -2231,7 +2231,7 @@ const CAM_GUIDE_ALBEDO: u32 = 1u;
 const CAM_GUIDE_SPECULAR: u32 = 2u;
 const CAM_GUIDE_NORMAL: u32 = 3u;
 
-// cam_guides are the sums over the samples, which go to the film at the end, or with CAM_SUMS_IN_FILM, where the lobes of a normal map's microsurface and of layered materials leave no registers for them, each time.
+// cam_guides are the sums over the samples. They start from the film's and go back to it at the end, so how the samples are split into dispatches, which depends on how long those take, does not change how the sums round. With CAM_SUMS_IN_FILM, where the lobes of a normal map's microsurface and of layered materials leave no registers for them, each sample adds to the film itself.
 var<private> cam_guides: array<vec4<f32>, CAM_GUIDE_VEC4S>;
 var<private> cam_guides_at: u32;
 
@@ -2274,6 +2274,11 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 	if (s >= last) {
 		return;
+	}
+	if (CAM_GUIDES && !CAM_SUMS_IN_FILM) {
+		for (var i = 0u; i < CAM_GUIDE_VEC4S; i = i + 1u) {
+			cam_guides[i] = output[cam_guides_at + i];
+		}
 	}
 	var settled = false;
 
@@ -2630,7 +2635,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	if (CAM_GUIDES && !CAM_SUMS_IN_FILM) {
 		for (var i = 0u; i < CAM_GUIDE_VEC4S; i = i + 1u) {
-			output[cam_guides_at + i] = output[cam_guides_at + i] + cam_guides[i];
+			output[cam_guides_at + i] = cam_guides[i];
 		}
 	}
 	if (CAM_ADAPTIVE) {
