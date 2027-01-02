@@ -7,6 +7,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -120,5 +121,68 @@ func TestKeptCameraOnDevice(t *testing.T) {
 				t.Errorf("%s: an acceleration structure outlives the kept scene", name)
 			}
 		}
+	}
+}
+
+// TestPreparedCameraOnDevice checks that Prepare leaves the shaders of later renders on the device, one for each kind of picture, that those renders then compile nothing and are the same as without it, and that it does nothing for a render the device does not trace alone.
+func TestPreparedCameraOnDevice(t *testing.T) {
+	lit := texturedRow(t, 2, 6, 8)
+	bare := *lit
+	bare.Lights = nil
+	bare.Environment.IBLIntensity = 0
+	cam := camerasAround(1)[0]
+	for name, use := range parityDevices(t) {
+		t.Run(name, func(t *testing.T) {
+			scene, err := PrepareCameraScene(lit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer scene.Close()
+			opts := CameraRenderOptions{Width: 6, Height: 4, Samples: 2, Bounces: 2, Seed: 3, EnvironmentSampling: true, HardwareWholePaths: true}
+			use(&opts)
+			prepare := func(built *scenemodel.Built, o CameraRenderOptions, want int) {
+				t.Helper()
+				if err := scene.Update(built); err != nil {
+					t.Fatal(err)
+				}
+				if err := scene.Prepare(cam, o); err != nil {
+					t.Fatal(err)
+				}
+				if n := len(scene.kept.device.pipelines); n != want {
+					t.Errorf("the device has %d shaders, want %d", n, want)
+				}
+			}
+			onHost := opts
+			onHost.Caustics = &CausticsOptions{}
+			prepare(lit, onHost, 0)
+			onHost = opts
+			onHost.Passes = PassNormal
+			prepare(lit, onHost, 0)
+			prepare(&bare, opts, 1)
+			prepare(&bare, opts, 1)
+			prepare(lit, opts, 2)
+			for _, built := range []*scenemodel.Built{lit, &bare} {
+				if err := scene.Update(built); err != nil {
+					t.Fatal(err)
+				}
+				got, err := scene.Render(cam, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := RenderCamera(built, cam, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.FallbackReason != "" {
+					t.Fatalf("falls back: %s", got.FallbackReason)
+				}
+				if !slices.Equal(got.Pix, want.Pix) {
+					t.Error("the prepared scene renders other pixels")
+				}
+			}
+			if n := len(scene.kept.device.pipelines); n != 2 {
+				t.Errorf("the renders left %d shaders, want the 2 prepared", n)
+			}
+		})
 	}
 }

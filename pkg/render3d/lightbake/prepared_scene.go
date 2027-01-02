@@ -73,6 +73,14 @@ func (s *CameraScene) Render(cam *scene3d.Camera, opts CameraRenderOptions) (*Ca
 	return s.render(cam, opts, &s.kept)
 }
 
+// Prepare has the device that opts names compile the shaders a Render of the scene as it is now with opts needs, and returns without an image. Under Vulkan it does not wait for them either: the driver, which can take seconds for each, compiles the shaders of several Prepare calls and of the next Render at the same time, and a Render waits only for its own. So before the first of several unlike pictures, such as one with the scene's lights and one without, prepare the later ones. With an Update between them, each Prepare takes in the scene of its time. Where no device traces opts' whole paths, Prepare does nothing.
+func (s *CameraScene) Prepare(cam *scene3d.Camera, opts CameraRenderOptions) error {
+	s.kept.device.preparing = true
+	defer func() { s.kept.device.preparing = false }()
+	_, err := s.Render(cam, opts)
+	return err
+}
+
 func (s *CameraScene) render(cam *scene3d.Camera, opts CameraRenderOptions, kept *keptCamera) (*CameraImage, error) {
 	scene := *s.scene
 	// What follows is appended to a copy.

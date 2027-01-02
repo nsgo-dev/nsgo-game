@@ -367,6 +367,9 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 		}
 		return false, err
 	}
+	if sc == nil && rt.device.preparing {
+		return true, nil
+	}
 	if sc == nil {
 		rt.readyHost()
 		cpu := rt.recording()
@@ -391,15 +394,21 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 	}
 	f.manyRays, f.moreRays = rays > rqCamRays, rays > rqCamManyRays
 
+	pipe, err := rt.device.pipeline(rqPipelineKey{mode: rqSceneCameraFull, features: f})
+	if err != nil {
+		return false, err
+	}
+	if rt.device.preparing {
+		// The device hears of the new pipeline with the next frame.
+		dev.Submit(dev.BeginEncoder().Finish())
+		return true, nil
+	}
+
 	film := make([]byte, pixels*stride)
 	if f.planned {
 		for i, n := range opts.SamplePlan.Counts {
 			binary.LittleEndian.PutUint32(film[i*stride+12:], n)
 		}
-	}
-	pipe, err := rt.device.pipeline(rqPipelineKey{mode: rqSceneCameraFull, features: f})
-	if err != nil {
-		return false, err
 	}
 	run, err := sc.newCameraRun(pipe, film)
 	if err != nil {

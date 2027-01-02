@@ -14,6 +14,8 @@ type rqKept struct {
 	dev       *gpu.Device
 	scenes    map[rqSceneMode]*rqScene
 	pipelines map[rqPipelineKey]*rqPipeline
+	// preparing is set while CameraScene.Prepare runs, which wants the pipeline of a render and not the render.
+	preparing bool
 }
 
 // rqPipelineKey is what a camera pipeline depends on, the features only for rqSceneCameraFull.
@@ -85,7 +87,7 @@ func (k *rqKept) close() {
 	for _, p := range k.pipelines {
 		p.close()
 	}
-	*k = rqKept{}
+	*k = rqKept{preparing: k.preparing}
 }
 
 func newRQCameraPipeline(dev *gpu.Device, key rqPipelineKey) (_ *rqPipeline, err error) {

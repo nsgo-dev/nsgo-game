@@ -3326,6 +3326,9 @@ func (rt *rayTracer) renderCameraRayQuery(
 			out.FallbackReason = "the scene does not fit the GPU's storage buffers"
 		}
 	}
+	if rt.device.preparing {
+		return true, nil
+	}
 	if opts.HardwareWholePaths {
 		return false, nil
 	}

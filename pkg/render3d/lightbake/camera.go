@@ -450,6 +450,10 @@ func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOption
 	if !ok {
 		return nil, errors.New("lightbake: camera view-projection matrix is not invertible")
 	}
+	preparing := kept != nil && kept.device.preparing
+	if preparing && !deviceMayTraceAlone(scene, &opts) {
+		return nil, nil
+	}
 	var pano *panoramaCamera
 	if opts.Panorama.Kind != PanoramaNone {
 		pano = newPanoramaCamera(cam, opts)
@@ -555,6 +559,9 @@ func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOption
 	if dev, wait, lastErr, ok := opts.rayQueryDevice(); ok {
 		if done, err := rt.renderCameraRayQuery(out, invVP, opts, &lens, dev, wait, lastErr); err != nil || done {
 			return out, err
+		}
+		if preparing {
+			return nil, nil
 		}
 	} else if wholePaths {
 		if out.FallbackReason = rt.rayQueryCameraFallbackReason(opts, &lens); out.FallbackReason == "" {
