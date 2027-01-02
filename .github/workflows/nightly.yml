@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 jobs:
-  # Every example and every lane, as a push to main that touches everything would run them.
+  # Every example and every lane, as main's runs have them.
   ci:
     name: CI
     uses: ./.github/workflows/ci.yml

@@ -1,12 +1,9 @@
 name: CI
 
-# The checks every pull request and every push to main runs, one check per system except on Linux: Test (Linux) checks the agent notes and stands for three jobs side by side, which run the root module's tests in two parts, and the tools module's tests, the Postgres stores, the TypeScript wire codecs, the input recordings and every template; Vet (Linux) vets every target but iOS; Check (Linux) checks formatting and generated files and runs staticcheck, nilness, govulncheck and the exported API comparison; Examples (Linux) tests and checks the examples the change can affect and builds what ships from them; Test (Windows) stands for jobs side by side that run the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
+# The checks every pull request runs, and main at most every six hours (main.yml), one check per system except on Linux: Test (Linux) checks the agent notes and stands for three jobs side by side, which run the root module's tests in two parts, and the tools module's tests, the Postgres stores, the TypeScript wire codecs, the input recordings and every template; Vet (Linux) vets every target but iOS; Check (Linux) checks formatting and generated files and runs staticcheck, nilness, govulncheck and the exported API comparison; Examples (Linux) tests and checks the examples the change can affect and builds what ships from them; Test (Windows) stands for jobs side by side that run the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
 #
 # A check here is a whole system's work, in parts that run side by side where that saves minutes, rather than one test or linter: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md and, for the three checks that were Check and examples (Linux), .agents/notes/implemented/process/2027-01-02-check-and-examples-split.md. Every job runs on Blacksmith's machines (.agents/notes/implemented/process/2027-01-01-linux-and-macos-on-blacksmith.md, .agents/notes/implemented/process/2027-01-02-windows-on-blacksmith.md), which start in seconds and are outside the twenty concurrent jobs (five on macOS) every repository of the organization shares.
 on:
-  push:
-    branches:
-      - main
   pull_request:
     # A draft starts no job: its skipped checks count as passed, and marking it ready for review starts them. Converting it back to a draft cancels a run in progress.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
@@ -21,7 +18,7 @@ permissions:
   contents: read
 
 jobs:
-  # Classifies the change once (internal/ciscope): a pull request against its base, a push against the commit main was at before it, and any other run (a manual run, the nightly run) as full with every example. A documentation-only change runs only Test (Linux), in its light lane; the examples list selects the example modules the change can affect, and windows and windows_tools the packages Test (Windows) tests.
+  # Classifies the change once (internal/ciscope): a pull request against its base, and any other run (a manual run, the nightly run) as full with every example. A documentation-only change runs only Test (Linux), in its light lane; the examples list selects the example modules the change can affect, and windows and windows_tools the packages Test (Windows) tests.
   scope:
     name: Classify change scope
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
@@ -53,7 +50,7 @@ jobs:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: go run ./internal/ciscope -examples -windows
-      # Test (Windows) took 67 minutes at the median on pull requests (59 runs, 2026-12-17 to 12-19), because a Windows-facing file selects every package whose tests load it, and that is often most of the suite. On a pull request it now builds the test binaries of every selected package but runs the tests of only those that hold a changed file (a golden under testdata counts for the package above it); pushes to main, manual runs and the nightly run still test every package, and Test (Linux) runs everything on every pull request. Setting the repository variable NSGO_PR_FULL_DESKTOP_TESTS to true runs every selected package's tests on pull requests again.
+      # Test (Windows) took 67 minutes at the median on pull requests (59 runs, 2026-12-17 to 12-19), because a Windows-facing file selects every package whose tests load it, and that is often most of the suite. On a pull request it now builds the test binaries of every selected package but runs the tests of only those that hold a changed file (a golden under testdata counts for the package above it); main's runs, manual runs and the nightly run still test every package, and Test (Linux) runs everything on every pull request. Setting the repository variable NSGO_PR_FULL_DESKTOP_TESTS to true runs every selected package's tests on pull requests again.
       - name: Narrow Test (Windows) to the changed packages
         id: narrow
         if: github.event_name == 'pull_request' && vars.NSGO_PR_FULL_DESKTOP_TESTS != 'true'
@@ -419,7 +416,7 @@ jobs:
           go tool nsgo test ./pkg/loot -- -run '^(TestGuideExamplesParse)$'
           go tool nsgo test ./pkg/particles -- -run '^(TestEffectPlaybackScreenshots)$'
           go tool nsgo test ./pkg/placeholder -- -run '^(TestExamplesUseCreditedAssets)$'
-      # The append-only seal check reads the notes' manifest at the commit before the change: the base for a pull request, the previous tip for a push. A run with neither (a manual or nightly run, or a push that creates the branch) checks the seals against disk only.
+      # The append-only seal check reads the notes' manifest at the commit before the change: the base for a pull request. Any other run checks the seals against disk only.
       - name: Verify the agent notes
         if: ${{ !cancelled() }}
         env:
