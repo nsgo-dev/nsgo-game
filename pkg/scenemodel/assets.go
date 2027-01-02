@@ -1157,8 +1157,8 @@ func (a *Assets) Bytes(path string) ([]byte, error) {
 	return b, nil
 }
 
-// gltfTexture returns the cached decoded Texture for modelPath's glTF texture ti, decoding once per (modelPath, image, sampler, maxDim) and deduplicating byte-identical embedded images across distinct models by content digest, sampler configuration, and resolved dimension cap.
-func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int, srgb bool) (*Texture, error) {
+// gltfTexture returns the cached decoded Texture for modelPath's glTF texture ti, decoding once per (modelPath, image, sampler, maxDim) and deduplicating byte-identical embedded images across distinct models by content digest, sampler configuration, and resolved dimension cap. An image in pixels is not decoded again.
+func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int, srgb bool, pixels map[gltfTextureDigestKey]*gltfPixels) (*Texture, error) {
 	t, imgIdx, err := gltfTextureImage(doc, ti)
 	if err != nil || imgIdx < 0 {
 		return nil, err
@@ -1214,7 +1214,7 @@ func (a *Assets) gltfTexture(modelPath string, doc *gltf.Document, ti int, srgb 
 	}
 	a.mu.Unlock()
 
-	tex, err := finishDecodeGLTFTexture(imgIdx, key, prep)
+	tex, err := finishDecodeGLTFTexture(imgIdx, key, prep, pixels[prep.digestKey])
 	if err != nil {
 		return nil, err
 	}

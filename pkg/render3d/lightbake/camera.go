@@ -249,18 +249,20 @@ func (img *CameraImage) ToneMap(opts render3d.ToneMapOptions) *image.RGBA {
 		return image.NewRGBA(image.Rectangle{})
 	}
 	out := image.NewRGBA(image.Rect(0, 0, img.Width, img.Height))
-	for y := range img.Height {
-		for x := range img.Width {
-			if img.Alpha != nil {
-				a := img.Alpha[y*img.Width+x]
-				c := toneMapPremultiplied(img.At(x, y), a, opts)
-				out.SetRGBA(x, y, color.RGBA{R: unorm8(c.X), G: unorm8(c.Y), B: unorm8(c.Z), A: unorm8(a)})
-				continue
+	parallelRows(img.Height, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := range img.Width {
+				if img.Alpha != nil {
+					a := img.Alpha[y*img.Width+x]
+					c := toneMapPremultiplied(img.At(x, y), a, opts)
+					out.SetRGBA(x, y, color.RGBA{R: unorm8(c.X), G: unorm8(c.Y), B: unorm8(c.Z), A: unorm8(a)})
+					continue
+				}
+				c := render3d.ApplyToneMap(img.At(x, y), opts)
+				out.SetRGBA(x, y, color.RGBA{R: unorm8(c.X), G: unorm8(c.Y), B: unorm8(c.Z), A: 255})
 			}
-			c := render3d.ApplyToneMap(img.At(x, y), opts)
-			out.SetRGBA(x, y, color.RGBA{R: unorm8(c.X), G: unorm8(c.Y), B: unorm8(c.Z), A: 255})
 		}
-	}
+	})
 	return out
 }
 

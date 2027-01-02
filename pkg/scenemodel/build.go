@@ -1616,6 +1616,8 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	b.initCSGIndex(doc)
 	if b.assets != nil {
 		b.assets.prewarmModels(collectSceneModelPaths(doc, nodes.Objects))
+		b.prewarmTextures(doc, nodes.Objects)
+		defer func() { b.pixels = nil }()
 	}
 	var idxBuf [16]int
 	for li := range doc.Layers {
@@ -1780,6 +1782,8 @@ func buildObjectWithOptions(o *sceneformat.ObjectDoc, parent *scene3d.Node, mode
 	b.initCSGIndex(wrapper)
 	if b.assets != nil {
 		b.assets.prewarmModels(collectSceneModelPaths(wrapper, nodes.Objects))
+		b.prewarmTextures(wrapper, nodes.Objects)
+		defer func() { b.pixels = nil }()
 	}
 	var objErr error
 	var idxBuf [16]int
@@ -2135,10 +2139,12 @@ type matIDEntry struct {
 
 // builder holds what one Build has loaded so far.
 type builder struct {
-	built            *Built
-	models           ModelResolver
-	assets           *Assets
-	docs             map[string]*gltf.Document
+	built  *Built
+	models ModelResolver
+	assets *Assets
+	docs   map[string]*gltf.Document
+	// pixels are the images prewarmTextures decoded ahead.
+	pixels           map[gltfTextureDigestKey]*gltfPixels
 	gridMaps         map[string]*world3d.GridMapDoc
 	terrains         map[string]*TerrainAsset
 	sidecars         map[string]*importsettings.File
@@ -5057,8 +5063,8 @@ func prepareGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, packed 
 }
 
 // finishDecodeGLTFTexture completes decoding (or packing) of a texture prepared
-// by prepareGLTFTexture into a *Texture.
-func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTexture) (*Texture, error) {
+// by prepareGLTFTexture into a *Texture, taking an image of its own from pixels when it is not nil.
+func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTexture, pixels *gltfPixels) (*Texture, error) {
 	if prep.ktx2 {
 		raw := prep.raw
 		if cap(raw) > len(raw) {
@@ -5098,36 +5104,46 @@ func finishDecodeGLTFTexture(imgIdx int, key textureKey, prep preparedGLTFTextur
 		}
 		return tex, nil
 	}
+	if pixels == nil {
+		var err error
+		if pixels, err = decodeGLTFPixels(imgIdx, prep); err != nil {
+			return nil, err
+		}
+	}
+	return &Texture{
+		Name:               prep.name,
+		Image:              pixels.img,
+		Encoded:            pixels.encoded,
+		Sampler:            prep.sampler,
+		Mipmaps:            prep.mipmaps,
+		MaxDimension:       prep.maxDim,
+		key:                key,
+		gltfLabel:          prep.name,
+		gltfImageName:      prep.rawName,
+		sourceImageHash:    pixels.hash,
+		hasSourceImageHash: pixels.hasHash,
+	}, nil
+}
+
+// decodeGLTFPixels decodes the image of a texture that prepareGLTFTexture prepared and that stays neither packed nor KTX2.
+func decodeGLTFPixels(imgIdx int, prep preparedGLTFTexture) (*gltfPixels, error) {
 	r := bytePeeker{b: prep.raw}
 	img, format, err := image.Decode(&r)
 	if err != nil {
 		return nil, fmt.Errorf("gltf: decode image %d: %w", imgIdx, err)
 	}
-	var enc *EncodedImage
 	scaled := false
 	if prep.maxDim > 0 {
 		img, scaled = downscaleImage(img, prep.maxDim, prep.srgb)
 	}
+	px := &gltfPixels{img: img}
 	if !scaled {
 		if mime := mimeTypeForImageFormat(format); mime != "" {
-			enc = &EncodedImage{Bytes: prep.raw[:len(prep.raw):len(prep.raw)], MimeType: mime}
+			px.encoded = &EncodedImage{Bytes: prep.raw[:len(prep.raw):len(prep.raw)], MimeType: mime}
+			px.hash, px.hasHash = textureImageFingerprint(img)
 		}
 	}
-	tex := &Texture{
-		Name:          prep.name,
-		Image:         img,
-		Encoded:       enc,
-		Sampler:       prep.sampler,
-		Mipmaps:       prep.mipmaps,
-		MaxDimension:  prep.maxDim,
-		key:           key,
-		gltfLabel:     prep.name,
-		gltfImageName: prep.rawName,
-	}
-	if enc != nil {
-		tex.sourceImageHash, tex.hasSourceImageHash = textureImageFingerprint(img)
-	}
-	return tex, nil
+	return px, nil
 }
 
 // decodeGLTFTexture decodes the image (or keeps the encoded KTX2 container, and with packed any other image as a render3d.EncodedImage) and sampler of the glTF texture t, whose image index is imgIdx.
@@ -5136,7 +5152,7 @@ func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key text
 	if err != nil {
 		return nil, err
 	}
-	return finishDecodeGLTFTexture(imgIdx, key, prep)
+	return finishDecodeGLTFTexture(imgIdx, key, prep, nil)
 }
 
 var imageFingerprintSeed = maphash.MakeSeed()
@@ -5316,7 +5332,7 @@ func isGLTFImageKTX2(img gltf.Image) bool {
 // gltfTexture returns the decoded image or KTX2 container and sampler of the model's texture ti, or nil for a texture without an image.
 func (g *gltfObject) gltfTexture(ti int, srgb bool) (*Texture, error) {
 	if g.assets != nil {
-		return g.assets.gltfTexture(g.modelPath, g.doc, ti, srgb)
+		return g.assets.gltfTexture(g.modelPath, g.doc, ti, srgb, g.pixels)
 	}
 	t, imgIdx, err := gltfTextureImage(g.doc, ti)
 	if err != nil || imgIdx < 0 {
@@ -5337,7 +5353,7 @@ func (g *gltfObject) gltfTexture(ti int, srgb bool) (*Texture, error) {
 		g.textures[key] = existing
 		return existing, nil
 	}
-	tex, err := finishDecodeGLTFTexture(imgIdx, key, prep)
+	tex, err := finishDecodeGLTFTexture(imgIdx, key, prep, nil)
 	if err != nil {
 		return nil, err
 	}
