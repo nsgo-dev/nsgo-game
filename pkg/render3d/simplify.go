@@ -187,6 +187,7 @@ type simplifyInput struct {
 	weights      []math3d.Vec4
 	custom       map[string]VertexAttribute
 	indices      []uint32
+	lockedPos    map[posKey]struct{}
 }
 
 type simplifyOutput struct {
@@ -201,6 +202,7 @@ type simplifyOutput struct {
 	weights      []math3d.Vec4
 	custom       map[string]VertexAttribute
 	indices      []uint32
+	maxError     float32
 	unchanged    bool
 	// visits is simplifyMeshState.visits of the pass that finished the mesh.
 	visits int
@@ -875,6 +877,7 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 
 	minB := vec3d{math.Inf(1), math.Inf(1), math.Inf(1)}
 	maxB := vec3d{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
+	var lockedByPos []bool
 
 	for i, p := range in.positions {
 		pid := welder.find(p, positions)
@@ -884,6 +887,14 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 			positions32 = append(positions32, pd.toVec3())
 			minB.x, minB.y, minB.z = min(minB.x, pd.x), min(minB.y, pd.y), min(minB.z, pd.z)
 			maxB.x, maxB.y, maxB.z = max(maxB.x, pd.x), max(maxB.y, pd.y), max(maxB.z, pd.z)
+			if len(in.lockedPos) > 0 {
+				lockedByPos = append(lockedByPos, false)
+			}
+		}
+		if len(in.lockedPos) > 0 {
+			if _, ok := in.lockedPos[makePosKey(p)]; ok {
+				lockedByPos[pid] = true
+			}
 		}
 		wk := wedgeKey{posID: pid}
 		if hasNormals {
@@ -1014,6 +1025,7 @@ func simplifyCoreWithWorkers(in simplifyInput, opts SimplifyOptions, workers int
 		maxError:    opts.MaxError,
 		maxErrSq:    maxErrSq,
 		lockBorder:  opts.LockBorder,
+		lockedPos:   lockedByPos,
 	}
 	if targetTris < liveTris {
 		state.faceQ = make([]symQuadric, numPos)
@@ -1084,10 +1096,12 @@ type simplifyMeshState struct {
 	deltaBorderQ  []symQuadric
 
 	// Optional MaxError enforcement.
-	bvh        *sourceTriBVH
-	maxError   float32
-	maxErrSq   float64
-	lockBorder bool
+	bvh         *sourceTriBVH
+	maxError    float32
+	maxErrSq    float64
+	maxRmsErrSq float64
+	lockBorder  bool
+	lockedPos   []bool
 	// featureCap returns the highest cost at which decimate takes a feature collapse (see evalScratch.carry), and nil means any. A cluster of Pass 1 stops at the first one above it, leaving it to the pass that sees the whole mesh.
 	featureCap func() float64
 }
@@ -1254,6 +1268,9 @@ const (
 // the sum of border/seam constraint plane quadrics incident to p. When dissolved is true, open borders are
 // hard edges that a dissolve bared, and also keep the weight they had as seams against leaving their face.
 func (s *simplifyMeshState) classifyVertex(p int32, addBorderQuadrics, dissolved bool, fan *fanScratch) (vtxKind, symQuadric) {
+	if s.lockedPos != nil && s.lockedPos[p] {
+		return vtxLocked, symQuadric{}
+	}
 	fan.nbs = fan.nbs[:0]
 	indexed := len(s.posTris[p]) > simplifyLargeFan
 	if indexed && fan.slot == nil {
@@ -2037,6 +2054,37 @@ func (s *simplifyMeshState) dissolveCost(u, v int32, es *evalScratch) float64 {
 	return cost
 }
 
+// dissolveDispEnergy integrates the squared perpendicular displacement of u's dissolved open-border triangles (units: area * distance^2).
+func (s *simplifyMeshState) dissolveDispEnergy(u, v int32, es *evalScratch) float64 {
+	pu, pv := s.positions[u], s.positions[v]
+	energy := 0.0
+	once, twice := es.nextMarks(2), es.markGen
+	for pass := range 2 {
+		for _, ti := range s.posTris[u] {
+			t := &s.tris[ti]
+			if t.dead {
+				continue
+			}
+			for _, q := range t.p {
+				switch {
+				case q == u || q == v:
+				case pass == 0 && es.mark[q] != once:
+					es.mark[q] = once
+				case pass == 0:
+					es.mark[q] = twice
+				case es.mark[q] == once:
+					pq := s.positions[q]
+					area := 0.5 * math.Sqrt(pu.sub(pq).cross(pv.sub(pq)).lenSq())
+					if baseSq := pv.sub(pq).lenSq(); baseSq > 0 {
+						energy += area * (4 * area * area / baseSq) / 6
+					}
+				}
+			}
+		}
+	}
+	return energy
+}
+
 // staysWithin reports whether the position of u lies within sqrt(maxDistSq) of the triangles that are left around it when u collapses to v.
 func (s *simplifyMeshState) staysWithin(u, v int32, maxDistSq float64) bool {
 	pu, pv := s.positions[u], s.positions[v]
@@ -2134,6 +2182,17 @@ func (s *simplifyMeshState) decimate(targetTris int, h candidateHeap) {
 
 	executeCollapse := func(u, v int32, newPos vec3d) {
 		pu, pv := s.positions[u], s.positions[v]
+		qCollapse := s.faceQ[u].add(s.faceQ[v])
+		areaCollapse := s.faceArea[u] + s.faceArea[v]
+		if areaCollapse > 1e-24 {
+			errEnergy := qCollapse.eval(newPos)
+			if es.dissolve {
+				errEnergy += s.dissolveDispEnergy(u, v, &es)
+			}
+			if rmsSq := errEnergy / areaCollapse; rmsSq > s.maxRmsErrSq {
+				s.maxRmsErrSq = rmsSq
+			}
+		}
 		// Compute interpolation weight t in [0, 1] along u -> v (0 = u, 1 = v).
 		t := 1.0
 		if newPos != pv {
@@ -2450,6 +2509,7 @@ func (s *simplifyMeshState) compactOutput(in simplifyInput, custom simplifyCusto
 		visits:    s.visits,
 		positions: make([]math3d.Vec3, 0, outVerts),
 		indices:   make([]uint32, 0, s.liveTris*3),
+		maxError:  float32(math.Sqrt(max(0, s.maxRmsErrSq))),
 	}
 	if f.hasNormals {
 		out.normals = make([]math3d.Vec3, 0, outVerts)

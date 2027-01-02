@@ -452,6 +452,10 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		localKinds := make([]vtxKind, 0, estVerts)
 		localStrips := make([]stripMark, 0, estVerts)
 		localBorder := make([]bool, 0, estVerts)
+		var localLocked []bool
+		if s.lockedPos != nil {
+			localLocked = make([]bool, 0, estVerts)
+		}
 		localTris := make([]simpTri, len(triIDs))
 
 		for li, ti := range triIDs {
@@ -481,8 +485,11 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 					localFaceArea = append(localFaceArea, s.faceArea[gp])
 					localBorderQ = append(localBorderQ, s.borderQ[gp])
 					localStrips = append(localStrips, s.strips[gp])
+					if localLocked != nil {
+						localLocked = append(localLocked, s.lockedPos[gp])
+					}
 					localBorder = append(localBorder, cb)
-					if cb {
+					if cb || (localLocked != nil && s.lockedPos[gp]) {
 						localKinds = append(localKinds, vtxLocked)
 					} else {
 						localKinds = append(localKinds, s.kinds[gp])
@@ -544,6 +551,7 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			maxError:      s.maxError,
 			maxErrSq:      s.maxErrSq,
 			lockBorder:    s.lockBorder,
+			lockedPos:     localLocked,
 			featureCap:    featureCap,
 		}
 		ls.buildAdjacency()
@@ -646,6 +654,11 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 	mergedFaceArea := make([]float64, 0, estPos)
 	mergedBorderQ := make([]symQuadric, 0, estPos)
 	mergedStrips := make([]stripMark, 0, estPos)
+	var mergedLocked []bool
+	if s.lockedPos != nil {
+		mergedLocked = make([]bool, 0, estPos)
+	}
+	mergedMaxRmsErrSq := s.maxRmsErrSq
 	mergedWedges := make([]simpWedge, 0, estPos)
 	var mergedWedgeCustom []float64
 	if s.flags.hasCustom {
@@ -670,6 +683,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		mergedFaceArea = append(mergedFaceArea, s.faceArea[gp])
 		mergedBorderQ = append(mergedBorderQ, s.borderQ[gp])
 		mergedStrips = append(mergedStrips, s.strips[gp])
+		if mergedLocked != nil {
+			mergedLocked = append(mergedLocked, s.lockedPos[gp])
+		}
 	}
 	for gw, used := range borderWedgeUsed {
 		if !used {
@@ -698,6 +714,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		ls := res.state
 		if ls == nil {
 			continue
+		}
+		if ls.maxRmsErrSq > mergedMaxRmsErrSq {
+			mergedMaxRmsErrSq = ls.maxRmsErrSq
 		}
 		localPosUsed := make([]bool, len(ls.positions))
 		localWedgeUsed := make([]bool, len(ls.wedges))
@@ -740,6 +759,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 			mergedFaceArea = append(mergedFaceArea, ls.faceArea[lp])
 			mergedBorderQ = append(mergedBorderQ, ls.borderQ[lp])
 			mergedStrips = append(mergedStrips, ls.strips[lp])
+			if mergedLocked != nil {
+				mergedLocked = append(mergedLocked, ls.lockedPos[lp])
+			}
 		}
 
 		lwToMerged := make([]int32, len(ls.wedges))
@@ -806,7 +828,9 @@ func (s *simplifyMeshState) simplifyClustered(targetTris, workers int) *simplify
 		bvh:         s.bvh,
 		maxError:    s.maxError,
 		maxErrSq:    s.maxErrSq,
+		maxRmsErrSq: mergedMaxRmsErrSq,
 		lockBorder:  s.lockBorder,
+		lockedPos:   mergedLocked,
 	}
 
 	// Pass 2: Unlock cluster boundaries and finish globally to targetTris.
