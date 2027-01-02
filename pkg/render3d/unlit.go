@@ -1103,7 +1103,7 @@ fn fs_main(in: UnlitVertexOut) -> @location(0) vec4<f32> {
 	let texel = textureSample(unlit_tex, unlit_samp, in.uv);
 	var vcol = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if unlit_mat.params.z > 0.5 {
-		vcol = in.color;
+		vcol = max(in.color, vec4<f32>(0.0));
 	}
 	let base = unlit_mat.base_color_factor * texel * vcol;
 	var out_alpha = 1.0;
@@ -1123,7 +1123,7 @@ fn fs_linear(in: UnlitVertexOut) -> @location(0) vec4<f32> {
 	let texel = textureSample(unlit_tex, unlit_samp, in.uv);
 	var vcol = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if unlit_mat.params.z > 0.5 {
-		vcol = in.color;
+		vcol = max(in.color, vec4<f32>(0.0));
 	}
 	let base = unlit_mat.base_color_factor * texel * vcol;
 	var out_alpha = 1.0;

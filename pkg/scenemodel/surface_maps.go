@@ -667,7 +667,7 @@ fn fs_main(in: SMSceneVout, @builtin(front_facing) front_facing: bool) -> @locat
 	}
 
 	if flags&render3d.SurfaceMapFlagVertexColors != 0 {
-		sb.WriteString("\tvar base = sm_draw.base_color * base_texel * in.color;\n")
+		sb.WriteString("\tvar base = sm_draw.base_color * base_texel * max(in.color, vec4<f32>(0.0));\n")
 	} else {
 		sb.WriteString("\tvar base = sm_draw.base_color * base_texel;\n")
 	}

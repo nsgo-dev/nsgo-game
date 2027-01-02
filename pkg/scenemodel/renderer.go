@@ -425,7 +425,7 @@ func coloredBaseExpr(body string, colored bool) string {
 	if !colored {
 		return body
 	}
-	return strings.Replace(body, "let base = pbr_draw.base_color * texel;", "let base = pbr_draw.base_color * texel * in.color;", 1)
+	return strings.Replace(body, "let base = pbr_draw.base_color * texel;", "let base = pbr_draw.base_color * texel * max(in.color, vec4<f32>(0.0));", 1)
 }
 
 const litFragmentBodyWGSL = `

@@ -1405,7 +1405,7 @@ func emitHookedPBRForwardWGSL(hooks PBRShaderHooks, opts HookedPBRCompileOptions
 	tail.WriteString("let time = _r3d_pbr.hook_builtin.x;\n")
 	tail.WriteString("let view_dir = _r3d_hook_safe_norm3(camera.eye.xyz - world_pos * camera.eye.w);\n")
 	if opts.VertexColors {
-		tail.WriteString("let vertex_color = in.color;\n")
+		tail.WriteString("let vertex_color = max(in.color, vec4<f32>(0.0));\n")
 	} else {
 		tail.WriteString("let vertex_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);\n")
 	}
@@ -1774,7 +1774,7 @@ fn _r3d_hook_fallback_tangent(n: vec3<f32>) -> vec3<f32> {
 		b.WriteString("\tlet ssao: f32 = 1.0;\n")
 		b.WriteString("\tlet view_dir = vec3<f32>(0.0, 0.0, 1.0);\n")
 		if opts.VertexColors {
-			b.WriteString("\tlet vertex_color = in.color;\n")
+			b.WriteString("\tlet vertex_color = max(in.color, vec4<f32>(0.0));\n")
 		} else {
 			b.WriteString("\tlet vertex_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);\n")
 		}

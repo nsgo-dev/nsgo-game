@@ -157,7 +157,7 @@ fn vs_depth(in: DepthColoredMaskVertexIn) -> DepthColoredMaskVertexOut {
 @fragment
 fn fs_depth_mask(in: DepthColoredMaskVertexOut) -> @builtin(frag_depth) f32 {
 	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
-	let base_a = pbr_draw.base_color.a * texel.a * in.color.a;
+	let base_a = pbr_draw.base_color.a * texel.a * max(in.color.a, 0.0);
 	if (pbr_draw.pbr_params.z > 0.0 && base_a < pbr_draw.pbr_params.z) {
 		discard;
 	}

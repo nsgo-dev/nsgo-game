@@ -340,7 +340,7 @@ const litPBRScalableSkinFragmentHeadWGSL = `
 @fragment
 fn fs_main(in: ScalablePBRVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 ` + litPBRFlatDerivativesWGSL + `	let normal_texel = textureSample(skin_normal_tex, skin_normal_samp, in.uv);
-	let base_rgba = vec4<f32>(pbr_draw.base_color.rgb * in.color.rgb, pbr_draw.base_color.a * in.color.a);
+	let base_rgba = vec4<f32>(pbr_draw.base_color.rgb * max(in.color.rgb, vec3<f32>(0.0)), pbr_draw.base_color.a * max(in.color.a, 0.0));
 	if ((pbr_draw.visibility.y & 65536u) != 0u && base_rgba.a <= alpha_hash_threshold(in.clip.xy)) {
 		discard;
 	}

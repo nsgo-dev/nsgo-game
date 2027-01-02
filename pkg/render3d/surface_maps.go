@@ -1638,7 +1638,7 @@ fn fs_main(in: SMVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 	}
 
 	if flags&SurfaceMapFlagVertexColors != 0 {
-		sb.WriteString("\tvar base_color = sm_mat.base_color_factor * base_sample * in.color;\n")
+		sb.WriteString("\tvar base_color = sm_mat.base_color_factor * base_sample * max(in.color, vec4<f32>(0.0));\n")
 	} else {
 		sb.WriteString("\tvar base_color = sm_mat.base_color_factor * base_sample;\n")
 	}

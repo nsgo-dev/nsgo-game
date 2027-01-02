@@ -611,7 +611,7 @@ const LitPBRWGSL = litPBRPreludeWGSL + litPBRFragmentHeadWGSL + litPBRSRGBEnding
 // corresponding fog, IBL, shadow, spot-shadow, point-shadow, CSM, or linear-output variant) when
 // [LitPBRPipelineOptions].VertexColors is set.
 const LitPBRColoredWGSL = litPBRColoredPreludeWGSL + litPBRColoredFragmentHeadWGSL + `	var out_srgb = linear_to_srgb(lit);
-` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, (pbr_draw.base_color.a * in.color.a));
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, (pbr_draw.base_color.a * max(in.color.a, 0.0)));
 }
 `
 
@@ -782,14 +782,14 @@ const litPBRFragmentHeadWGSL = litPBRFragmentPreambleWGSL + `	let lit = shade_pb
 `
 
 // litPBRColoredFragmentHeadWGSL is [litPBRFragmentHeadWGSL] multiplying pbr_draw.base_color (RGB and alpha) by in.color, the text [litPBRWithVertexColors] makes of it.
-const litPBRColoredFragmentHeadWGSL = litPBRFragmentOpenWGSL + `	if ((pbr_draw.visibility.y & 65536u) != 0u && (pbr_draw.base_color.a * in.color.a) <= alpha_hash_threshold(in.clip.xy)) {
+const litPBRColoredFragmentHeadWGSL = litPBRFragmentOpenWGSL + `	if ((pbr_draw.visibility.y & 65536u) != 0u && (pbr_draw.base_color.a * max(in.color.a, 0.0)) <= alpha_hash_threshold(in.clip.xy)) {
 		discard;
 	}
 ` + litPBRFragmentNormalWGSL + `	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
 		shade_n,
 		view_dir,
-		(pbr_draw.base_color.rgb * in.color.rgb),
+		(pbr_draw.base_color.rgb * max(in.color.rgb, vec3<f32>(0.0))),
 		pbr_draw.pbr_params.x,
 		pbr_draw.pbr_params.y,
 		pbr_draw.ext_params.x,
@@ -806,8 +806,8 @@ const litPBRColoredFragmentHeadWGSL = litPBRFragmentOpenWGSL + `	if ((pbr_draw.v
 // and multiply pbr_draw.base_color by in.color in linear space.
 func litPBRWithVertexColors(src string) string {
 	out := strings.Replace(src, litPBRPreludeWGSL, litPBRColoredPreludeWGSL, 1)
-	out = strings.ReplaceAll(out, "pbr_draw.base_color.rgb", "(pbr_draw.base_color.rgb * in.color.rgb)")
-	out = strings.ReplaceAll(out, "pbr_draw.base_color.a", "(pbr_draw.base_color.a * in.color.a)")
+	out = strings.ReplaceAll(out, "pbr_draw.base_color.rgb", "(pbr_draw.base_color.rgb * max(in.color.rgb, vec3<f32>(0.0)))")
+	out = strings.ReplaceAll(out, "pbr_draw.base_color.a", "(pbr_draw.base_color.a * max(in.color.a, 0.0))")
 	return out
 }
 

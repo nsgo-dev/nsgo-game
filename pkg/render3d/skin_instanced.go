@@ -158,8 +158,8 @@ fn fs_main(in: InstancedSkinnedVertexOut) -> @location(0) vec4<f32> {
 	}
 	let ndotl = max(dot(n, v), 0.0);
 	let shade = 0.25 + 0.75 * ndotl;
-	let base = vec3<f32>(0.55 + 0.25 * n.x, 0.55 + 0.25 * n.y, 0.6 + 0.25 * n.z) * in.color.rgb;
-	return vec4<f32>(base * shade, in.color.a);
+	let base = vec3<f32>(0.55 + 0.25 * n.x, 0.55 + 0.25 * n.y, 0.6 + 0.25 * n.z) * max(in.color.rgb, vec3<f32>(0.0));
+	return vec4<f32>(base * shade, max(in.color.a, 0.0));
 }
 `
 

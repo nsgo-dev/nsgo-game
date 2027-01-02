@@ -618,7 +618,7 @@ fn matcap_shade(in: MatcapVertexOut, front_facing: bool) -> vec4<f32> {
 	}
 	let uv = matcap_eval_uv(view_dir, n_view);
 	let texel = textureSample(matcap_tex, matcap_samp, uv);
-	let base = texel * matcap_draw.color * in.color;
+	let base = texel * matcap_draw.color * max(in.color, vec4<f32>(0.0));
 
 	var out_alpha = 1.0;
 	if (matcap_draw.params.y > 0.5 && matcap_draw.params.y < 1.5) {
@@ -708,7 +708,7 @@ fn matcap_shade(in: MatcapVertexOut, front_facing: bool) -> vec4<f32> {
 	}
 	let uv = matcap_eval_uv(view_dir, n_view);
 	let texel = textureSample(matcap_tex, matcap_samp, uv);
-	let base = texel * matcap_draw.color * in.color;
+	let base = texel * matcap_draw.color * max(in.color, vec4<f32>(0.0));
 
 	var out_alpha = 1.0;
 	if (matcap_draw.params.y > 0.5 && matcap_draw.params.y < 1.5) {

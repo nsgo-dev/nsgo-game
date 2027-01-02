@@ -1242,7 +1242,7 @@ func (g *sgCodegen) emitVertexStage(b *strings.Builder) {
 	b.WriteString("\tlet sg_stage_objpos = in.pos;\n")
 	b.WriteString("\tlet sg_stage_uv = in.uv;\n")
 	if g.opts.VertexColors {
-		b.WriteString("\tlet sg_stage_vcolor = in.color;\n")
+		b.WriteString("\tlet sg_stage_vcolor = max(in.color, vec4<f32>(0.0));\n")
 	} else {
 		b.WriteString("\tlet sg_stage_vcolor = vec4<f32>(1.0, 1.0, 1.0, 1.0);\n")
 	}
@@ -1295,7 +1295,7 @@ func (g *sgCodegen) emitFragmentStage(b *strings.Builder) {
 	}
 	b.WriteString("\tlet sg_stage_uv = in.uv;\n")
 	if g.opts.VertexColors {
-		b.WriteString("\tlet sg_stage_vcolor = in.color;\n")
+		b.WriteString("\tlet sg_stage_vcolor = max(in.color, vec4<f32>(0.0));\n")
 	} else {
 		b.WriteString("\tlet sg_stage_vcolor = vec4<f32>(1.0, 1.0, 1.0, 1.0);\n")
 	}

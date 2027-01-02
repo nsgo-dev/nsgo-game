@@ -292,7 +292,7 @@ func TestToonShadersCompile(t *testing.T) {
 				if _, err := gpu.CompileWGSL(src); err != nil {
 					t.Fatalf("toonShaderWGSL(%v, %v, %v): %v", fallback, linear, colored, err)
 				}
-				if colored != strings.Contains(src, "texel * in.color") {
+				if colored != strings.Contains(src, "texel * max(in.color, vec4<f32>(0.0))") {
 					t.Fatalf("toonShaderWGSL(%v, %v, %v) vertex colors = %v", fallback, linear, colored, !colored)
 				}
 			}

@@ -237,7 +237,7 @@ func sceneLightmapColoredStagesHeadWGSL() string {
 		1)
 	s = strings.Replace(s,
 		"let base_color = material.base_color_factor * base_sample;",
-		"let base_color = material.base_color_factor * base_sample * in.color;",
+		"let base_color = material.base_color_factor * base_sample * max(in.color, vec4<f32>(0.0));",
 		1)
 	return s
 }

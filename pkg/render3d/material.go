@@ -1478,7 +1478,7 @@ const materialColoredFragmentHeadWGSL = `
 @fragment
 fn fs_main(in: MaterialColoredVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 ` + materialFragmentSampleWGSL + `
-	let base_color = material.base_color_factor * base_sample * in.color;
+	let base_color = material.base_color_factor * base_sample * max(in.color, vec4<f32>(0.0));
 ` + materialFragmentShadeWGSL
 
 // materialFragmentSampleWGSL samples every material texture and computes screen-space derivatives in uniform control flow before any alpha-mask discard.

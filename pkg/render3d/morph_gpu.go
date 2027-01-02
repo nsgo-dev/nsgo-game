@@ -671,8 +671,8 @@ fn fs_main(in: InstancedMorphVertexOut) -> @location(0) vec4<f32> {
 	}
 	let ndotl = max(dot(n, v), 0.0);
 	let shade = 0.25 + 0.75 * ndotl;
-	let base = vec3<f32>(0.55 + 0.25 * n.x, 0.55 + 0.25 * n.y, 0.6 + 0.25 * n.z) * in.color.rgb;
-	return vec4<f32>(base * shade, in.color.a);
+	let base = vec3<f32>(0.55 + 0.25 * n.x, 0.55 + 0.25 * n.y, 0.6 + 0.25 * n.z) * max(in.color.rgb, vec3<f32>(0.0));
+	return vec4<f32>(base * shade, max(in.color.a, 0.0));
 }
 `
 
@@ -721,11 +721,11 @@ fn vs_main(in: InstancedMorphVertexIn) -> PBRVertexOut {
 // [LitPBRMorphGroup] (group 3), evaluating independent per-instance morph weights
 // and per-instance transforms/colors in a single instanced draw call.
 const LitPBRInstancedMorphWGSL = litPBRInstancedMorphPreludeWGSL + litPBRColoredFragmentHeadWGSL + `	var out_srgb = linear_to_srgb(lit);
-` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a * in.color.a);
+` + litPBRDitherWGSL + `	return vec4<f32>(out_srgb, pbr_draw.base_color.a * max(in.color.a, 0.0));
 }
 `
 
-const litPBRInstancedMorphLinearWGSL = litPBRInstancedMorphPreludeWGSL + litPBRColoredFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a * in.color.a);
+const litPBRInstancedMorphLinearWGSL = litPBRInstancedMorphPreludeWGSL + litPBRColoredFragmentHeadWGSL + `	return vec4<f32>(lit, pbr_draw.base_color.a * max(in.color.a, 0.0));
 }
 `
 
