@@ -228,6 +228,9 @@ func TestRayQueryCameraOptions(t *testing.T) {
 		{"back_faces", func(o *CameraRenderOptions) { o.IgnoreCulling = true }, func(s *Scene) {
 			s.Meshes[1].World = s.Meshes[1].World.Mul(math3d.RotateY(math.Pi))
 		}},
+		{"back_faces_culled_for_the_camera", func(o *CameraRenderOptions) { o.IgnoreCulling, o.CullCamera = true, true }, func(s *Scene) {
+			s.Meshes[1].World = s.Meshes[1].World.Mul(math3d.RotateY(math.Pi))
+		}},
 		{"casts_no_shadow", nil, func(s *Scene) { s.Meshes[2].Material.shadow = render3d.ShadowOff }},
 		{"casts_only_a_shadow", nil, func(s *Scene) { s.Meshes[2].Material.shadow = render3d.ShadowOnly }},
 		{"hidden_from_the_camera", nil, func(s *Scene) { s.Meshes[2].rays.Hidden = scenemodel.RayCamera }},

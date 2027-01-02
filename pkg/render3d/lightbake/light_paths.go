@@ -487,7 +487,7 @@ func (b *BVH) alphaCrossings(ray Ray, tMin, tMax float32, shadowView bool, kind 
 		return out
 	}
 	sees := func(t *bvhTriangle) bool {
-		return t.alphaTested && !t.effect && !(shadowView && t.noShadow) && !(!shadowView && t.shadowOnly) && t.hidden&kind == 0
+		return t.alphaTested && !t.effect && !(shadowView && t.noShadow) && !(!shadowView && t.shadowOnly) && !t.hides(kind, ray.Dir)
 	}
 	if b.motion != nil {
 		out = b.motion.still.alphaCrossings(ray, tMin, tMax, shadowView, kind, out)

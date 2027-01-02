@@ -98,6 +98,7 @@ func TestCameraSceneRendersLikeRenderCamera(t *testing.T) {
 	check("the first view again", built, cams[0], base)
 	for name, o := range map[string]lightbake.CameraRenderOptions{
 		"culling ignored": with(func(o *lightbake.CameraRenderOptions) { o.IgnoreCulling = true }),
+		"camera culled":   with(func(o *lightbake.CameraRenderOptions) { o.IgnoreCulling, o.CullCamera = true, true }),
 		"hair":            with(func(o *lightbake.CameraRenderOptions) { o.Hair = &lightbake.HairOptions{} }),
 		"even dicing": with(func(o *lightbake.CameraRenderOptions) {
 			o.Displacement = &lightbake.DisplacementOptions{EdgeLength: 0.2}

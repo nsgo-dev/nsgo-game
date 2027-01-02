@@ -57,6 +57,63 @@ func TestRenderCameraIgnoresCulling(t *testing.T) {
 	}
 }
 
+// TestRenderCameraCullsForTheCameraOnly looks at a floor under single-sided panels whose backs face it: with CullCamera they shade it as double-sided ones do, and a camera behind them still sees past them.
+func TestRenderCameraCullsForTheCameraOnly(t *testing.T) {
+	sky := math3d.Vec3{X: 0.2, Y: 0.4, Z: 0.8}
+	up := math3d.RotateX(-math.Pi / 2)
+	scene := func(doubleSided bool) *Scene {
+		panel := Material{BaseColor: math3d.Vec3One(), Roughness: 1, DoubleSided: doubleSided}
+		glazed := panel
+		glazed.AlphaMode, glazed.Alpha = render3d.AlphaBlend, 0.5
+		return &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: cameraQuad(20), World: up, Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1}},
+				{Object: "panel", Mesh: cameraQuad(2), World: math3d.Translate(math3d.Vec3{X: 2, Y: 2}).Mul(up), Material: panel},
+				{Object: "glazed", Mesh: cameraQuad(2), World: math3d.Translate(math3d.Vec3{X: 2, Y: 2.5}).Mul(up), Material: glazed},
+			},
+			// The panels' shadow falls around the origin.
+			Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{X: -1, Y: -1}.Norm(), Color: math3d.Vec3One(), Intensity: 3}},
+			Sky:    Sky{Enabled: true, SolidColor: sky},
+		}
+	}
+	above, below := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 1}, 0.5, 1, 0.1, 100), scene3d.NewOrthographicCamera(math3d.Vec3{X: 2, Y: -5}, 0.5, 1, 0.1, 100)
+	above.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1})
+	below.LookAt(math3d.Vec3{X: 2}, math3d.Vec3{Z: -1})
+	sr := gpu.NewSoftwareRenderer(4, 4, gpu.FormatUndefined)
+	defer sr.Close()
+	for _, tc := range []struct {
+		name string
+		opts CameraRenderOptions
+	}{
+		{"CPU", CameraRenderOptions{}},
+		{"CPU/transparent_bounces", CameraRenderOptions{TransparentBounces: 4}},
+		{"RayQuery", CameraRenderOptions{GPUDevice: sr.Device(), GPUWaiter: sr}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := tc.opts
+			o.Width, o.Height, o.Samples, o.Bounces, o.Seed = 4, 4, 16, 2, 3
+			mean := func(s *Scene, cam *scene3d.Camera, o CameraRenderOptions) (c math3d.Vec3) {
+				pix := renderPaths(t, s, cam, o).Pix
+				for _, p := range pix {
+					c = c.Add(p.Scale(1 / float32(len(pix))))
+				}
+				return c
+			}
+			lit, want := mean(scene(false), above, o), mean(scene(true), above, o)
+			o.IgnoreCulling, o.CullCamera = true, true
+			if got := mean(scene(false), above, o); !(got.Sub(want).Len() <= 1e-5) {
+				t.Errorf("under the panels the floor = %v, want %v as under double-sided ones", got, want)
+			}
+			if !(want.X < 0.7*lit.X) {
+				t.Errorf("under double-sided panels the floor = %v, want it well below the %v that culled ones leave", want, lit)
+			}
+			if got := mean(scene(false), below, o); !(got.Sub(sky).Len() <= 1e-5) {
+				t.Errorf("from behind = %v, want the sky %v past every back face", got, sky)
+			}
+		})
+	}
+}
+
 // TestBakesIgnoreCulling bakes a floor under a panel whose back faces it: culled by default, the panel shades the floor like a double-sided one with IgnoreCulling.
 func TestBakesIgnoreCulling(t *testing.T) {
 	scene := func(doubleSided bool) *Scene {

@@ -3,6 +3,7 @@ package lightbake
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -28,7 +29,12 @@ func (t *bvhTriangle) setRays(f scenemodel.RayFlags) {
 	t.shadowOnly = t.shadowOnly || f.Hidden&scenemodel.RayPaths == scenemodel.RayPaths
 }
 
-// visibility holds what RenderCamera's per-object ray flags change. A tracer has none (nil) when no object sets any, so such a render runs the code it always did.
+// hides reports whether path rays of the given kind pass through t when they come along dir.
+func (t *bvhTriangle) hides(kind scenemodel.RayKinds, dir math3d.Vec3) bool {
+	return t.hidden&kind != 0 || (t.cullCamera && kind == scenemodel.RayCamera && t.faceNormal.Dot(dir) > 0)
+}
+
+// visibility holds what RenderCamera's per-object ray flags change. A tracer has none (nil) when no object sets any and the camera sees what every other ray does, so such a render runs the code it always did.
 type visibility struct {
 	// partial is the kinds of path rays that some triangle other path rays hit is hidden from; those are traced on the host, which alone tests the masks.
 	partial scenemodel.RayKinds
@@ -68,6 +74,7 @@ func (rt *rayTracer) newVisibility(scene *Scene) (*visibility, error) {
 			vis.film = vis.film || f.Holdout
 		}
 	}
+	flagged = flagged || slices.ContainsFunc(rt.tris, func(t bvhTriangle) bool { return t.cullCamera })
 	if !flagged {
 		return nil, nil
 	}
@@ -93,6 +100,9 @@ func (vis *visibility) scan(rt *rayTracer) {
 		t := &rt.tris[i]
 		if !t.shadowOnly {
 			vis.partial |= t.hidden & scenemodel.RayPaths
+			if t.cullCamera {
+				vis.partial |= scenemodel.RayCamera
+			}
 		}
 		if m := &rt.materials[t.matIdx]; t.noShadow && !t.effect && !m.Unlit && m.Emissive != (math3d.Vec3{}) {
 			vis.strays = true
@@ -205,7 +215,7 @@ func (b *BVH) nearestSeen(ray Ray, tMin, tMax float32, kind scenemodel.RayKinds,
 	var bestT, bestU, bestV float32
 	end := tMax
 	b.each(ray, tMin, tMax, func(t *bvhTriangle, d, u, v float32) float32 {
-		if t.shadowOnly || t.hidden&kind != 0 || (t.effect && (solid || b.seeThroughEffects)) || b.passes(t, ray, u, v) {
+		if t.shadowOnly || t.hides(kind, ray.Dir) || (t.effect && (solid || b.seeThroughEffects)) || b.passes(t, ray, u, v) {
 			return end
 		}
 		best, bestT, bestU, bestV, end = t, d, u, v, d

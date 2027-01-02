@@ -37,6 +37,7 @@ type geometrySource struct {
 	meshes        []StaticMesh
 	furs          []strandCurves
 	ignoreCulling bool
+	cullCamera    bool
 	hair          *HairOptions
 	dicing        *dicedView
 }
@@ -125,6 +126,7 @@ func newCameraGeometry(scene *Scene, cam *scene3d.Camera, pano *panoramaCamera, 
 			// Random-walk subsurface walks query back faces directly via BVH.intersectMat without altering external single-sided culling, shadows, or emissive MIS.
 			tri.doubleSided = mesh.Material.DoubleSided || (mesh.Material.Transmission > 0 && !mesh.Material.Unlit)
 			tri.unculled = mesh.Material.unculled
+			tri.cullCamera = tri.unculled && opts.CullCamera
 			tri.alphaTested = ma.alphaTested()
 			tri.effect = mesh.Material.isEffect()
 			tri.noShadow = !mesh.Material.shadow.CastsShadow()
@@ -199,7 +201,7 @@ func (k *keptCamera) geometryOf(scene *Scene, cam *scene3d.Camera, pano *panoram
 	if k == nil {
 		return newCameraGeometry(scene, cam, pano, opts, nil)
 	}
-	from := geometrySource{meshes: scene.Meshes, furs: scene.furs, ignoreCulling: opts.IgnoreCulling, hair: opts.Hair}
+	from := geometrySource{meshes: scene.Meshes, furs: scene.furs, ignoreCulling: opts.IgnoreCulling, cullCamera: opts.CullCamera, hair: opts.Hair}
 	if slices.ContainsFunc(scene.Meshes, func(m StaticMesh) bool { return m.Material.displaces() }) {
 		dicing, err := opts.Displacement.normalized()
 		if err != nil {
@@ -241,7 +243,7 @@ func (g *cameraGeometry) turnTo(cam *scene3d.Camera) {
 }
 
 func (a *geometrySource) same(b *geometrySource) bool {
-	return a.ignoreCulling == b.ignoreCulling && reflect.DeepEqual(a.hair, b.hair) && samePointee(a.dicing, b.dicing) &&
+	return a.ignoreCulling == b.ignoreCulling && a.cullCamera == b.cullCamera && reflect.DeepEqual(a.hair, b.hair) && samePointee(a.dicing, b.dicing) &&
 		slices.EqualFunc(a.furs, b.furs, sameFur) && slices.EqualFunc(a.meshes, b.meshes, sameMesh)
 }
 

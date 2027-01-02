@@ -51,6 +51,8 @@ type bvhTriangle struct {
 	doubleSided bool
 	// unculled marks a double-sided triangle whose material was authored single-sided (see Material.unculled).
 	unculled bool
+	// cullCamera marks an unculled triangle whose back face camera rays pass through (see CameraRenderOptions.CullCamera).
+	cullCamera bool
 	// alphaTested marks a triangle whose material is alpha masked or blended, which rays pass through where BVH.alpha says so.
 	alphaTested bool
 	// effect marks a triangle whose material blends with a lighter, multiply or screen mode: like the rasterizer's blended parts it casts no shadow, RenderCamera composites it over what lies behind it, and bakes see through it.

@@ -110,6 +110,8 @@ type CameraRenderOptions struct {
 	EnvironmentSampling bool
 	// IgnoreCulling traces single-sided materials from both sides, as Cycles does with Blender's Backface Culling, which only its rasterizers follow; the rasterizer here still culls them. Emissive ones then light both sides. Glass and random-walk subsurface scattering still take their meshes for closed solids.
 	IgnoreCulling bool
+	// CullCamera, with IgnoreCulling, keeps what the camera sees culled: its own rays, straight through blended and masked surfaces included, pass the back faces of single-sided materials, as the rasterizer draws them, while those faces still stop and reflect the light of every other ray. Layers of open single-sided surfaces, such as shells of fur, then shade each other as in a shadow map. Without IgnoreCulling it changes nothing.
+	CullCamera bool
 }
 
 func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {

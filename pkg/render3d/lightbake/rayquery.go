@@ -441,8 +441,10 @@ func (s *rqScene) Close() {
 
 type rqBucketKey struct {
 	doubleSided bool
-	opaque      bool
-	mask        uint8
+	// cullCamera keeps the double-sided triangles culled for camera rays.
+	cullCamera bool
+	opaque     bool
+	mask       uint8
 }
 
 // buildRayQueryScene constructs BLAS + TLAS acceleration structures and read-only storage buffers
@@ -687,6 +689,7 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 
 		key := rqBucketKey{
 			doubleSided: t.doubleSided,
+			cullCamera:  t.cullCamera && mode == rqSceneCameraFull,
 			opaque:      opaque,
 			mask:        mask,
 		}
@@ -829,13 +832,23 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		} else {
 			instFlags |= gpu.AccelInstanceForceNonOpaque
 		}
-		instances = append(instances, gpu.TLASInstance{
+		instance := gpu.TLASInstance{
 			BLAS:        blas,
 			Transform:   gpu.IdentityTransform(),
 			CustomIndex: baseTriIdx,
 			Mask:        key.mask,
 			Flags:       instFlags,
-		})
+		}
+		if key.cullCamera && key.mask&rqMaskPrimary != 0 {
+			// Camera rays meet an instance of their own, which culls.
+			culled := instance
+			culled.Mask, culled.Flags = rqMaskPrimary, instFlags&^gpu.AccelInstanceTriangleCullDisable
+			instances = append(instances, culled)
+			instance.Mask &^= rqMaskPrimary
+		}
+		if instance.Mask != 0 {
+			instances = append(instances, instance)
+		}
 	}
 
 	tlas, err := dev.CreateTLAS(nil, gpu.TLASDesc{
