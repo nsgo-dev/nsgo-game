@@ -1,16 +1,9 @@
 name: CodeQL
 
-# Runs CodeQL over the Go modules in go.work and over the workflows themselves (the actions language) on pushes to main, a daily schedule and by hand. Pull requests do not run it: the Go analysis takes about half an hour, no ruleset requires it, and a change is analysed once it reaches main and again each day.
+# Runs CodeQL over the Go modules in go.work and over the workflows themselves (the actions language) daily on main and by hand. Pull requests and pushes to main do not run it: the Go analysis takes 16 minutes of an 8 vCPU machine or more, ran some 30 times a day for merges, and no ruleset requires it. A finding on main opens a code scanning alert.
 #
 # This workflow only produces analysis results; whether they gate merging is up to the repository's rulesets, configured separately. The workflow is the signal and repository policy decides whether it is a gate; keep the two apart.
 on:
-  push:
-    branches:
-      - main
-    # Documentation-only changes are not scanned: CodeQL finds nothing in Markdown.
-    paths-ignore:
-      - '**/*.md'
-      - docs/**
   schedule:
     # Every day at 00:00 Asia/Tokyo (UTC+09:00).
     - cron: '0 15 * * *'
@@ -21,7 +14,7 @@ permissions:
 
 concurrency:
   group: codeql-${{ github.event_name }}-${{ github.ref }}
-  # A push to main is the branch's security record, so a newer commit must not take over an older commit's scan.
+  # A scan of main is the branch's record and finishes.
   cancel-in-progress: false
 
 jobs:
