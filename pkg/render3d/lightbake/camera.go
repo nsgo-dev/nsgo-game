@@ -527,6 +527,7 @@ func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOption
 		bevelGroups:             geo.bevelGroups,
 		passes:                  newPassFilm(scene, cam, &opts),
 		links:                   newLightLinks(scene),
+		specularCuts:            cutsSpecular(scene.Lights),
 		cameraPos:               camPos,
 		viewMatrix:              viewMat,
 		hasViewMatrix:           true,
@@ -774,7 +775,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 	emittersFound := query.lightsOnly()
 	// fromSurface marks a shadow catcher's own render, which starts at the surface the camera's ray reached: the volumes on the way there were crossed already.
 	fromSurface := query.lightsOnly()
-	link := linkPath{links: rt.links}
+	link := linkPath{links: rt.links, cuts: rt.specularCuts}
 	// lightCtx holds the light-tree query context of the vertex that sampled the current ray, so BSDF-hit emitters use the exact selection probability directLight used there.
 	var lightCtx lightTreeContext
 	// layers counts the effect surfaces the path has composited through without scattering.
@@ -912,6 +913,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			if rt.links != nil {
 				link.scatterFiber(ctx.layer, r.Dir.Scale(-1))
 			}
+			link.scattersWhole()
 			lightCtx = ctx
 			query.leaves(true, next.Dir, next.Dir)
 			r, bsdfPdf = next, pdf
@@ -987,6 +989,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			if rt.links != nil {
 				link.scatterFiber(hv.layer, fn)
 			}
+			link.scattersWhole()
 			lightCtx = hv.lightContext()
 			query.leaves(false, next.Dir, fn)
 			if ps != nil {
@@ -1337,6 +1340,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 		// lobeDiffuse is whether this vertex, not the path before it, scatters diffusely.
 		var lobeDiffuse bool
+		// walked is whether the path left the surface by a random walk under it.
+		walked := false
 		shadowed = shadowed || bsdfPdf > 0
 		if rt.guide != nil && rt.guide.follows(throughput, rng) {
 			next, w, pdf, diffuse, ok := rt.guide.sample(hit.Pos, n, fn, v, &s, ms, sp.occlusion, rng)
@@ -1388,6 +1393,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			rng.nextVertex()
 			exitSurf := surface{lambertExit: true, pDiffuse: 1, layer: link.layer, bias: exit.bias, edge: exit.edge}
 			rt.rec.carries(diffusePass)
+			walked = true
 			lightCtx = makeLightTreeContext(exit.pos, exit.n, exit.fn, &exitSurf, nil)
 			add(rt.directLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, true, rng, shadows))
 			if rt.environment != nil {
@@ -1449,6 +1455,11 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		// Only a refraction goes on below the surface at no density; a microsurface's later bounces reflect at none.
 		out := s.edge.facing(n, fn, r.Dir)
 		shadowed = shadowed && bsdfPdf == 0 && r.Dir.Dot(out) < 0
+		if walked {
+			link.scattersWhole()
+		} else {
+			link.bounce(&s, ms, n, out, v, r.Dir, bsdfPdf, lobeDiffuse)
+		}
 		if veiled && bsdfPdf == 0 && r.Dir.Dot(out) < 0 {
 			veil = 1
 		} else {
@@ -1704,18 +1715,28 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		ndotl := lit(l)
 		return ndotl, ndotl > 0 && outside(l)
 	}
-	// packs reports whether the batch can take a light from l: one whose shadow ray leaves the triangle, on the side that tells the shader which lobes catch it. The others are traced and shaded here.
-	packs := func(l math3d.Vec3, lifted bool) bool {
+	// packs reports whether the batch can take a light from l: one whose shadow ray leaves the triangle, on the side that tells the shader which lobes catch it, and keeps its highlight. The others are traced and shaded here.
+	packs := func(l math3d.Vec3, lifted bool, light *StaticLight) bool {
 		if batch == nil {
 			return false
 		}
-		if !lifted && !(sub && s.edge.curved && n.Dot(l) > 0 && outside(l) != (l.Dot(fn) > 0)) {
+		if !lifted && light.SpecularCut == 0 && !(sub && s.edge.curved && n.Dot(l) > 0 && outside(l) != (l.Dot(fn) > 0)) {
 			return true
 		}
 		if ms != nil && !walked && batch.micro.pending {
 			flush()
 		}
 		return false
+	}
+	// uncut returns what l's SpecularCut leaves of f, the light s scatters from direction dir.
+	uncut := func(f math3d.Vec3, l *StaticLight, dir math3d.Vec3) math3d.Vec3 {
+		switch {
+		case l.SpecularCut == 0:
+			return f
+		case ms != nil:
+			return mulVec3(f, uncutShare(l.SpecularCut, ms.diffuseShare(f, dir)))
+		}
+		return mulVec3(f, uncutShare(l.SpecularCut, s.diffuseShare(n, fn, v, dir)))
 	}
 	evalLight := func(i int, pmf float32) {
 		if !rt.links.illuminates(i, s.layer) {
@@ -1739,7 +1760,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			if !ok {
 				return
 			}
-			if packs(as.toLight, lifted) {
+			if packs(as.toLight, lifted, l) {
 				lightPdf := as.distSq / (as.area * as.cosEmit)
 				if pmf != 1 {
 					lightPdf *= pmf
@@ -1782,6 +1803,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			} else {
 				bsdfPdf, f = s.pdfReflect(n, v, as.toLight), s.evalReflect(n, v, as.toLight)
 			}
+			f = uncut(f, l, as.toLight)
 			w := weight(lightPdf, bsdfPdf, as.toLight)
 			k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * w
 			if pmf != 1 {
@@ -1795,7 +1817,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 				lc = mulVec3(lc, vis)
 			}
 			out = out.Add(mulVec3(f, lc))
-			rt.rec.sampled(i, f, lc, n, fn, v, as.toLight, s, ms)
+			rt.rec.sampled(i, f, lc, l.SpecularCut, n, fn, v, as.toLight, s, ms)
 			return
 		}
 		toLight, atten, maxT, ok := punctualLight(l, pos, s.bias)
@@ -1822,7 +1844,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		if !ok {
 			return
 		}
-		if packs(toLight, lifted) {
+		if packs(toLight, lifted, l) {
 			if ms != nil {
 				ndotl = 1
 			}
@@ -1850,6 +1872,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		} else {
 			f = s.evalReflect(n, v, toLight)
 		}
+		f = uncut(f, l, toLight)
 		scale := l.Intensity * atten * ndotl
 		if pmf != 1 {
 			scale /= pmf
@@ -1862,7 +1885,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			lc = mulVec3(lc, vis)
 		}
 		out = out.Add(mulVec3(f, lc))
-		rt.rec.sampled(i, f, lc, n, fn, v, toLight, s, ms)
+		rt.rec.sampled(i, f, lc, l.SpecularCut, n, fn, v, toLight, s, ms)
 	}
 	if rt.lightTree != nil {
 		for _, i := range rt.lightTree.distant {
@@ -2039,8 +2062,8 @@ func (rt *rayTracer) areaLightsAlong(r Ray, tMax, bsdfPdf float32, link *linkPat
 		}
 		c, k := areaLightAlong(l, r, tMax, bsdfPdf, pmf)
 		if k > 0 {
-			out = out.Add(c)
-			rt.rec.reaches(i, l.Color, k)
+			out = out.Add(link.cut(c, l))
+			rt.rec.reaches(i, link.cut(l.Color, l), k)
 		}
 	}
 	return out

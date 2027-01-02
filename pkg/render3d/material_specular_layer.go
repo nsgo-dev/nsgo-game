@@ -231,6 +231,7 @@ func EvaluatePBRSpecularLayer(n, v, l math3d.Vec3, mat PBRMaterial, layer Specul
 			dv = d * (0.5 / max(gv+gl, float32(1e-6)))
 		}
 	}
+	dv *= 1 - mat.specularCut
 	t5 := pow5F32(1 - vdoth)
 	reflected := math3d.Vec3{X: f0.X + (f90-f0.X)*t5, Y: f0.Y + (f90-f0.Y)*t5, Z: f0.Z + (f90-f0.Z)*t5}
 	taken := math3d.Vec3{X: f0Taken.X + (f90-f0Taken.X)*t5, Y: f0Taken.Y + (f90-f0Taken.Y)*t5, Z: f0Taken.Z + (f90-f0Taken.Z)*t5}
@@ -278,7 +279,7 @@ func EvaluatePBRSpecularLayer(n, v, l math3d.Vec3, mat PBRMaterial, layer Specul
 			ccD := ccA2 / (pi * ccDenom * ccDenom)
 			ccGv := ndotl * float32(math.Sqrt(float64(ndotv*ndotv*(1-ccA2)+ccA2)))
 			ccGl := ndotv * float32(math.Sqrt(float64(ndotl*ndotl*(1-ccA2)+ccA2)))
-			ccSpec = cc * (float32(dielectricF0) + (1-dielectricF0)*t5) * ccD * (0.5 / max(ccGv+ccGl, float32(1e-6)))
+			ccSpec = cc * (float32(dielectricF0) + (1-dielectricF0)*t5) * ccD * (0.5 / max(ccGv+ccGl, float32(1e-6))) * (1 - mat.specularCut)
 		}
 		res = math3d.Vec3{X: res.X*atten + ccSpec, Y: res.Y*atten + ccSpec, Z: res.Z*atten + ccSpec}
 	}
@@ -558,7 +559,7 @@ fn pbr_brdf_specular_layer(
 	if (ss_amount > 0.0) {
 		kd = kd * (1.0 - ss_amount);
 	}
-	var layered = (vec3<f32>(1.0) - taken) * base_color * kd + reflected * dv;
+	var layered = (vec3<f32>(1.0) - taken) * base_color * kd + reflected * (dv * (1.0 - light_specular_cut));
 	if (h_len2 > 1e-8 && (sheen.x > 0.0 || sheen.y > 0.0 || sheen.z > 0.0)) {
 		let sheen_max = max(sheen.x, max(sheen.y, sheen.z));
 		let scale = 1.0 - sheen_max * max(material_sheen_albedo(ndotv, sheen.w), material_sheen_albedo(ndotl, sheen.w));

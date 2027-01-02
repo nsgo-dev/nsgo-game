@@ -28,8 +28,8 @@ const (
 	// MaxPointLights is the maximum number of point lights a [LightRig] encodes into the GPU uniform block.
 	MaxPointLights = 16
 
-	// LightUniformSize is the byte size of the light uniform block that [LightRig.AppendUniformData] and [LightUniforms.Encode] write and [LightWGSL] declares: ambient (16) + counts (16) + MaxDirectionalLights*32 + MaxPointLights*32 + [MaxSpotLights]*48 + dir_masks (16) + point_masks (64) + spot_masks (32) + spot_cookie_vp ([MaxSpotLights]*64) + spot_cookie_uv ([MaxSpotLights]*16) + point_cookie_inv_rot (MaxPointLights*16) + point_cookie_uv (MaxPointLights*16) + hemisphere (48) = 2368 bytes.
-	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32 + MaxSpotLights*64 + MaxSpotLights*16 + MaxPointLights*16 + MaxPointLights*16 + 48
+	// LightUniformSize is the byte size of the light uniform block that [LightRig.AppendUniformData] and [LightUniforms.Encode] write and [LightWGSL] declares: ambient (16) + counts (16) + MaxDirectionalLights*32 + MaxPointLights*32 + [MaxSpotLights]*48 + dir_masks (16) + point_masks (64) + spot_masks (32) + spot_cookie_vp ([MaxSpotLights]*64) + spot_cookie_uv ([MaxSpotLights]*16) + point_cookie_inv_rot (MaxPointLights*16) + point_cookie_uv (MaxPointLights*16) + hemisphere (48) + specular_cuts (112) = 2480 bytes.
+	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32 + MaxSpotLights*64 + MaxSpotLights*16 + MaxPointLights*16 + MaxPointLights*16 + 48 + 112
 
 	// PBRDrawUniformSize is the byte size of the per-draw PBR uniform block that [PBRDrawUniform.Encode]
 	// writes: model (64) + normal_matrix (64) + base_color (16) + pbr_params (16) + emissive (16) + visibility (16) + uv_transform (16) + ext_params (16) = 224 bytes.
@@ -99,6 +99,7 @@ struct LightRigUniform {
 	hemi_sky: vec4<f32>,
 	hemi_ground: vec4<f32>,
 	hemi_up: vec4<f32>,
+	specular_cuts: array<vec4<f32>, 7>,
 }
 
 @group(1) @binding(0) var<uniform> lights: LightRigUniform;
@@ -116,6 +117,16 @@ fn hemisphere_fill(n: vec3<f32>) -> vec3<f32> {
 	}
 	let t = clamp(0.5 * dot(n, up) + 0.5, 0.0, 1.0);
 	return mix(lights.hemi_ground.xyz, lights.hemi_sky.xyz, t);
+}
+
+// light_specular_cut_at returns the share of its specular reflection that a light leaves out, by its slot: 4 directional, 16 point and 8 spot lights.
+fn light_specular_cut_at(slot: u32) -> f32 {
+	let v = lights.specular_cuts[slot / 4u];
+	let lane = slot % 4u;
+	if (lane == 0u) { return v.x; }
+	if (lane == 1u) { return v.y; }
+	if (lane == 2u) { return v.z; }
+	return v.w;
 }
 
 fn light_mask_u32(v: vec4<u32>, lane: u32) -> u32 {
@@ -293,7 +304,10 @@ fn sample_point_cookie(world_dir: vec3<f32>, inv_rot: vec4<f32>, cookie_uv_rect:
 `
 
 // PBRReflectWGSL provides the metallic-roughness and clearcoat BRDF functions without scene bindings.
-const PBRReflectWGSL = `fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
+const PBRReflectWGSL = `// light_specular_cut is the share of the specular and clear coat reflections to leave out of the light being shaded; whoever shades a light sets it first.
+var<private> light_specular_cut: f32;
+
+fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
 	let ndotl = dot(n, l);
 	if (ndotl <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
@@ -326,7 +340,7 @@ const PBRReflectWGSL = `fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, ba
 	let t2 = t * t;
 	let f = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * (t2 * t2 * t);
 
-	let spec = d * vis * f;
+	let spec = d * vis * f * (1.0 - light_specular_cut);
 	let diff = (vec3<f32>(1.0, 1.0, 1.0) - f) * (1.0 - m) * base_color / pi;
 	return diff + spec;
 }
@@ -365,7 +379,7 @@ fn pbr_apply_clearcoat(base: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32
 	let th = clamp(1.0 - vdoth, 0.0, 1.0);
 	let th2 = th * th;
 	let cc_f = 0.04 + (1.0 - 0.04) * (th2 * th2 * th);
-	let cc_spec = cc * cc_f * cc_d * cc_vis;
+	let cc_spec = cc * cc_f * cc_d * cc_vis * (1.0 - light_specular_cut);
 	return base * atten + vec3<f32>(cc_spec, cc_spec, cc_spec);
 }
 
@@ -389,6 +403,7 @@ const lightShadingWGSL = `fn shade_pbr_layered_shadows_ao(world_pos: vec3<f32>, 
 			continue;
 		}
 		let dl = lights.directional[di];
+		light_specular_cut = light_specular_cut_at(di);
 		let l = dl.to_light.xyz;
 		let ndotl = max(dot(n, l), 0.0);
 		var vis = vec3<f32>(1.0, 1.0, 1.0);
@@ -409,6 +424,7 @@ const lightShadingWGSL = `fn shade_pbr_layered_shadows_ao(world_pos: vec3<f32>, 
 			continue;
 		}
 		let pl = lights.point[pi_idx];
+		light_specular_cut = light_specular_cut_at(4u + pi_idx);
 		let to_light = pl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
@@ -436,6 +452,7 @@ const lightShadingWGSL = `fn shade_pbr_layered_shadows_ao(world_pos: vec3<f32>, 
 			continue;
 		}
 		let sl = lights.spot[si];
+		light_specular_cut = light_specular_cut_at(20u + si);
 		let to_light = sl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		if (dist_sq > 1e-12) {
@@ -492,6 +509,7 @@ fn shade_pbr_clearcoat_layered_shadows(world_pos: vec3<f32>, normal: vec3<f32>, 
 			continue;
 		}
 		let dl = lights.directional[di];
+		light_specular_cut = light_specular_cut_at(di);
 		let l = dl.to_light.xyz;
 		let ndotl = max(dot(n, l), 0.0);
 		var vis = vec3<f32>(1.0, 1.0, 1.0);
@@ -512,6 +530,7 @@ fn shade_pbr_clearcoat_layered_shadows(world_pos: vec3<f32>, normal: vec3<f32>, 
 			continue;
 		}
 		let pl = lights.point[pi_idx];
+		light_specular_cut = light_specular_cut_at(4u + pi_idx);
 		let to_light = pl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
@@ -539,6 +558,7 @@ fn shade_pbr_clearcoat_layered_shadows(world_pos: vec3<f32>, normal: vec3<f32>, 
 			continue;
 		}
 		let sl = lights.spot[si];
+		light_specular_cut = light_specular_cut_at(20u + si);
 		let to_light = sl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		if (dist_sq > 1e-12) {
@@ -827,6 +847,8 @@ type DirectionalLight struct {
 	// ShadowMask selects which object render layers cast shadows for this light.
 	// Zero defaults to [scene3d.LayerAll] (#1370).
 	ShadowMask uint32
+	// SpecularCut is the share of its specular and clear coat reflections the light leaves out, in [0, 1]: 0 reflects it as its intensity gives, and 1 lights surfaces without a highlight, as a light inside a lamp whose glowing mesh is reflected already. It changes neither the diffuse light nor shadows.
+	SpecularCut float32
 	// Angle is the light's angular diameter in radians, in [0, pi], for path tracers that soften its shadows with distance (lightbake.StaticLight.Angle); the rasterizer ignores it.
 	Angle float32
 }
@@ -848,11 +870,17 @@ func (l DirectionalLight) Validate() error {
 	if !finite(l.Intensity) || l.Intensity < 0 {
 		return fmt.Errorf("%w: directional light intensity must be finite and non-negative", ErrInvalidLight)
 	}
+	if !validSpecularCut(l.SpecularCut) {
+		return fmt.Errorf("%w: directional light specular cut %v must be in [0, 1]", ErrInvalidLight, l.SpecularCut)
+	}
 	if !finite(l.Angle) || l.Angle < 0 || l.Angle > math.Pi {
 		return fmt.Errorf("%w: directional light angle must be finite and in [0, pi]", ErrInvalidLight)
 	}
 	return nil
 }
+
+// validSpecularCut reports whether a light may have c as its SpecularCut.
+func validSpecularCut(c float32) bool { return c >= 0 && c <= 1 }
 
 // PointLight is an omnidirectional punctual emitter at Position with inverse-square falloff and an
 // optional glTF KHR_lights_punctual smooth cutoff Range.
@@ -872,6 +900,8 @@ type PointLight struct {
 	// ShadowMask selects which object render layers cast shadows for this light.
 	// Zero defaults to [scene3d.LayerAll] (#1370).
 	ShadowMask uint32
+	// SpecularCut is the share of its specular and clear coat reflections the light leaves out, in [0, 1]: 0 reflects it as its intensity gives, and 1 lights surfaces without a highlight, as a light inside a lamp whose glowing mesh is reflected already. It changes neither the diffuse light nor shadows.
+	SpecularCut float32
 	// Rotation is the optional world-space orientation of the point light (unit quaternion; zero defaults to identity), orienting [PointLight.Projector] cubemap cookies in the light's local frame.
 	Rotation math3d.Quat
 	// Projector is an optional cubemap cookie texture (6x1 or 1x6 strip, or 4x3 or 3x4 cross) uploaded with [TextureUpload.Projector] (or via [UploadPointCookieCubemap], [UploadPointCookieFaces], or [UploadPointCookieIES]). Its linear RGB multiplies the point light's radiance; nil leaves the light unprojected.
@@ -899,6 +929,9 @@ func (l PointLight) Validate() error {
 	}
 	if !finite(l.Range) || l.Range < 0 {
 		return fmt.Errorf("%w: point light range must be finite and non-negative", ErrInvalidLight)
+	}
+	if !validSpecularCut(l.SpecularCut) {
+		return fmt.Errorf("%w: point light specular cut %v must be in [0, 1]", ErrInvalidLight, l.SpecularCut)
 	}
 	if err := validatePointRotation(l.Rotation); err != nil {
 		return err
@@ -1119,6 +1152,7 @@ func (r LightRig) AppendUniformData(dst []byte) []byte {
 		offHemiSky       = offPtCookieUV + MaxPointLights*16
 		offHemiGround    = offHemiSky + 16
 		offHemiUp        = offHemiGround + 16
+		offSpecularCuts  = offHemiUp + 16
 	)
 
 	start := len(dst)
@@ -1151,6 +1185,7 @@ func (r LightRig) AppendUniformData(dst []byte) []byte {
 	for i := range nDir {
 		dl := r.Directional[i]
 		binary.LittleEndian.PutUint32(out[offDirMasks+i*4:], dl.EffectiveLightMask())
+		binary.LittleEndian.PutUint32(out[offSpecularCuts+i*4:], math.Float32bits(dl.SpecularCut))
 		lenSq := dl.Direction.LenSq()
 		if lenSq <= minLightDirLenSq {
 			continue
@@ -1166,6 +1201,7 @@ func (r LightRig) AppendUniformData(dst []byte) []byte {
 	for i := range nPt {
 		pl := r.Point[i]
 		binary.LittleEndian.PutUint32(out[offPointMasks+i*4:], pl.EffectiveLightMask())
+		binary.LittleEndian.PutUint32(out[offSpecularCuts+(MaxDirectionalLights+i)*4:], math.Float32bits(pl.SpecularCut))
 		col := pl.Color.Scale(pl.Intensity)
 		o := offPoint + i*32
 		putVec4(out[o:], math3d.Vec4{X: pl.Position.X, Y: pl.Position.Y, Z: pl.Position.Z, W: pl.Range})
@@ -1178,6 +1214,7 @@ func (r LightRig) AppendUniformData(dst []byte) []byte {
 	for i := range nSpot {
 		sl := r.Spot[i]
 		binary.LittleEndian.PutUint32(out[offSpotMasks+i*4:], sl.EffectiveLightMask())
+		binary.LittleEndian.PutUint32(out[offSpecularCuts+(MaxDirectionalLights+MaxPointLights+i)*4:], math.Float32bits(sl.SpecularCut))
 		dir, ok := spotUnitDirection(sl)
 		if !ok {
 			continue
@@ -1280,6 +1317,8 @@ type LightUniforms struct {
 	HemiGround math3d.Vec4
 	// HemiUp holds the unit hemisphere up axis in xyz (defaulting to (0, 1, 0)); w holds bit-packed PointShadowTiles for slots 8..15 when explicit.
 	HemiUp math3d.Vec4
+	// SpecularCuts holds the SpecularCut of the directional lights, then of the point lights and then of the spot lights, each kind in all its slots.
+	SpecularCuts [MaxDirectionalLights + MaxPointLights + MaxSpotLights]float32
 }
 
 // NewLightUniforms validates rig and packs it into a GPU-ready [LightUniforms].
@@ -1308,6 +1347,7 @@ func packLightUniforms(rig LightRig) LightUniforms {
 	for i := range nDir {
 		dl := rig.Directional[i]
 		u.DirectionalMasks[i] = dl.EffectiveLightMask()
+		u.SpecularCuts[i] = dl.SpecularCut
 		lenSq := dl.Direction.LenSq()
 		if lenSq <= minLightDirLenSq {
 			continue
@@ -1342,6 +1382,7 @@ func packLightUniforms(rig LightRig) LightUniforms {
 	for i := range nPt {
 		pl := rig.Point[i]
 		u.PointMasks[i] = pl.EffectiveLightMask()
+		u.SpecularCuts[MaxDirectionalLights+i] = pl.SpecularCut
 		col := pl.Color.Scale(pl.Intensity)
 		u.Point[i] = GPUPointLight{
 			PositionRange: math3d.Vec4{X: pl.Position.X, Y: pl.Position.Y, Z: pl.Position.Z, W: pl.Range},
@@ -1367,6 +1408,7 @@ func packLightUniforms(rig LightRig) LightUniforms {
 	for i := range nSpot {
 		sl := rig.Spot[i]
 		u.SpotMasks[i] = sl.EffectiveLightMask()
+		u.SpecularCuts[MaxDirectionalLights+MaxPointLights+i] = sl.SpecularCut
 		dir, ok := spotUnitDirection(sl)
 		if !ok {
 			continue
@@ -1458,6 +1500,11 @@ func (u *LightUniforms) Encode(dst []byte) []byte {
 	putVec4(dst[off:], u.HemiGround)
 	off += 16
 	putVec4(dst[off:], u.HemiUp)
+	off += 16
+	for _, c := range u.SpecularCuts {
+		binary.LittleEndian.PutUint32(dst[off:], math.Float32bits(c))
+		off += 4
+	}
 	return dst
 }
 
@@ -1812,6 +1859,8 @@ type PBRMaterial struct {
 	Backlight BacklightFeature
 	// Anisotropy selects optional anisotropic GGX specular response; a zero Strength disables it.
 	Anisotropy AnisotropyFeature
+	// specularCut is the SpecularCut of the light EvaluatePBR is evaluated for.
+	specularCut float32
 	// Tangent optionally supplies the world-space surface tangent for Anisotropy; when zero, EvaluatePBR derives one via [FallbackTangent] and rotates it by Anisotropy.Rotation.
 	Tangent math3d.Vec3
 	// Sheen adds an optional Charlie sheen layer over the base BRDF; a zero Color disables it.
@@ -2585,6 +2634,10 @@ func EvaluatePBR(n, v, l math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
 		}
 	}
 
+	if mat.specularCut > 0 {
+		spec = spec.Scale(1 - mat.specularCut)
+	}
+
 	invPi := (1 - m) * (1 - tr) / pi
 	if ssA := sanitizeUnit(mat.Subsurface.Amount); ssA > 0 {
 		invPi *= 1 - ssA
@@ -2616,7 +2669,7 @@ func EvaluatePBR(n, v, l math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
 		ccVis := float32(0.5) / max(ccGv+ccGl, float32(1e-6))
 		ccF := float32(dielectricF0) + (1-dielectricF0)*t5
 		ccFView := float32(dielectricF0) + (1-dielectricF0)*pow5F32(1-ndotv)
-		ccSpec := cc * ccF * ccD * ccVis
+		ccSpec := cc * ccF * ccD * ccVis * (1 - mat.specularCut)
 		atten := 1 - cc*ccFView
 		res = math3d.Vec3{
 			X: res.X*atten + ccSpec,
@@ -2821,6 +2874,7 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		if dl.EffectiveLightMask()&effLayer == 0 {
 			continue
 		}
+		mat.specularCut = dl.SpecularCut
 		dLenSq := dl.Direction.LenSq()
 		if dLenSq <= minLightDirLenSq {
 			continue
@@ -2870,6 +2924,7 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		if pl.EffectiveLightMask()&effLayer == 0 {
 			continue
 		}
+		mat.specularCut = pl.SpecularCut
 		toLight := pl.Position.Sub(worldPos)
 		distSq := toLight.LenSq()
 		atten := PointLightAttenuation(distSq, pl.Range)
@@ -2917,6 +2972,7 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		if sl.EffectiveLightMask()&effLayer == 0 {
 			continue
 		}
+		mat.specularCut = sl.SpecularCut
 		dir, ok := spotUnitDirection(sl)
 		if !ok {
 			continue

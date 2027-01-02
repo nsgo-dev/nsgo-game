@@ -105,8 +105,9 @@ pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
 - **`AmbientLight`**：各向同性的均匀线性环境填充光，按 `Ambient.Color * Ambient.Intensity * BaseColor` 叠加。
 - **`HemisphereLight`**：沿 `Up`（零向量时默认 `+Y`）插值的双色天空/地面环境填充光，在 GPU 与 CPU 上按完全一致的公式 `mix(GroundColor, SkyColor, 0.5 * dot(N, up) + 0.5) * Intensity * BaseColor * ao` 叠加，可通过 `LightRig.Hemisphere`、`sceneformat` 的 `environment.hemisphere` 或 `light.kind: hemisphere` 配置。
 - **`BlackbodyColor(kelvin)`**：温度为 `kelvin` 的普朗克（黑体）辐射体的线性 sRGB 色调（Rec. 709 原色，D65 白点），归一化为最大通道恰好为 1，用于乘进光源的 `Color`，以色温设定光色。它把普朗克定律与 CIE 1931 2 度标准观察者配色函数积分，将 XYZ 转为线性 sRGB 并把负通道截为 0，因此约 2000 K 以下蓝色为 0；2700 K 是暖色钨丝灯橙色，6500 K 接近白色，10000 K 及以上偏蓝。`kelvin` 被限制在 [1000, 40000]（NaN 视为 1000），结果是确定的。场景光源的 `light.temperature` 使用它。
+- **`SpecularCut`**：方向光、点光源、聚光灯、面光源或 `ClusterLight` 不产生的高光（镜面反射与清漆反射）份额，取 0 到 1；场景光源以 `light.specular` 设置，默认 1，因此 `specular: 0` 即份额 1。这样的光源照常照亮表面的漫反射、光泽绒毛和次表面部分并投射阴影，但不留下高光，适合放在灯具、屏幕或火焰内部的光源（湿润或抛光的表面已经反射其发光网格），也适合补光。[路径追踪摄像机](#路径追踪摄像机渲染)在 CPU 和 GPU 上都遵循它，此时镜子和玻璃也不显示带 `radius` 或 `size` 的光源形状。光照贴图不含高光，因此不变；毛发和体积中的光散射也不变。
 
-`GPULightBuffer` 将校验后的 `LightRig` 上传到 2368 字节（`LightUniformSize`）、16 字节对齐的 std140/WGSL uniform 缓冲区，并绑定到 `LightGroup`（第 1 组），归属于传入的 `*core.Scope`，支持通过 `LightBufferOptions.Retained` 在 GPU 设备丢失后自动恢复：
+`GPULightBuffer` 将校验后的 `LightRig` 上传到 2480 字节（`LightUniformSize`）、16 字节对齐的 std140/WGSL uniform 缓冲区，并绑定到 `LightGroup`（第 1 组），归属于传入的 `*core.Scope`，支持通过 `LightBufferOptions.Retained` 在 GPU 设备丢失后自动恢复：
 
 ```go
 rig := render3d.LightRig{

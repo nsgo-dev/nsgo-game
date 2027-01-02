@@ -1094,7 +1094,7 @@ func packRQLights(lights []StaticLight, cookies []*spotCookie, cookieTexIdx []in
 			cookieRX[0], cookieRX[1], cookieRX[2], cookieRX[3],
 			cookieRY[0], cookieRY[1], cookieRY[2], cookieRY[3],
 			cookieRW[0], cookieRW[1], cookieRW[2], cookieRW[3],
-			cookieMeta, spreadTan, spreadCos, 0,
+			cookieMeta, spreadTan, spreadCos, l.SpecularCut,
 			0, 0, 0, 0, // links, which uploadLights fills in
 		)
 	}
@@ -1316,7 +1316,7 @@ struct RQLight {
 	cookie_rx: vec4<f32>,     // spot cookie VP row 0
 	cookie_ry: vec4<f32>,     // spot cookie VP row 1
 	cookie_rw: vec4<f32>,     // spot cookie VP row 3
-	cookie_meta: vec4<f32>,   // x: -2=none, -1=frustum white, >=0=tex_idx; y, z: tangent and cosine of a narrowed area light's half spread (z=0: not narrowed)
+	cookie_meta: vec4<f32>,   // x: -2=none, -1=frustum white, >=0=tex_idx; y, z: tangent and cosine of a narrowed area light's half spread (z=0: not narrowed); w: SpecularCut
 	links: vec4<u32>,         // the classes of surfaces the light lights, a bit each, and those that block it, 0 for all that cast shadows (see rqLinks)
 }
 

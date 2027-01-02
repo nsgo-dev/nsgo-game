@@ -298,6 +298,8 @@ type OpticalEvalInput struct {
 	IridescenceIOR       float32
 	IridescenceThickness float32
 	OutsideIOR           float32
+	// specularCut is the SpecularCut of the light being evaluated.
+	specularCut float32
 }
 
 // EvaluateOpticalPBR evaluates the direct GGX metallic-roughness BRDF with KHR_materials_specular (dielectric F0/F90 + energy-conserving diffuse weight 1 - max(F)) and KHR_materials_iridescence (Belcour & Barla thin-film interference) for unit vectors n, v, l, returning BRDF (without N·L or light radiance multiplication).
@@ -377,7 +379,7 @@ func EvaluateOpticalPBR(n, v, l math3d.Vec3, in OpticalEvalInput) math3d.Vec3 {
 		fMetal = mixVec3(fMetal, iridMetal, iridFactor)
 	}
 	fTerm := mixVec3(fDiel, fMetal, m)
-	spec := fTerm.Scale(dTerm * vis)
+	spec := fTerm.Scale(dTerm * vis * (1 - in.specularCut))
 
 	maxFDiel := max(fDiel.X, max(fDiel.Y, fDiel.Z))
 	diffScale := max(1.0-maxFDiel, 0) * (1.0 - m) * (1.0 - tr) * invPi
@@ -714,6 +716,7 @@ func EvaluateOpticalMaterial(m Material, in OpticalMaterialEvalInput) MaterialEv
 
 		for i := 0; i < len(rig.Directional) && i < MaxDirectionalLights; i++ {
 			dl := rig.Directional[i]
+			evalIn.specularCut = dl.SpecularCut
 			if dl.Direction.LenSq() <= 1e-12 {
 				continue
 			}
@@ -727,11 +730,12 @@ func EvaluateOpticalMaterial(m Material, in OpticalMaterialEvalInput) MaterialEv
 				baseLit.Z += brdf.Z * rad.Z * ndl
 			}
 			if clearcoat > 0 {
-				ccLit = ccLit.Add(evalClearcoatDirect(nc, vDir, lDir, rad, ccRoughness))
+				ccLit = ccLit.Add(evalClearcoatDirect(nc, vDir, lDir, rad, ccRoughness).Scale(1 - evalIn.specularCut))
 			}
 		}
 		for i := 0; i < len(rig.Point) && i < MaxPointLights; i++ {
 			pl := rig.Point[i]
+			evalIn.specularCut = pl.SpecularCut
 			toLight := pl.Position.Sub(in.WorldPos)
 			distSq := toLight.LenSq()
 			atten := PointLightAttenuation(distSq, pl.Range)
@@ -746,12 +750,13 @@ func EvaluateOpticalMaterial(m Material, in OpticalMaterialEvalInput) MaterialEv
 					baseLit.Z += brdf.Z * rad.Z * ndl
 				}
 				if clearcoat > 0 {
-					ccLit = ccLit.Add(evalClearcoatDirect(nc, vDir, lDir, rad, ccRoughness))
+					ccLit = ccLit.Add(evalClearcoatDirect(nc, vDir, lDir, rad, ccRoughness).Scale(1 - evalIn.specularCut))
 				}
 			}
 		}
 		for i := 0; i < len(rig.Spot) && i < MaxSpotLights; i++ {
 			sl := rig.Spot[i]
+			evalIn.specularCut = sl.SpecularCut
 			toLight := sl.Position.Sub(in.WorldPos)
 			distSq := toLight.LenSq()
 			if distSq <= 1e-12 || sl.Direction.LenSq() <= 1e-12 {
@@ -770,7 +775,7 @@ func EvaluateOpticalMaterial(m Material, in OpticalMaterialEvalInput) MaterialEv
 					baseLit.Z += brdf.Z * rad.Z * ndl
 				}
 				if clearcoat > 0 {
-					ccLit = ccLit.Add(evalClearcoatDirect(nc, vDir, lDir, rad, ccRoughness))
+					ccLit = ccLit.Add(evalClearcoatDirect(nc, vDir, lDir, rad, ccRoughness).Scale(1 - evalIn.specularCut))
 				}
 			}
 		}
@@ -1628,6 +1633,9 @@ fn optical_eval_iridescence(outside_ior: f32, eta2: f32, cos_theta1: f32, thin_f
 	return max(resp, vec3<f32>(0.0, 0.0, 0.0));
 }
 
+// optical_specular_cut is the share of the specular and clear coat reflections to leave out of the light being shaded.
+var<private> optical_specular_cut: f32;
+
 fn optical_pbr_brdf(
 	n: vec3<f32>,
 	v: vec3<f32>,
@@ -1682,7 +1690,7 @@ fn optical_pbr_brdf(
 		f_metal = mix(f_metal, irid_metal, irid_factor);
 	}
 	let f_term = mix(f_diel, f_metal, m);
-	let spec = f_term * (d_term * vis);
+	let spec = f_term * (d_term * vis) * (1.0 - optical_specular_cut);
 	let max_fd = max(f_diel.x, max(f_diel.y, f_diel.z));
 	let diff = base_color * (max(1.0 - max_fd, 0.0) * (1.0 - m) * (1.0 - tr) / pi);
 	return diff + spec;
@@ -1962,7 +1970,7 @@ fn opt_clearcoat_direct(
 	let vis = 0.5 / max(ggx_v + ggx_l, 1e-5);
 
 	let f_term = 0.04 + (1.0 - 0.04) * optical_pow5(1.0 - vdh);
-	return light_color * (f_term * d_term * vis * ndl);
+	return light_color * (f_term * d_term * vis * ndl) * (1.0 - optical_specular_cut);
 }
 
 fn opt_clearcoat_ambient(
@@ -2143,6 +2151,7 @@ const optRigLightingBodyWGSL = `
 			continue;
 		}
 		let dl = lights.directional[di];
+		optical_specular_cut = light_specular_cut_at(di);
 		let l = dl.to_light.xyz;
 		base_lit = base_lit + optical_pbr_direct(n, v, l, dl.color.xyz, base_color.rgb, metallic, roughness, dielectric_f0_f90, transmission, irid_factor, irid_diel, irid_metal);
 		if (clearcoat > 0.0) {
@@ -2159,6 +2168,7 @@ const optRigLightingBodyWGSL = `
 			continue;
 		}
 		let pl = lights.point[pi_idx];
+		optical_specular_cut = light_specular_cut_at(4u + pi_idx);
 		let to_light = pl.position_range.xyz - in.world_pos;
 		let dist_sq = dot(to_light, to_light);
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
@@ -2184,6 +2194,7 @@ const optRigLightingBodyWGSL = `
 			continue;
 		}
 		let sl = lights.spot[si];
+		optical_specular_cut = light_specular_cut_at(20u + si);
 		let to_light = sl.position_range.xyz - in.world_pos;
 		let dist_sq = dot(to_light, to_light);
 		if (dist_sq > 1e-12) {

@@ -3255,7 +3255,7 @@ func isSimpleValidLight(version int, l *LightDoc) bool {
 	}
 	if l.ColorLinear != nil || l.GroundColor != "" || l.GroundColorLinear != nil ||
 		l.Temperature != nil || l.Size != ([2]float32{}) || l.Shape != "" ||
-		l.TwoSided || l.Angle != 0 || l.Radius != 0 || l.Spread != nil ||
+		l.TwoSided || l.Angle != 0 || l.Radius != 0 || l.Spread != nil || l.Specular != nil ||
 		l.Portal || l.InnerCone != 0 || l.OuterCone != nil ||
 		l.Bake != "" || l.Projector != "" ||
 		l.Shadow != (ShadowSettings{}) || l.Fade != (FadeSettings{}) {

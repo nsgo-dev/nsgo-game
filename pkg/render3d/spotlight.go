@@ -37,6 +37,8 @@ type SpotLight struct {
 	// ShadowMask selects which object render layers cast shadows for this light.
 	// Zero defaults to [scene3d.LayerAll] (#1370).
 	ShadowMask uint32
+	// SpecularCut is the share of its specular and clear coat reflections the light leaves out, in [0, 1]: 0 reflects it as its intensity gives, and 1 lights surfaces without a highlight, as a light inside a lamp whose glowing mesh is reflected already. It changes neither the diffuse light nor shadows.
+	SpecularCut float32
 	// Projector is an optional 2D sRGB cookie texture projected through the spot light's cone (linear-sampled, clamp-to-edge). Its linear RGB multiplies the spot light's radiance; nil leaves the light unprojected.
 	Projector *GPUTexture
 }
@@ -63,6 +65,9 @@ func (l SpotLight) Validate() error {
 	}
 	if !finite(l.Range) || l.Range < 0 {
 		return fmt.Errorf("%w: spot light range must be finite and non-negative", ErrInvalidLight)
+	}
+	if !validSpecularCut(l.SpecularCut) {
+		return fmt.Errorf("%w: spot light specular cut %v must be in [0, 1]", ErrInvalidLight, l.SpecularCut)
 	}
 	if !finite(l.OuterConeAngle) || l.OuterConeAngle <= 0 || l.OuterConeAngle > maxSpotConeAngle {
 		return fmt.Errorf("%w: spot light outer cone angle %v must be in (0, pi/2]", ErrInvalidLight, l.OuterConeAngle)

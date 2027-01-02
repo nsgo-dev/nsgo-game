@@ -210,6 +210,8 @@ type StaticLight struct {
 	Spread float32
 	// LightMask is the bitmask of render layers (StaticMesh.Layer) the light illuminates, and ShadowMask that of the layers that cast shadows from it; 0 means all layers. A surface outside LightMask gets no light from it directly, does not show the light's own shape and focuses no caustic from it, but still gets what other surfaces bounce, reflect or refract; a mesh outside ShadowMask is still lit and still bounces and refracts light. RenderCamera only: bakes light and shadow every layer.
 	LightMask, ShadowMask uint32
+	// SpecularCut is the share, within 0..1, of the light's specular reflections that surfaces leave out, as [render3d.PointLight.SpecularCut]: at 1 it lights diffuse, sheen and subsurface lobes alone, so it adds no highlight, and neither a mirror nor glass shows its shape. The light it casts on diffuse surfaces does not change, nor do caustics and volumes (RenderCamera only; a lightmap holds no highlights).
+	SpecularCut float32
 	// Portal makes an area light emit nothing and mark instead an opening the sky comes in through, on the side Direction points away from: from every surface in front of it, CameraRenderOptions.EnvironmentSampling then looks for the sky only through its portals (rectangular and elliptical area lights only; Intensity must be 0). The mark changes the noise of a render, not its light, so put one over each window; the sky through an opening without one still counts, by the directions sampled from surfaces. Shape, Width, Height and Right outline it.
 	Portal bool
 }
@@ -1120,6 +1122,8 @@ type rayTracer struct {
 	scene *Scene
 	// links holds RenderCamera's light and shadow linking, nil when no light's mask leaves out a mesh.
 	links *lightLinks
+	// specularCuts marks a light with a SpecularCut.
+	specularCuts bool
 	// lightTree accelerates many-light sampling in RenderCamera when local light count exceeds lightTreeThreshold; nil for small scenes.
 	lightTree *lightTree
 	// cameraPos and viewMatrix supply camera-space inputs to CPU ShaderGraph evaluation in RenderCamera.

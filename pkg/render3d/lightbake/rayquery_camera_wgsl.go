@@ -10,28 +10,29 @@ import (
 
 // rqCameraFeatures are the parts of the camera shader a scene needs. Each becomes a constant of the shader, so a scene pays neither the compile time nor the registers of what it does not use.
 type rqCameraFeatures struct {
-	layered     bool // some material has more than a metallic-roughness base: a coat, transmission, sheen, subsurface, anisotropy, specular inputs, a film or an IOR of its own
-	normalMaps  bool
-	triplanar   bool
-	glass       bool
-	alphaTest   bool // some triangle lets rays through where its material says so
-	shadowView  bool // shadow rays see other triangles than the paths do
-	rayFlags    bool // some object is hidden from some kinds of rays
-	strays      bool // some emissive surface casts no shadow, so light sampling sees it through what shadow rays pass
-	lens        bool
-	adaptive    bool
-	planned     bool // every pixel has a sample count of its own
-	linked      bool // some light leaves out some surface (see lightLinks)
-	shadowLinks bool // or some surface does not block some light
-	guides      bool // the film also holds what PassDenoise records
-	sobol       bool // the paths draw from the Sobol sequence
-	sky         bool // light sampling also looks for the sky
-	portals     bool // through portals
-	splitSky    bool // and sees it past other objects from diffuse lobes than from glossy ones
-	clamps      bool // ClampDirect or ClampIndirect
-	filter      bool // FilterGlossy
-	manyRays    bool // the lights, the emissive surfaces and the sky can bring a vertex more rays than rqCamRays
-	moreRays    bool // and more than rqCamManyRays
+	layered      bool // some material has more than a metallic-roughness base: a coat, transmission, sheen, subsurface, anisotropy, specular inputs, a film or an IOR of its own
+	normalMaps   bool
+	triplanar    bool
+	glass        bool
+	alphaTest    bool // some triangle lets rays through where its material says so
+	shadowView   bool // shadow rays see other triangles than the paths do
+	rayFlags     bool // some object is hidden from some kinds of rays
+	strays       bool // some emissive surface casts no shadow, so light sampling sees it through what shadow rays pass
+	lens         bool
+	adaptive     bool
+	planned      bool // every pixel has a sample count of its own
+	linked       bool // some light leaves out some surface (see lightLinks)
+	shadowLinks  bool // or some surface does not block some light
+	specularCuts bool // some light has a SpecularCut
+	guides       bool // the film also holds what PassDenoise records
+	sobol        bool // the paths draw from the Sobol sequence
+	sky          bool // light sampling also looks for the sky
+	portals      bool // through portals
+	splitSky     bool // and sees it past other objects from diffuse lobes than from glossy ones
+	clamps       bool // ClampDirect or ClampIndirect
+	filter       bool // FilterGlossy
+	manyRays     bool // the lights, the emissive surfaces and the sky can bring a vertex more rays than rqCamRays
+	moreRays     bool // and more than rqCamManyRays
 }
 
 // anyMaterial is f with the parts that the materials and the number of emissive surfaces of a scene decide on. Triplanar maps and more than rqCamManyRays rays keep shaders of their own: few scenes have them.
@@ -92,7 +93,7 @@ func (f rqCameraFeatures) wgsl() string {
 		on   bool
 	}{
 		{"LAYERED", f.layered}, {"NORMAL_MAPS", f.normalMaps}, {"TRIPLANAR", f.triplanar}, {"GLASS", f.glass}, {"ALPHA", f.alphaTest},
-		{"SHADOW_VIEW", f.shadowView}, {"RAY_FLAGS", f.rayFlags}, {"STRAYS", f.strays}, {"LENS", f.lens}, {"ADAPTIVE", f.adaptive}, {"PLANNED", f.planned}, {"LIGHT_LINKS", f.linked}, {"SHADOW_LINKS", f.shadowLinks}, {"GUIDES", f.guides},
+		{"SHADOW_VIEW", f.shadowView}, {"RAY_FLAGS", f.rayFlags}, {"STRAYS", f.strays}, {"LENS", f.lens}, {"ADAPTIVE", f.adaptive}, {"PLANNED", f.planned}, {"SPECULAR_CUTS", f.specularCuts}, {"LIGHT_LINKS", f.linked}, {"SHADOW_LINKS", f.shadowLinks}, {"GUIDES", f.guides},
 		{"ENVIRONMENT", f.sky}, {"PORTALS", f.portals}, {"SPLIT_SKY", f.splitSky}, {"CLAMPS", f.clamps}, {"FILTER_GLOSSY", f.filter}, {"MORE_RAYS", f.moreRays}, {"SUMS_IN_FILM", f.layered && f.normalMaps},
 	} {
 		fmt.Fprintf(&b, "const CAM_%s: bool = %t;\n", c.name, c.on)
@@ -1199,7 +1200,7 @@ fn cam_micro_eval(s: ptr<function, CamVertex>, l: vec3<f32>, parts: u32, rng: pt
 	if (c > 0.0 && cam_over(s, l)) {
 		sum = cam_lobes(s, (*s).level.xyz, (*s).v, l).diffuse * c;
 	}
-	if (CAM_GUIDES || CAM_SPLIT_SKY) {
+	if (CAM_GUIDES || CAM_SPLIT_SKY || CAM_SPECULAR_CUTS) {
 		(*s).shown_diffuse = sum;
 	}
 	let e = cam_exits(s, l);
@@ -1321,17 +1322,17 @@ fn cam_eval_cos(s: ptr<function, CamVertex>, l: vec3<f32>, parts: u32, rng: ptr<
 	if (ndotl > 0.0 && cam_over(s, l)) {
 		let b = cam_lobes(s, (*s).n, (*s).v, l);
 		f = (b.diffuse + b.glossy) * ndotl;
-		if (CAM_GUIDES) {
+		if (CAM_GUIDES || CAM_SPECULAR_CUTS) {
 			(*s).shown_diffuse = b.diffuse * ndotl;
 		}
-	} else if (CAM_GUIDES) {
+	} else if (CAM_GUIDES || CAM_SPECULAR_CUTS) {
 		(*s).shown_diffuse = f;
 	}
 	if (CAM_LAYERED && cam_scatters_below(s)) {
 		if ((*s).ss_wrap >= 0.0 || (ndotl < 0.0 && dot(l, (*s).fn_v) < 0.0)) {
 			let sub = cam_ss(s).xyz * (material_subsurface_term(ndotl, (*s).ss_wrap) * RQ_INV_PI);
 			f = f + sub;
-			if (CAM_GUIDES) {
+			if (CAM_GUIDES || CAM_SPECULAR_CUTS) {
 				(*s).shown_diffuse = (*s).shown_diffuse + sub;
 			}
 		}
@@ -1409,7 +1410,7 @@ struct CamScatter {
 	finish: u32, // CAM_FINISH_*
 	diffuse: bool,
 	ok: bool,
-	share: u32, // how much of the light arriving along dir the diffuse, sheen and subsurface lobes scatter, packed, with CAM_GUIDES
+	share: u32, // how much of the light arriving along dir the diffuse, sheen and subsurface lobes scatter, packed, with CAM_GUIDES or CAM_SPECULAR_CUTS
 }
 
 const CAM_FINISH_NONE: u32 = 0u;    // nothing
@@ -1711,6 +1712,14 @@ fn cam_link_leave(dir: vec3<f32>, bsdf_pdf: f32) {
 	cam_link.glass = 0u;
 }
 
+// cam_cut_share is linkPath.diffuse, packed, with CAM_SPECULAR_CUTS.
+var<private> cam_cut_share: u32;
+
+// cam_uncut_share is uncutShare.
+fn cam_uncut_share(cut: f32, diffuse: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(1.0) - (vec3<f32>(1.0) - diffuse) * cut;
+}
+
 // cam_lit_by reports whether a light that lights these classes lights that surface.
 fn cam_lit_by(classes: u32) -> bool {
 	return !CAM_LIGHT_LINKS || (classes & cam_light_class) != 0u;
@@ -1828,6 +1837,12 @@ fn cam_lights_along(orig: vec3<f32>, dir: vec3<f32>, start: f32, seen_to: f32, b
 			light = l.color_range.xyz * (intensity / area * win * mis_w);
 		} else {
 			continue;
+		}
+		if (CAM_SPECULAR_CUTS) {
+			light = light * cam_uncut_share(l.cookie_meta.w, cam_unpack(cam_cut_share));
+			if (!(light.x > 0.0 || light.y > 0.0 || light.z > 0.0)) {
+				continue;
+			}
 		}
 		if (!(CAM_SHADOW_LINKS && blockers != 0u && cam_light_hidden(orig, dir, start, t, blockers))) {
 			total = total + light;
@@ -2106,7 +2121,7 @@ fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_p
 		} else if (!(c.pdf > 0.0 && sampled)) {
 			parts = CAM_EVAL_WHOLE;
 		}
-		let f = cam_eval_cos(s, c.dir, parts, rng);
+		var f = cam_eval_cos(s, c.dir, parts, rng);
 		if (kind == CAM_PASS_SCATTER) {
 			g.next.pdf = pdf;
 			if (g.next.finish == CAM_FINISH_DIFFUSE) {
@@ -2115,12 +2130,15 @@ fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_p
 			}
 			g.next.weight = f * ((*s).occlusion / max(pdf, 1e-30));
 			g.next.ok = pdf > 0.0;
-			if (CAM_GUIDES) {
+			if (CAM_GUIDES || CAM_SPECULAR_CUTS) {
 				g.next.share = cam_pack(cam_share((*s).shown_diffuse, f));
 			}
 			break;
 		}
 
+		if (CAM_SPECULAR_CUTS && i < n_lights) {
+			f = f * cam_uncut_share(lights[i].cookie_meta.w, cam_share((*s).shown_diffuse, f));
+		}
 		if (c.pdf > 0.0 && sampled) {
 			c.light = c.light * cam_power_heuristic(c.pdf, pdf);
 		}
@@ -2458,6 +2476,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			start = 0.0;
 			alive = true;
 			cam_filter_start();
+			cam_cut_share = 0u;
 			if (CAM_SHADOW_LINKS) {
 				cam_link.past = false;
 				cam_link.glass = 0u;
@@ -2667,6 +2686,9 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			if (vx.curved && cam_over(&vx, next.dir)) {
 				// A reflection below the face of a rounded surface is still a reflection.
 				facing = vx.ng;
+			}
+			if (CAM_SPECULAR_CUTS && !(next.pdf == 0.0 && dot(next.dir, facing) < 0.0)) {
+				cam_cut_share = next.share;
 			}
 			if (CAM_GUIDES && !guided) {
 				if (smooth_here) {

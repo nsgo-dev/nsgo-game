@@ -107,6 +107,8 @@ type ClusterLight struct {
 	// LightMask selects which object render layers ([DrawItem.Layer], [scene3d.Node.Layer])
 	// this local light illuminates. Zero defaults to [scene3d.LayerAll] (#1370).
 	LightMask uint32
+	// SpecularCut is the share of its specular and clear coat reflections the light leaves out, in [0, 1]: 0 reflects it as its intensity gives, and 1 lights surfaces without a highlight, as a light inside a lamp whose glowing mesh is reflected already. It changes neither the diffuse light nor shadows.
+	SpecularCut float32
 	// ShadowTile selects which [SpotShadowAtlas] tile (0..MaxShadowedSpotLights-1) shadows this [ClusterLightSpot] or [ClusterLightArea], or which [PointShadowAtlas] tile (0..MaxShadowedPointLights-1) shadows this [ClusterLightPoint], or -1 for unshadowed; an area light's tile comes from [NewAreaShadowAtlasTile]. The constructors and converters initialize it to -1.
 	ShadowTile int32
 	// Rotation is the optional world-space orientation of a [ClusterLightPoint] (unit quaternion; zero defaults to identity), orienting a point light's cubemap [ClusterLight.Projector].
@@ -124,7 +126,7 @@ func ClusterLightFromPoint(l PointLight) (ClusterLight, error) {
 		return ClusterLight{}, err
 	}
 	cl := NewPointClusterLight(l.Position, l.Color, l.Intensity, clusterRange(l.Range, l.Color, l.Intensity))
-	cl.LightMask = l.LightMask
+	cl.LightMask, cl.SpecularCut = l.LightMask, l.SpecularCut
 	cl.Rotation = l.Rotation
 	cl.Projector = l.Projector
 	return cl, nil
@@ -147,6 +149,7 @@ func ClusterLightFromSpot(l SpotLight) (ClusterLight, error) {
 		InnerConeCos: float32(math.Cos(float64(l.InnerConeAngle))),
 		OuterConeCos: float32(math.Cos(float64(l.OuterConeAngle))),
 		LightMask:    l.LightMask,
+		SpecularCut:  l.SpecularCut,
 		ShadowTile:   -1,
 		Projector:    l.Projector,
 	}, nil
@@ -165,20 +168,21 @@ func ClusterLightFromArea(l AreaLight) (ClusterLight, error) {
 	}
 	w, h := l.shadedSize()
 	return ClusterLight{
-		Kind:       ClusterLightArea,
-		Position:   l.Position,
-		Range:      clusterRange(l.Range, l.Color, l.Intensity),
-		Color:      l.Color,
-		Intensity:  l.Intensity,
-		Direction:  dir,
-		Right:      right,
-		HalfWidth:  w * 0.5,
-		HalfHeight: h * 0.5,
-		Shape:      l.Shape,
-		TwoSided:   l.TwoSided,
-		LightMask:  l.LightMask,
-		ShadowTile: -1,
-		Projector:  l.Projector,
+		Kind:        ClusterLightArea,
+		Position:    l.Position,
+		Range:       clusterRange(l.Range, l.Color, l.Intensity),
+		Color:       l.Color,
+		Intensity:   l.Intensity,
+		Direction:   dir,
+		Right:       right,
+		HalfWidth:   w * 0.5,
+		HalfHeight:  h * 0.5,
+		Shape:       l.Shape,
+		TwoSided:    l.TwoSided,
+		LightMask:   l.LightMask,
+		SpecularCut: l.SpecularCut,
+		ShadowTile:  -1,
+		Projector:   l.Projector,
 	}, nil
 }
 
@@ -1516,6 +1520,7 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 	var lo math3d.Vec3
 	ndotl := n.Dot(lDir)
 	if ndotl > 0 {
+		mat.specularCut = l.SpecularCut
 		brdf := EvaluatePBR(n, v, lDir, mat)
 		rad := l.Color.Scale(atten * ndotl)
 		if l.Projector != nil {
@@ -1812,7 +1817,7 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 			specRad = math3d.Vec3{X: specRad.X * cs.X, Y: specRad.Y * cs.Y, Z: specRad.Z * cs.Z}
 		}
 		rad := l.Color.Scale(l.Intensity * rangeWindow)
-		total := diffRad.Add(specRad)
+		total := diffRad.Add(specRad.Scale(1 - l.SpecularCut))
 		return math3d.Vec3{X: total.X * rad.X, Y: total.Y * rad.Y, Z: total.Z * rad.Z}
 	}
 
@@ -1888,7 +1893,7 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 			specRad = math3d.Vec3{X: specRad.X * cs.X, Y: specRad.Y * cs.Y, Z: specRad.Z * cs.Z}
 		}
 		rad := l.Color.Scale(l.Intensity * rangeWindow)
-		total := diffRad.Add(specRad)
+		total := diffRad.Add(specRad.Scale(1 - l.SpecularCut))
 		return math3d.Vec3{X: total.X * rad.X, Y: total.Y * rad.Y, Z: total.Z * rad.Z}
 	}
 
@@ -2024,7 +2029,7 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 	}
 
 	rad := l.Color.Scale(l.Intensity * rangeWindow)
-	total := diffRad.Add(specRad)
+	total := diffRad.Add(specRad.Scale(1 - l.SpecularCut))
 	return math3d.Vec3{X: total.X * rad.X, Y: total.Y * rad.Y, Z: total.Z * rad.Z}
 }
 
@@ -2460,7 +2465,7 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 			diff_rad = diff_rad * cd;
 			spec_rad = spec_rad * cs;
 		}
-		return (diff_rad + spec_rad) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
+		return (diff_rad + spec_rad * (1.0 - light_specular_cut)) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
 	}
 
 	if (shape == 2u) {
@@ -2525,7 +2530,7 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 			diff_rad = diff_rad * cd;
 			spec_rad = spec_rad * cs;
 		}
-		return (diff_rad + spec_rad) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
+		return (diff_rad + spec_rad * (1.0 - light_specular_cut)) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
 	}
 
 	let rel = world_pos - light_pos;
@@ -2654,7 +2659,7 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 		spec_rad = spec_rad * cs;
 	}
 
-	return (diff_rad + spec_rad) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
+	return (diff_rad + spec_rad * (1.0 - light_specular_cut)) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
 }
 
 // cluster_light_shadow_vis returns the spot shadow atlas visibility of a spot or area light's tile from spot_vis, or 1 for an unshadowed light. A spot light keeps its tile code in mask_pad.y and an area light, whose mask_pad.y holds its half height, in mask_pad.z.
@@ -2677,6 +2682,7 @@ fn cluster_light_radiance_shadows(light: ClusterLightGPU, world_pos: vec3<f32>, 
 	if (light.pos_range.w <= 0.0 || intensity <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
+	light_specular_cut = f32(light.mask_pad.w >> 16u) / 65535.0;
 	if (light.dir_kind.w > 1.5) {
 		let area_vis = cluster_light_shadow_vis(light, spot_vis);
 		if (area_vis <= 0.0) {
@@ -2732,6 +2738,7 @@ fn cluster_light_radiance_clearcoat_shadows(light: ClusterLightGPU, world_pos: v
 	if (light.pos_range.w <= 0.0 || intensity <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
+	light_specular_cut = f32(light.mask_pad.w >> 16u) / 65535.0;
 	if (light.dir_kind.w > 1.5) {
 		let area_vis = cluster_light_shadow_vis(light, spot_vis);
 		if (area_vis <= 0.0) {
@@ -3191,6 +3198,7 @@ func (c *clusterUpdateCache) matches(s *ClusteredLightSystem, viewBits, projBits
 			!vec3BitEqual(a.Color, b.Color) ||
 			math.Float32bits(a.Intensity) != math.Float32bits(b.Intensity) ||
 			a.LightMask != b.LightMask ||
+			math.Float32bits(a.SpecularCut) != math.Float32bits(b.SpecularCut) ||
 			a.ShadowMask != b.ShadowMask ||
 			math.Float32bits(a.Angle) != math.Float32bits(b.Angle) {
 			return false
@@ -3203,6 +3211,7 @@ func (c *clusterUpdateCache) matches(s *ClusteredLightSystem, viewBits, projBits
 			math.Float32bits(a.Intensity) != math.Float32bits(b.Intensity) ||
 			math.Float32bits(a.Range) != math.Float32bits(b.Range) ||
 			a.LightMask != b.LightMask ||
+			math.Float32bits(a.SpecularCut) != math.Float32bits(b.SpecularCut) ||
 			a.ShadowMask != b.ShadowMask ||
 			!quatBitEqual(a.Rotation, b.Rotation) {
 			return false
@@ -3226,6 +3235,7 @@ func (c *clusterUpdateCache) matches(s *ClusteredLightSystem, viewBits, projBits
 			math.Float32bits(a.InnerConeAngle) != math.Float32bits(b.InnerConeAngle) ||
 			math.Float32bits(a.OuterConeAngle) != math.Float32bits(b.OuterConeAngle) ||
 			a.LightMask != b.LightMask ||
+			math.Float32bits(a.SpecularCut) != math.Float32bits(b.SpecularCut) ||
 			a.ShadowMask != b.ShadowMask {
 			return false
 		}
@@ -3254,6 +3264,7 @@ func (c *clusterUpdateCache) matches(s *ClusteredLightSystem, viewBits, projBits
 			a.Shape != b.Shape ||
 			a.TwoSided != b.TwoSided ||
 			a.LightMask != b.LightMask ||
+			math.Float32bits(a.SpecularCut) != math.Float32bits(b.SpecularCut) ||
 			a.ShadowTile != b.ShadowTile ||
 			!quatBitEqual(a.Rotation, b.Rotation) {
 			return false
@@ -3944,6 +3955,11 @@ func cameraPoseFromView(view math3d.Mat4) (pos, forward math3d.Vec3) {
 	return math3d.Vec3Zero(), math3d.Vec3Forward()
 }
 
+// clusterSpecularCutBits returns c as the 16-bit fixed-point number the upper half of a light record's mask_pad.w holds.
+func clusterSpecularCutBits(c float32) uint32 {
+	return uint32(clamp01(c)*65535+0.5) << 16
+}
+
 func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas) {
 	// vec4 pos_range
 	clusterPutFloat32LE(dst[0:], l.Position.X)
@@ -3971,7 +3987,7 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 		clusterPutFloat32LE(dst[52:], right.Y)
 		clusterPutFloat32LE(dst[56:], right.Z)
 		clusterPutFloat32LE(dst[60:], l.HalfWidth)
-		// vec4 mask_pad: x = light mask, y = float32 bits of half_height, z = shadow tile + 1 or 0, w = shape (bits 0..2) | twoSided (bit 3)
+		// vec4 mask_pad: x = light mask, y = float32 bits of half_height, z = shadow tile + 1 or 0, w = shape (bits 0..2) | twoSided (bit 3) | specular cut (bits 16..31)
 		var tileCode uint32
 		if l.ShadowTile >= 0 && l.ShadowTile < MaxShadowedSpotLights {
 			tileCode = uint32(l.ShadowTile) + 1
@@ -3983,7 +3999,7 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 		binary.LittleEndian.PutUint32(dst[64:], l.EffectiveLightMask())
 		binary.LittleEndian.PutUint32(dst[68:], math.Float32bits(halfH))
 		binary.LittleEndian.PutUint32(dst[72:], tileCode)
-		binary.LittleEndian.PutUint32(dst[76:], flags)
+		binary.LittleEndian.PutUint32(dst[76:], flags|clusterSpecularCutBits(l.SpecularCut))
 		clear(dst[80:144])
 		var cookieUV math3d.Vec4
 		if l.Projector != nil && cookies != nil {
@@ -4008,7 +4024,7 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 	clusterPutFloat32LE(dst[52:], offset)
 	clusterPutFloat32LE(dst[56:], l.OuterConeCos)
 	clusterPutFloat32LE(dst[60:], l.InnerConeCos)
-	// vec4 mask_pad (x=light_mask, y=shadow_tile+1 or 0 for spot and point lights)
+	// vec4 mask_pad (x=light_mask, y=shadow_tile+1 or 0 for spot and point lights, w=specular cut in bits 16..31)
 	var tileCode uint32
 	if (l.Kind == ClusterLightSpot && l.ShadowTile >= 0 && l.ShadowTile < MaxShadowedSpotLights) ||
 		(l.Kind == ClusterLightPoint && l.ShadowTile >= 0 && l.ShadowTile < MaxShadowedPointLights) {
@@ -4017,7 +4033,7 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 	binary.LittleEndian.PutUint32(dst[64:], l.EffectiveLightMask())
 	binary.LittleEndian.PutUint32(dst[68:], tileCode)
 	binary.LittleEndian.PutUint32(dst[72:], 0)
-	binary.LittleEndian.PutUint32(dst[76:], 0)
+	binary.LittleEndian.PutUint32(dst[76:], clusterSpecularCutBits(l.SpecularCut))
 	// mat4 cookie_view_proj + vec4 cookie_uv_rect
 	var cookieVP math3d.Mat4
 	var cookieUV math3d.Vec4

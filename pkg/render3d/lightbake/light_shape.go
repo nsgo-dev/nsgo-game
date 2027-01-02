@@ -11,7 +11,7 @@ import (
 // minSphereLightSine is the smallest sine of the half-angle a sphere light is sampled with: a sphere seen smaller than this is widened to it, which no image can show, so its solid angle and density stay well inside float32's range.
 const minSphereLightSine = 1e-6
 
-// validateLights reports the first light of lights whose Radius or Spread is out of range, or whose Portal contradicts the rest of it. Bake, BakeLightProbeGrid, BakeTetrahedralProbes and RenderCamera call it before tracing.
+// validateLights reports the first light of lights whose Radius, Spread or SpecularCut is out of range, or whose Portal contradicts the rest of it. Bake, BakeLightProbeGrid, BakeTetrahedralProbes and RenderCamera call it before tracing.
 func validateLights(lights []StaticLight) error {
 	for i := range lights {
 		l := &lights[i]
@@ -20,6 +20,9 @@ func validateLights(lights []StaticLight) error {
 		}
 		if !isFinite32(l.Spread) || l.Spread < 0 || l.Spread > float32(math.Pi) {
 			return fmt.Errorf("lightbake: light %d spread %v must be within 0..pi radians (0 uses pi)", i, l.Spread)
+		}
+		if !(l.SpecularCut >= 0 && l.SpecularCut <= 1) {
+			return fmt.Errorf("lightbake: light %d specular cut %v must be within 0..1", i, l.SpecularCut)
 		}
 		if l.Portal && l.Kind != LightArea {
 			return fmt.Errorf("lightbake: light %d is a portal, which only an area light can be", i)
@@ -204,6 +207,7 @@ func (rt *rayTracer) shapedLightsAlong(r Ray, tMin, tMax, bsdfPdf float32, link 
 			}
 			c = l.spreadLightAlong(r, tMin, tMax, bsdfPdf, pmf)
 		}
+		c = link.cut(c, l)
 		if c != (math3d.Vec3{}) {
 			out = out.Add(c)
 			rt.rec.reaches(i, c, 1)

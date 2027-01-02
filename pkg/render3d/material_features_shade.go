@@ -483,7 +483,7 @@ fn pbr_brdf_optical(
 	let t2 = t * t;
 	let f = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * (t2 * t2 * t);
 
-	let spec = d * vis * f;
+	let spec = d * vis * f * (1.0 - light_specular_cut);
 	var diff = (vec3<f32>(1.0, 1.0, 1.0) - f) * (1.0 - m) * (1.0 - transmission) * base_color / pi;
 	if (ss_amount > 0.0) {
 		diff = diff * (1.0 - ss_amount);
@@ -576,6 +576,7 @@ const materialFeatureLightsWGSL = `fn shade_pbr_features_lobes_layered_shadows_a
 			continue;
 		}
 		let dl = lights.directional[di];
+		light_specular_cut = light_specular_cut_at(di);
 		let l = dl.to_light.xyz;
 		let ndotl_raw = dot(n, l);
 		var vis = vec3<f32>(1.0, 1.0, 1.0);
@@ -599,6 +600,7 @@ const materialFeatureLightsWGSL = `fn shade_pbr_features_lobes_layered_shadows_a
 			continue;
 		}
 		let pl = lights.point[pi_idx];
+		light_specular_cut = light_specular_cut_at(4u + pi_idx);
 		let to_light = pl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
@@ -628,6 +630,7 @@ const materialFeatureLightsWGSL = `fn shade_pbr_features_lobes_layered_shadows_a
 			continue;
 		}
 		let sl = lights.spot[si];
+		light_specular_cut = light_specular_cut_at(20u + si);
 		let to_light = sl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		if (dist_sq > 1e-12) {
@@ -807,6 +810,7 @@ fn cluster_light_radiance_features_lobes_shadows(
 	if (light.pos_range.w <= 0.0 || intensity <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
+	light_specular_cut = f32(light.mask_pad.w >> 16u) / 65535.0;
 	if (light.dir_kind.w > 1.5) {
 		return area_light_radiance_lobes(light, world_pos, n, v, base_color, metallic, roughness, sheen, subsurface, ss_wrap) * cluster_light_shadow_vis(light, spot_vis);
 	}

@@ -525,12 +525,12 @@ func (p *passPixel) reachesEmitter(mat int, e, transmittance math3d.Vec3) {
 	}
 }
 
-// sampled reports the light lc of light i that a surface scatters toward v from direction l with BSDF f.
+// sampled reports the light lc of light i that a surface scatters toward v from direction l with BSDF f, cut being the light's SpecularCut, which f already leaves out.
 //
 //go:noinline
-func (p *passPixel) sampled(i int, f, lc, n, fn, v, l math3d.Vec3, s *surface, ms *microsurface) {
+func (p *passPixel) sampled(i int, f, lc math3d.Vec3, cut float32, n, fn, v, l math3d.Vec3, s *surface, ms *microsurface) {
 	if p != nil && p.light {
-		p.scatters(p.film.lightGroup[i], mulVec3(f, lc), f, 0, n, fn, v, l, s, ms)
+		p.scatters(p.film.lightGroup[i], mulVec3(f, lc), f, 0, cut, n, fn, v, l, s, ms)
 	}
 }
 
@@ -539,7 +539,7 @@ func (p *passPixel) sampled(i int, f, lc, n, fn, v, l math3d.Vec3, s *surface, m
 //go:noinline
 func (p *passPixel) sampledEmitter(tri *bvhTriangle, f, em, n, fn, v, l math3d.Vec3, s *surface, ms *microsurface) {
 	if p != nil && p.light {
-		p.scatters(p.film.meshGroup[tri.matIdx], clampRadiance(mulVec3(f, em)), f, tri.hidden, n, fn, v, l, s, ms)
+		p.scatters(p.film.meshGroup[tri.matIdx], clampRadiance(mulVec3(f, em)), f, tri.hidden, 0, n, fn, v, l, s, ms)
 	}
 }
 
@@ -548,7 +548,7 @@ func (p *passPixel) sampledEmitter(tri *bvhTriangle, f, em, n, fn, v, l math3d.V
 //go:noinline
 func (p *passPixel) sampledSky(f, c math3d.Vec3, hidden scenemodel.RayKinds, n, fn, v, l math3d.Vec3, s *surface, ms *microsurface) {
 	if p != nil && p.light {
-		p.scatters(p.film.skyGroup, c, f, hidden, n, fn, v, l, s, ms)
+		p.scatters(p.film.skyGroup, c, f, hidden, 0, n, fn, v, l, s, ms)
 	}
 }
 
@@ -564,11 +564,11 @@ func (p *passPixel) photon(cm *causticMap, idx uint32, f math3d.Vec3, kernel flo
 	if ms != nil {
 		total = ms.evalCos(ph.wi)
 	}
-	p.scatters(p.film.lightGroup[cm.lights[idx]], mulVec3(f, ph.flux.Scale(kernel)), total, 0, n, fn, v, ph.wi, s, ms)
+	p.scatters(p.film.lightGroup[cm.lights[idx]], mulVec3(f, ph.flux.Scale(kernel)), total, 0, 0, n, fn, v, ph.wi, s, ms)
 }
 
-// scatters reports light c of a group that a surface scatters toward v from l, f being its BSDF there. hidden are the kinds of rays that do not see the source, whose lobes give nothing of f (see seenLobes).
-func (p *passPixel) scatters(group int32, c, f math3d.Vec3, hidden scenemodel.RayKinds, n, fn, v, l math3d.Vec3, s *surface, ms *microsurface) {
+// scatters reports light c of a group that a surface scatters toward v from l, f being its BSDF there. hidden are the kinds of rays that do not see the source, whose lobes give nothing of f (see seenLobes), and cut is the SpecularCut of the source.
+func (p *passPixel) scatters(group int32, c, f math3d.Vec3, hidden scenemodel.RayKinds, cut float32, n, fn, v, l math3d.Vec3, s *surface, ms *microsurface) {
 	if p.scattered && !p.guiding() {
 		p.sources.addGroup(group, c)
 		return
@@ -582,6 +582,9 @@ func (p *passPixel) scatters(group int32, c, f math3d.Vec3, hidden scenemodel.Ra
 		diffuse = ms.diffuseShare(f, l)
 	default:
 		diffuse = s.diffuseShare(n, fn, v, l)
+		if cut > 0 {
+			diffuse = proportion(diffuse, uncutShare(cut, diffuse), false)
+		}
 	}
 	p.sources.kinds[diffusePass] = p.sources.kinds[diffusePass].Add(mulVec3(c, diffuse))
 	p.sources.kinds[glossyPass] = p.sources.kinds[glossyPass].Add(mulVec3(c, math3d.Vec3One().Sub(diffuse)))

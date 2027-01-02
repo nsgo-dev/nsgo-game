@@ -173,7 +173,7 @@ fn sm_pbr_brdf_trans(
 	let vis = 0.5 / max(gv + gl, 1e-6);
 
 	let f = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * sm_pow5(1.0 - vdoth);
-	let spec = d * vis * f;
+	let spec = d * vis * f * (1.0 - light_specular_cut);
 	let diff = (vec3<f32>(1.0, 1.0, 1.0) - f) * ((1.0 - m) * (1.0 - tr) / pi) * base_color;
 	return diff + spec;
 }
@@ -199,6 +199,7 @@ fn sm_cluster_light_radiance_trans(
 	if (light.pos_range.w <= 0.0 || intensity <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
+	light_specular_cut = f32(light.mask_pad.w >> 16u) / 65535.0;
 	// A rectangular area light shades with render3d's area light term; scaling the base color by the share that is not transmitted attenuates its diffuse part the way sm_pbr_brdf_trans does (its specular part keeps the default dielectric F0).
 	if (light.dir_kind.w > 1.5) {
 		return area_light_radiance(light, world_pos, n, v, base_color * (1.0 - transmission * (1.0 - metallic)), metallic, roughness) * cluster_light_shadow_vis(light, spot_vis);
@@ -262,6 +263,7 @@ fn sm_shade_pbr_rig_trans(
 			continue;
 		}
 		let dl = lights.directional[di];
+		light_specular_cut = light_specular_cut_at(di);
 		let l = dl.to_light.xyz;
 		let ndotl = max(dot(n, l), 0.0);
 		var vis = vec3<f32>(1.0, 1.0, 1.0);
@@ -282,6 +284,7 @@ fn sm_shade_pbr_rig_trans(
 			continue;
 		}
 		let pl = lights.point[pi_idx];
+		light_specular_cut = light_specular_cut_at(4u + pi_idx);
 		let to_light = pl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
@@ -309,6 +312,7 @@ fn sm_shade_pbr_rig_trans(
 			continue;
 		}
 		let sl = lights.spot[si];
+		light_specular_cut = light_specular_cut_at(20u + si);
 		let to_light = sl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		if (dist_sq > 1e-12) {

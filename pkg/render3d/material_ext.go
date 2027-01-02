@@ -1059,6 +1059,9 @@ fn ext_perturb_normal(
 	return normalize(t_vec * n_ts.x + b_vec * n_ts.y + geom_n * n_ts.z);
 }
 
+// ext_specular_cut is light_specular_cut for the two functions below, which shaders without a light rig use too.
+var<private> ext_specular_cut: f32;
+
 fn ext_pbr_direct(
 	n: vec3<f32>,
 	v: vec3<f32>,
@@ -1097,7 +1100,7 @@ fn ext_pbr_direct(
 	let vis = 0.5 / max(ggx_v + ggx_l, 1e-5);
 
 	let f_term = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * ext_pow5(1.0 - vdh);
-	let spec = f_term * (d_term * vis);
+	let spec = f_term * (d_term * vis) * (1.0 - ext_specular_cut);
 	let diff = (vec3<f32>(1.0, 1.0, 1.0) - f_term) * ((1.0 - metallic) * (1.0 - transmission) / pi) * base_color;
 	return (diff + spec) * light_color * ndl;
 }
@@ -1134,7 +1137,7 @@ fn ext_clearcoat_direct(
 	let vis = 0.5 / max(ggx_v + ggx_l, 1e-5);
 
 	let f_term = 0.04 + (1.0 - 0.04) * ext_pow5(1.0 - vdh);
-	return light_color * (f_term * d_term * vis * ndl);
+	return light_color * (f_term * d_term * vis * ndl) * (1.0 - ext_specular_cut);
 }
 
 fn ext_pbr_ambient(
@@ -1329,6 +1332,7 @@ const extRigLightingBodyWGSL = `
 			continue;
 		}
 		let dl = lights.directional[di];
+		ext_specular_cut = light_specular_cut_at(di);
 		let l = dl.to_light.xyz;
 		base_lit = base_lit + ext_pbr_direct(n, v, l, dl.color.xyz, base_color.rgb, metallic, roughness, f0_dielectric, transmission);
 		if (clearcoat > 0.0) {
@@ -1345,6 +1349,7 @@ const extRigLightingBodyWGSL = `
 			continue;
 		}
 		let pl = lights.point[pi_idx];
+		ext_specular_cut = light_specular_cut_at(4u + pi_idx);
 		let to_light = pl.position_range.xyz - in.world_pos;
 		let dist_sq = dot(to_light, to_light);
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
@@ -1370,6 +1375,7 @@ const extRigLightingBodyWGSL = `
 			continue;
 		}
 		let sl = lights.spot[si];
+		ext_specular_cut = light_specular_cut_at(20u + si);
 		let to_light = sl.position_range.xyz - in.world_pos;
 		let dist_sq = dot(to_light, to_light);
 		if (dist_sq > 1e-12) {

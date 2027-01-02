@@ -4965,6 +4965,12 @@
           "minimum": 0,
           "maximum": 180
         },
+        "specular": {
+          "description": "Specular scales what the light adds to specular and clear coat reflections, in [0, 1]; nil defaults to 1. At 0 it lights surfaces and casts shadows without a highlight, for a light inside a lamp whose glowing mesh is reflected already. Refused on hemisphere lights.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
         "radius": {
           "description": "Radius is a point or spot light's radius in world units, not multiplied by the object's scale: lightmap bakes and path-traced renders treat the light as a glowing sphere, so its shadows soften with distance from the occluder, while intensity, range and the spot cone keep their meaning, measured from the sphere's center. 0 keeps an infinitesimal light and sharp traced shadows. Rasterized lights and shadows ignore it. Must be finite and non-negative; refused on other kinds when non-zero.",
           "type": "number",

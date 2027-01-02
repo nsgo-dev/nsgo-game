@@ -62,6 +62,8 @@ type AreaLight struct {
 	// LightMask selects which object render layers ([DrawItem.Layer], [scene3d.Node.Layer])
 	// this light illuminates. Zero defaults to [scene3d.LayerAll].
 	LightMask uint32
+	// SpecularCut is the share of its specular and clear coat reflections the light leaves out, in [0, 1]: 0 reflects it as its intensity gives, and 1 lights surfaces without a highlight, as a light inside a lamp whose glowing mesh is reflected already. It changes neither the diffuse light nor shadows.
+	SpecularCut float32
 	// ShadowConeAngle is the half-angle in radians of the frustum a [SpotShadowAtlas] tile shadows this light through (see [NewAreaShadowAtlasTile]); surfaces outside it are lit unshadowed. Zero defaults to [DefaultAreaShadowConeAngle], and values above [MaxSpotShadowConeAngle] are clamped to it.
 	ShadowConeAngle float32
 	// Projector is an optional 2D sRGB cookie texture uploaded with [TextureUpload.Projector] whose linear RGB modulates the area light's emitted radiance across its local (u, v) coordinates. Nil leaves the light unprojected.
@@ -98,6 +100,9 @@ func (l AreaLight) Validate() error {
 	}
 	if l.Shape > AreaShapeSphere {
 		return fmt.Errorf("%w: area light shape %d is unknown", ErrInvalidLight, l.Shape)
+	}
+	if !validSpecularCut(l.SpecularCut) {
+		return fmt.Errorf("%w: area light specular cut %v must be in [0, 1]", ErrInvalidLight, l.SpecularCut)
 	}
 	if !finite3(l.Direction) {
 		return fmt.Errorf("%w: area light direction must be finite", ErrInvalidLight)

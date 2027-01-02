@@ -545,6 +545,7 @@ func lerpLight(a, b *posedLight, f float32) StaticLight {
 	l.Height = math3d.Lerp(a.Height, b.Height, f)
 	l.Angle = math3d.Lerp(a.Angle, b.Angle, f)
 	l.Radius = math3d.Lerp(a.Radius, b.Radius, f)
+	l.SpecularCut = math3d.Lerp(a.SpecularCut, b.SpecularCut, f)
 	if a.Spread != b.Spread {
 		l.Spread = math3d.Lerp(a.fullSpread(), b.fullSpread(), f)
 	}

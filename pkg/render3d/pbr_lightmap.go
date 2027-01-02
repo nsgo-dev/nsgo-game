@@ -255,6 +255,7 @@ fn shade_pbr_direct_shadowmasked(world_pos: vec3<f32>, normal: vec3<f32>, view_d
 			continue;
 		}
 		let dl = lights.directional[di];
+		light_specular_cut = light_specular_cut_at(di);
 		let l = dl.to_light.xyz;
 		let ndotl = max(dot(n, l), 0.0);
 		if (ndotl > 0.0) {
@@ -277,6 +278,7 @@ fn shade_pbr_direct_shadowmasked(world_pos: vec3<f32>, normal: vec3<f32>, view_d
 			continue;
 		}
 		let pl = lights.point[pi_idx];
+		light_specular_cut = light_specular_cut_at(4u + pi_idx);
 		let to_light = pl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
@@ -304,6 +306,7 @@ fn shade_pbr_direct_shadowmasked(world_pos: vec3<f32>, normal: vec3<f32>, view_d
 			continue;
 		}
 		let sl = lights.spot[si];
+		light_specular_cut = light_specular_cut_at(20u + si);
 		let to_light = sl.position_range.xyz - world_pos;
 		let dist_sq = dot(to_light, to_light);
 		if (dist_sq > 1e-12) {

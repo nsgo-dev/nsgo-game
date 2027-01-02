@@ -279,6 +279,9 @@ type linkPath struct {
 	source, glass   uint32
 	// straight marks a path the lights with an extent were already sought for straight through the same glass (see cameraRadiance's shadowed).
 	straight bool
+	// cuts marks a scene with a light that has a SpecularCut, and diffuse is then how much of the light the current ray brings the lobes other than the specular ones scatter at the surface that sampled it, or the one before the glass it refracted through. Nothing does for a ray from the camera.
+	cuts    bool
+	diffuse math3d.Vec3
 }
 
 // scatter records the surface at hit, which the path is about to leave.
@@ -302,6 +305,46 @@ func (p *linkPath) leave(dir math3d.Vec3, pdf float32, straight bool) {
 	// Inside a solid no light sampling is done, and a light sought past the solid's own far side would be found again when the path leaves it.
 	p.past = pdf > 0 || !p.inside
 	p.source, p.glass = p.layer, 0
+}
+
+// bounce records in which share the lobes of surface s, or of microsurface ms when it is not nil, scatter the light that the path's next ray, toward dir, brings: fn is the face normal on that side, and diffuse tells whether a diffuse lobe sampled dir, at density pdf. A refraction changes nothing: the light is still seen by the surface before the glass.
+func (p *linkPath) bounce(s *surface, ms *microsurface, n, fn, v, dir math3d.Vec3, pdf float32, diffuse bool) {
+	switch {
+	case !p.cuts || pdf == 0 && dir.Dot(fn) < 0:
+	case ms != nil && diffuse:
+		p.diffuse = math3d.Vec3One()
+	case ms != nil:
+		// A microsurface's sample carries the light of the lobe it picked alone.
+		p.diffuse = math3d.Vec3{}
+	default:
+		p.diffuse = s.diffuseShare(n, fn, v, dir)
+	}
+}
+
+// scattersWhole records a surface or particle without specular lobes, or a hair fiber, whose highlights are the color of the fur.
+func (p *linkPath) scattersWhole() { p.diffuse = math3d.Vec3One() }
+
+// cut returns what the surface the current ray lights takes of c, the radiance of light l. A nil p takes all.
+func (p *linkPath) cut(c math3d.Vec3, l *StaticLight) math3d.Vec3 {
+	if p == nil || l.SpecularCut == 0 {
+		return c
+	}
+	return mulVec3(c, uncutShare(l.SpecularCut, p.diffuse))
+}
+
+// uncutShare returns how much of a light with SpecularCut cut a surface still reflects where diffuse is the share its lobes other than the specular ones have.
+func uncutShare(cut float32, diffuse math3d.Vec3) math3d.Vec3 {
+	return math3d.Vec3One().Sub(math3d.Vec3One().Sub(diffuse).Scale(cut))
+}
+
+// cutsSpecular reports whether one of lights has a SpecularCut.
+func cutsSpecular(lights []StaticLight) bool {
+	for i := range lights {
+		if lights[i].SpecularCut != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // skips reports whether the current ray must not add light i, l, where the ray itself reaches it. A nil p skips nothing.
@@ -349,6 +392,7 @@ func (rt *rayTracer) lightsPast(r Ray, far, bsdfPdf float32, p *linkPath, lightC
 			dir, _ := areaLightAxes(l.Direction, l.Right)
 			t = l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir)
 		}
+		c = p.cut(c, l)
 		if c != (math3d.Vec3{}) && !rt.lightOccluded(i, r, r.start, shadowReach(t, rayBias(maxAbs(r.Origin)))) {
 			out = out.Add(c)
 			rt.rec.reaches(i, c, 1)

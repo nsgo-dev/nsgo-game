@@ -136,6 +136,8 @@ type LightDoc struct {
 	TwoSided bool `yaml:"twoSided,omitempty"`
 	// Angle is a directional light's angular diameter in degrees, in [0, 180] (the real sun is about 0.53): lightmap bakes, path-traced renders, and PCSS shadow maps soften its shadows with distance from the occluder, about distance * tan(angle) wide. 0 keeps a single direction and sharp shadows. Refused on other kinds when non-zero.
 	Angle float32 `yaml:"angle,omitempty" schema:"minimum=0,maximum=180"`
+	// Specular scales what the light adds to specular and clear coat reflections, in [0, 1]; nil defaults to 1. At 0 it lights surfaces and casts shadows without a highlight, for a light inside a lamp whose glowing mesh is reflected already. Refused on hemisphere lights.
+	Specular *float32 `yaml:"specular,omitempty" schema:"minimum=0,maximum=1"`
 	// Radius is a point or spot light's radius in world units, not multiplied by the object's scale: lightmap bakes and path-traced renders treat the light as a glowing sphere, so its shadows soften with distance from the occluder, while intensity, range and the spot cone keep their meaning, measured from the sphere's center. 0 keeps an infinitesimal light and sharp traced shadows. Rasterized lights and shadows ignore it. Must be finite and non-negative; refused on other kinds when non-zero.
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
 	// Spread is the full angle in degrees, in (0, 180], of the cone around an area light's normal that each point of it emits into in lightmap bakes and path-traced renders, like a grid on a softbox; nil defaults to 180, the whole half-space in front of the light. The light inside the cone keeps its brightness, so a narrower spread shrinks the lit area and lowers the total power. Rasterized lights ignore it. Refused on other kinds.
@@ -180,6 +182,7 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Shape             AreaShape      `yaml:"shape,omitempty"`
 		TwoSided          bool           `yaml:"twoSided,omitempty"`
 		Angle             float32        `yaml:"angle,omitempty"`
+		Specular          *float32       `yaml:"specular,omitempty"`
 		Radius            float32        `yaml:"radius,omitempty"`
 		Spread            *float32       `yaml:"spread,omitempty"`
 		Portal            bool           `yaml:"portal,omitempty"`
@@ -205,6 +208,7 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Shape:             l.Shape,
 		TwoSided:          l.TwoSided,
 		Angle:             l.Angle,
+		Specular:          l.Specular,
 		Radius:            l.Radius,
 		Spread:            l.Spread,
 		Portal:            l.Portal,
@@ -239,6 +243,14 @@ func (l *LightDoc) EffectiveOuterCone() float32 {
 		return 45
 	}
 	return *l.OuterCone
+}
+
+// SpecularCut returns the share of its reflections the light leaves out, 1 - Specular (render3d.PointLight.SpecularCut), 0 when Specular is nil.
+func (l *LightDoc) SpecularCut() float32 {
+	if l == nil || l.Specular == nil {
+		return 0
+	}
+	return 1 - *l.Specular
 }
 
 // EffectiveSpread returns l.Spread in degrees, defaulting to 180, an area light's whole half-space, when nil.
@@ -352,6 +364,7 @@ func (l *LightDoc) Clone() *LightDoc {
 	out.Intensity = clonePtr(l.Intensity)
 	out.OuterCone = clonePtr(l.OuterCone)
 	out.Spread = clonePtr(l.Spread)
+	out.Specular = clonePtr(l.Specular)
 	return &out
 }
 
@@ -2028,6 +2041,12 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	}
 	if l.Kind == LightHemisphere && l.Shadows {
 		return fieldErr(at(lp, "shadows"), "sceneformat: %s hemisphere light cannot cast shadows", where)
+	}
+	if l.Specular != nil && !(*l.Specular >= 0 && *l.Specular <= 1) {
+		return fieldErr(at(lp, "specular"), "sceneformat: %s light specular %v must be in [0, 1]", where, *l.Specular)
+	}
+	if l.Kind == LightHemisphere && l.Specular != nil {
+		return fieldErr(at(lp, "specular"), "sceneformat: %s %s light cannot set specular", where, l.Kind)
 	}
 	if !isFinite(l.Radius) || l.Radius < 0 {
 		return fieldErr(at(lp, "radius"), "sceneformat: %s light radius %v must be finite and non-negative", where, l.Radius)

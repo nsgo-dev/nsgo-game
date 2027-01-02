@@ -568,6 +568,7 @@ func staticLightFromScene(l *scenemodel.Light, ktx2Cache map[*scenemodel.Texture
 		InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
 		OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
 		LightMask:      l.Doc.LightMask,
+		SpecularCut:    l.Doc.SpecularCut(),
 		ShadowMask:     l.Doc.ShadowMask,
 	}
 	if kind == LightSpot {

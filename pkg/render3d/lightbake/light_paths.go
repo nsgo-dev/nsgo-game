@@ -320,7 +320,7 @@ func (rt *rayTracer) emittersThroughGlass(r Ray, bsdfPdf float32, query *rayQuer
 		if l.isSphere() {
 			// areaLightsAlong leaves sphere and narrowed area lights to shapedLightsAlong, which emittersAlong adds on the other branch.
 			if t, ok := l.sphereDistance(r.Origin, r.Dir, false); ok {
-				if c := rt.sphereLightAlong(i, r, 0, inf, bsdfPdf, lightCtx); c != (math3d.Vec3{}) {
+				if c := link.cut(rt.sphereLightAlong(i, r, 0, inf, bsdfPdf, lightCtx), l); c != (math3d.Vec3{}) {
 					vis := seen(i, t)
 					area = area.Add(mulVec3(c, vis))
 					rt.rec.reachesThrough(i, c, vis)
@@ -341,6 +341,7 @@ func (rt *rayTracer) emittersThroughGlass(r Ray, bsdfPdf float32, query *rayQuer
 		} else {
 			c, _ = areaLightAlong(l, r, inf, bsdfPdf, pmf)
 		}
+		c = link.cut(c, l)
 		if c != (math3d.Vec3{}) {
 			dir, _ := areaLightAxes(l.Direction, l.Right)
 			vis := seen(i, l.Position.Sub(r.Origin).Dot(dir)/dir.Dot(r.Dir))

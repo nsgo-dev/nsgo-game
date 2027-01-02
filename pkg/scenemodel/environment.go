@@ -471,12 +471,13 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 		switch l.Doc.Kind {
 		case sceneformat.LightDirectional:
 			dl := render3d.DirectionalLight{
-				Direction:  dir,
-				Color:      col,
-				Intensity:  intensity,
-				LightMask:  l.Doc.LightMask,
-				ShadowMask: l.Doc.ShadowMask,
-				Angle:      math3d.DegToRad(l.Doc.Angle),
+				Direction:   dir,
+				Color:       col,
+				Intensity:   intensity,
+				LightMask:   l.Doc.LightMask,
+				SpecularCut: l.Doc.SpecularCut(),
+				ShadowMask:  l.Doc.ShadowMask,
+				Angle:       math3d.DegToRad(l.Doc.Angle),
 			}
 			if l.Doc.Shadows {
 				dirShadow = append(dirShadow, dl)
@@ -489,14 +490,15 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 				proj = projectors[l.Projector]
 			}
 			pl := render3d.PointLight{
-				Position:   wt.Pos,
-				Color:      col,
-				Intensity:  intensity,
-				Range:      l.Doc.Range,
-				LightMask:  l.Doc.LightMask,
-				ShadowMask: l.Doc.ShadowMask,
-				Rotation:   rot,
-				Projector:  proj,
+				Position:    wt.Pos,
+				Color:       col,
+				Intensity:   intensity,
+				Range:       l.Doc.Range,
+				LightMask:   l.Doc.LightMask,
+				SpecularCut: l.Doc.SpecularCut(),
+				ShadowMask:  l.Doc.ShadowMask,
+				Rotation:    rot,
+				Projector:   proj,
 			}
 			castsShadow := l.Doc.Shadows && shadowFade > 0
 			rp := rankedPoint{light: pl, shadow: castsShadow, tile: -1, order: idx, distSq: wt.Pos.Sub(cameraPos).LenSq()}
@@ -524,6 +526,7 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 				InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
 				OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
 				LightMask:      l.Doc.LightMask,
+				SpecularCut:    l.Doc.SpecularCut(),
 				ShadowMask:     l.Doc.ShadowMask,
 				Projector:      proj,
 			}
@@ -716,12 +719,13 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 		switch l.Doc.Kind {
 		case sceneformat.LightDirectional:
 			dl := render3d.DirectionalLight{
-				Direction:  dir,
-				Color:      col,
-				Intensity:  intensity,
-				LightMask:  l.Doc.LightMask,
-				ShadowMask: l.Doc.ShadowMask,
-				Angle:      math3d.DegToRad(l.Doc.Angle),
+				Direction:   dir,
+				Color:       col,
+				Intensity:   intensity,
+				LightMask:   l.Doc.LightMask,
+				SpecularCut: l.Doc.SpecularCut(),
+				ShadowMask:  l.Doc.ShadowMask,
+				Angle:       math3d.DegToRad(l.Doc.Angle),
 			}
 			if l.Doc.Shadows {
 				dirShadow = append(dirShadow, dl)
@@ -734,14 +738,15 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				proj = projectors[l.Projector]
 			}
 			pl := render3d.PointLight{
-				Position:   wt.Pos,
-				Color:      col,
-				Intensity:  intensity,
-				Range:      l.Doc.Range,
-				LightMask:  l.Doc.LightMask,
-				ShadowMask: l.Doc.ShadowMask,
-				Rotation:   rot,
-				Projector:  proj,
+				Position:    wt.Pos,
+				Color:       col,
+				Intensity:   intensity,
+				Range:       l.Doc.Range,
+				LightMask:   l.Doc.LightMask,
+				SpecularCut: l.Doc.SpecularCut(),
+				ShadowMask:  l.Doc.ShadowMask,
+				Rotation:    rot,
+				Projector:   proj,
 			}
 			if l.Doc.Shadows && shadowFade > 0 && ptTileCount < render3d.MaxShadowedPointLights {
 				rig.Point = append(rig.Point, pl)
@@ -772,6 +777,7 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
 				OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
 				LightMask:      l.Doc.LightMask,
+				SpecularCut:    l.Doc.SpecularCut(),
 				ShadowMask:     l.Doc.ShadowMask,
 				Projector:      proj,
 			}
@@ -896,17 +902,18 @@ func areaLightAt(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity 
 		return render3d.AreaLight{}, false
 	}
 	al := render3d.AreaLight{
-		Position:  wt.Pos,
-		Direction: dir,
-		Right:     right,
-		Width:     l.Doc.Size[0] * scaleX,
-		Height:    l.Doc.Size[1] * scaleY,
-		Shape:     areaShape(l.Doc.Shape),
-		TwoSided:  l.Doc.TwoSided,
-		Color:     col,
-		Intensity: intensity,
-		Range:     l.Doc.Range,
-		LightMask: l.Doc.LightMask,
+		Position:    wt.Pos,
+		Direction:   dir,
+		Right:       right,
+		Width:       l.Doc.Size[0] * scaleX,
+		Height:      l.Doc.Size[1] * scaleY,
+		Shape:       areaShape(l.Doc.Shape),
+		TwoSided:    l.Doc.TwoSided,
+		Color:       col,
+		Intensity:   intensity,
+		Range:       l.Doc.Range,
+		LightMask:   l.Doc.LightMask,
+		SpecularCut: l.Doc.SpecularCut(),
 	}
 	if l.Doc.OuterCone != nil {
 		al.ShadowConeAngle = math3d.DegToRad(*l.Doc.OuterCone)
@@ -1118,12 +1125,13 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 		case sceneformat.LightDirectional:
 			if !hasDir {
 				dir = render3d.DirectionalLight{
-					Direction:  fwd,
-					Color:      col,
-					Intensity:  intensity,
-					LightMask:  l.Doc.LightMask,
-					ShadowMask: l.Doc.ShadowMask,
-					Angle:      math3d.DegToRad(l.Doc.Angle),
+					Direction:   fwd,
+					Color:       col,
+					Intensity:   intensity,
+					LightMask:   l.Doc.LightMask,
+					SpecularCut: l.Doc.SpecularCut(),
+					ShadowMask:  l.Doc.ShadowMask,
+					Angle:       math3d.DegToRad(l.Doc.Angle),
 				}
 				hasDir = true
 				settings.dir = l.Doc.Shadow
@@ -1134,12 +1142,13 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 			if ptCount < render3d.MaxShadowedPointLights {
 				points[ptCount] = shadowedPoint{
 					light: render3d.PointLight{
-						Position:   wt.Pos,
-						Color:      col,
-						Intensity:  intensity,
-						Range:      l.Doc.Range,
-						LightMask:  l.Doc.LightMask,
-						ShadowMask: l.Doc.ShadowMask,
+						Position:    wt.Pos,
+						Color:       col,
+						Intensity:   intensity,
+						Range:       l.Doc.Range,
+						LightMask:   l.Doc.LightMask,
+						SpecularCut: l.Doc.SpecularCut(),
+						ShadowMask:  l.Doc.ShadowMask,
 					},
 					settings: l.Doc.Shadow,
 					fade:     shadowFade,
@@ -1161,6 +1170,7 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 						InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
 						OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
 						LightMask:      l.Doc.LightMask,
+						SpecularCut:    l.Doc.SpecularCut(),
 						ShadowMask:     l.Doc.ShadowMask,
 					},
 					settings: l.Doc.Shadow,

@@ -2552,6 +2552,7 @@ func (m *sceneMerger) mergeLight(st *sideTracker, ctx conflictCtx, prefix string
 		Shape:             mergeScalar(m, st, ctx, prefix+".shape", b.Shape, ours.Shape, theirs.Shape),
 		TwoSided:          mergeScalar(m, st, ctx, prefix+".twoSided", b.TwoSided, ours.TwoSided, theirs.TwoSided),
 		Angle:             mergeScalar(m, st, ctx, prefix+".angle", b.Angle, ours.Angle, theirs.Angle),
+		Specular:          mergePtr(m, st, ctx, prefix+".specular", b.Specular, ours.Specular, theirs.Specular),
 		Radius:            mergeScalar(m, st, ctx, prefix+".radius", b.Radius, ours.Radius, theirs.Radius),
 		Spread:            mergePtr(m, st, ctx, prefix+".spread", b.Spread, ours.Spread, theirs.Spread),
 		Portal:            mergeScalar(m, st, ctx, prefix+".portal", b.Portal, ours.Portal, theirs.Portal),
@@ -4939,6 +4940,7 @@ func lightEqual(a, b *LightDoc) bool {
 		a.Angle == b.Angle &&
 		a.Radius == b.Radius &&
 		ptrEqual(a.Spread, b.Spread) &&
+		ptrEqual(a.Specular, b.Specular) &&
 		a.Portal == b.Portal &&
 		a.InnerCone == b.InnerCone &&
 		ptrEqual(a.OuterCone, b.OuterCone) &&

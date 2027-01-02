@@ -293,7 +293,7 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 	lastErr func() error,
 ) (bool, error) {
 	pixels := len(out.Pix)
-	f := rqCameraFeatures{adaptive: opts.AdaptiveError > 0, planned: opts.AdaptiveError <= 0 && opts.SamplePlan != nil, guides: opts.Passes&PassDenoise != 0, shadowView: rt.bvh.shadowFlagged, rayFlags: rt.vis != nil, strays: rt.vis != nil && rt.vis.strays, lens: lens != nil && lens.enabled, linked: rt.links != nil, shadowLinks: rt.links.masksShadows(), sobol: opts.Sampler == CameraSamplerSobol}
+	f := rqCameraFeatures{adaptive: opts.AdaptiveError > 0, planned: opts.AdaptiveError <= 0 && opts.SamplePlan != nil, guides: opts.Passes&PassDenoise != 0, shadowView: rt.bvh.shadowFlagged, rayFlags: rt.vis != nil, strays: rt.vis != nil && rt.vis.strays, lens: lens != nil && lens.enabled, linked: rt.links != nil, shadowLinks: rt.links.masksShadows(), specularCuts: rt.specularCuts, sobol: opts.Sampler == CameraSamplerSobol}
 	if e := rt.environment; e != nil {
 		f.sky, f.portals = true, len(e.portals) > 0
 		f.splitSky = rt.vis != nil && rt.vis.partial&reflectedRays != 0
