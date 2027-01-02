@@ -2,6 +2,7 @@ package lightbake
 
 import (
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -74,6 +75,58 @@ func newLightLinks(scene *Scene) *lightLinks {
 		return nil
 	}
 	return k
+}
+
+// rqLightClasses is how many classes of surfaces the camera shader tells apart by the layers that light them, and as many by those that they cast shadows on: a light carries a bit for each, and one more.
+const rqLightClasses = 31
+
+// rqLinks are the distinct entries of a lightLinks' layers and shadowLayers, each of which is a class to the camera shader.
+type rqLinks struct{ lit, shadow []uint32 }
+
+// classes returns k's classes, or nil when there are more than rqLightClasses of a kind.
+func (k *lightLinks) classes() *rqLinks {
+	c := &rqLinks{}
+	for _, of := range []struct {
+		to   *[]uint32
+		from []uint32
+	}{{&c.lit, k.layers}, {&c.shadow, k.shadowLayers}} {
+		for _, l := range of.from {
+			if slices.Contains(*of.to, l) {
+				continue
+			}
+			if len(*of.to) == rqLightClasses {
+				return nil
+			}
+			*of.to = append(*of.to, l)
+		}
+	}
+	return c
+}
+
+// surface returns the bits of mesh i's two classes.
+func (c *rqLinks) surface(k *lightLinks, i int) (lit, shadow uint32) {
+	return 1 << slices.Index(c.lit, k.layers[i]), 1 << slices.Index(c.shadow, k.shadowLayers[i])
+}
+
+// light returns the bits of the classes that light i lights and, if it does not have every shadow caster block it, of those that do.
+func (c *rqLinks) light(k *lightLinks, i int) (lit, blockers uint32) {
+	for n, l := range c.lit {
+		if k.illuminates(i, l) {
+			lit |= 1 << n
+		}
+	}
+	b := k.blockers(i)
+	if b == 0 {
+		return lit, 0
+	}
+	// A light that nothing blocks has the bit of no class.
+	blockers = 1 << rqLightClasses
+	for n, l := range c.shadow {
+		if b&l != 0 {
+			blockers |= 1 << n
+		}
+	}
+	return lit, blockers
 }
 
 // layer returns the effective light-linking render layer of the mesh with material index mat, or 0 without links.

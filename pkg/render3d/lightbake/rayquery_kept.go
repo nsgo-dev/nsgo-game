@@ -2,6 +2,7 @@ package lightbake
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 
@@ -151,8 +152,11 @@ func (rt *rayTracer) cookieOf(i int, mode rqSceneMode) (*spotCookie, image.Image
 	return rt.spotCookies[i], rt.lights[i].Projector
 }
 
-// relight gives a scene whose geometry is rt's the lights and the sky of rt. It returns false when they need a texture the scene does not have.
+// relight gives a scene whose geometry is rt's the lights and the sky of rt. It returns false when they need a texture or the surfaces' layers, which the scene does not have.
 func (sc *rqScene) relight(rt *rayTracer) (bool, error) {
+	if sc.mode == rqSceneCameraFull && (rt.links != nil) != (sc.links != nil) {
+		return false, nil
+	}
 	cookies := make([]int32, len(rt.lights))
 	for i := range rt.lights {
 		var ok bool
@@ -169,6 +173,14 @@ func (sc *rqScene) relight(rt *rayTracer) (bool, error) {
 // uploadLights fills the buffer of the lights, whose cookies have these indices in the texture table.
 func (sc *rqScene) uploadLights(rt *rayTracer, cookies []int32) error {
 	data := packRQLights(rt.lights, rt.spotCookies, cookies)
+	if sc.links != nil {
+		for i := range rt.lights {
+			lit, blockers := sc.links.light(rt.links, i)
+			at := data[(i+1)*rqLightStride-16:]
+			binary.LittleEndian.PutUint32(at, lit)
+			binary.LittleEndian.PutUint32(at[4:], blockers)
+		}
+	}
 	if len(data) == 0 {
 		data = make([]byte, rqLightStride)
 	}

@@ -362,12 +362,13 @@ func TestCameraGPULinkedLights(t *testing.T) {
 	}
 }
 
-// TestRayQueryLinkedLightsMatchCPU checks that RenderCamera honours the masks when a RayQuery device traces its rays.
+// TestRayQueryLinkedLightsMatchCPU checks that RenderCamera honours the masks when a RayQuery device only traces its rays.
 func TestRayQueryLinkedLightsMatchCPU(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
 	defer sr.Close()
 	scene := gpuLinkScene(true)
-	opts := CameraRenderOptions{Width: 24, Height: 16, Samples: 4, Bounces: 2, Seed: 9}
+	// A device does not trace passes alone, so it gets the CPU's rays.
+	opts := CameraRenderOptions{Width: 24, Height: 16, Samples: 4, Bounces: 2, Seed: 9, Passes: PassNormal}
 	cpu := renderShape(t, scene, frontCamera(), opts)
 	opts.GPUDevice, opts.GPUWaiter = sr.Device(), sr
 	img := renderShape(t, scene, frontCamera(), opts)

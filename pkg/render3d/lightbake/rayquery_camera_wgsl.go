@@ -10,26 +10,28 @@ import (
 
 // rqCameraFeatures are the parts of the camera shader a scene needs. Each becomes a constant of the shader, so a scene pays neither the compile time nor the registers of what it does not use.
 type rqCameraFeatures struct {
-	layered    bool // some material has more than a metallic-roughness base: a coat, transmission, sheen, subsurface, anisotropy, specular inputs, a film or an IOR of its own
-	normalMaps bool
-	triplanar  bool
-	glass      bool
-	alphaTest  bool // some triangle lets rays through where its material says so
-	shadowView bool // shadow rays see other triangles than the paths do
-	rayFlags   bool // some object is hidden from some kinds of rays
-	strays     bool // some emissive surface casts no shadow, so light sampling sees it through what shadow rays pass
-	lens       bool
-	adaptive   bool
-	planned    bool // every pixel has a sample count of its own
-	guides     bool // the film also holds what PassDenoise records
-	sobol      bool // the paths draw from the Sobol sequence
-	sky        bool // light sampling also looks for the sky
-	portals    bool // through portals
-	splitSky   bool // and sees it past other objects from diffuse lobes than from glossy ones
-	clamps     bool // ClampDirect or ClampIndirect
-	filter     bool // FilterGlossy
-	manyRays   bool // the lights, the emissive surfaces and the sky can bring a vertex more rays than rqCamRays
-	moreRays   bool // and more than rqCamManyRays
+	layered     bool // some material has more than a metallic-roughness base: a coat, transmission, sheen, subsurface, anisotropy, specular inputs, a film or an IOR of its own
+	normalMaps  bool
+	triplanar   bool
+	glass       bool
+	alphaTest   bool // some triangle lets rays through where its material says so
+	shadowView  bool // shadow rays see other triangles than the paths do
+	rayFlags    bool // some object is hidden from some kinds of rays
+	strays      bool // some emissive surface casts no shadow, so light sampling sees it through what shadow rays pass
+	lens        bool
+	adaptive    bool
+	planned     bool // every pixel has a sample count of its own
+	linked      bool // some light leaves out some surface (see lightLinks)
+	shadowLinks bool // or some surface does not block some light
+	guides      bool // the film also holds what PassDenoise records
+	sobol       bool // the paths draw from the Sobol sequence
+	sky         bool // light sampling also looks for the sky
+	portals     bool // through portals
+	splitSky    bool // and sees it past other objects from diffuse lobes than from glossy ones
+	clamps      bool // ClampDirect or ClampIndirect
+	filter      bool // FilterGlossy
+	manyRays    bool // the lights, the emissive surfaces and the sky can bring a vertex more rays than rqCamRays
+	moreRays    bool // and more than rqCamManyRays
 }
 
 // anyMaterial is f with the parts that the materials and the number of emissive surfaces of a scene decide on. Triplanar maps and more than rqCamManyRays rays keep shaders of their own: few scenes have them.
@@ -58,6 +60,14 @@ func (f rqCameraFeatures) rays() int {
 	return rqCamRays
 }
 
+// rayVec2s returns how many vec2<u32>s such a ray takes.
+func (f rqCameraFeatures) rayVec2s() int {
+	if f.shadowLinks {
+		return 4
+	}
+	return 3
+}
+
 // rqCamMapBits returns the bits that stand for the maps of these names of rqCamMapNames in a material's record.
 func rqCamMapBits(names ...string) uint32 {
 	var bits uint32
@@ -82,7 +92,7 @@ func (f rqCameraFeatures) wgsl() string {
 		on   bool
 	}{
 		{"LAYERED", f.layered}, {"NORMAL_MAPS", f.normalMaps}, {"TRIPLANAR", f.triplanar}, {"GLASS", f.glass}, {"ALPHA", f.alphaTest},
-		{"SHADOW_VIEW", f.shadowView}, {"RAY_FLAGS", f.rayFlags}, {"STRAYS", f.strays}, {"LENS", f.lens}, {"ADAPTIVE", f.adaptive}, {"PLANNED", f.planned}, {"GUIDES", f.guides},
+		{"SHADOW_VIEW", f.shadowView}, {"RAY_FLAGS", f.rayFlags}, {"STRAYS", f.strays}, {"LENS", f.lens}, {"ADAPTIVE", f.adaptive}, {"PLANNED", f.planned}, {"LIGHT_LINKS", f.linked}, {"SHADOW_LINKS", f.shadowLinks}, {"GUIDES", f.guides},
 		{"ENVIRONMENT", f.sky}, {"PORTALS", f.portals}, {"SPLIT_SKY", f.splitSky}, {"CLAMPS", f.clamps}, {"FILTER_GLOSSY", f.filter}, {"MORE_RAYS", f.moreRays}, {"SUMS_IN_FILM", f.layered && f.normalMaps},
 	} {
 		fmt.Fprintf(&b, "const CAM_%s: bool = %t;\n", c.name, c.on)
@@ -99,7 +109,7 @@ func (f rqCameraFeatures) wgsl() string {
 	}{{"PIXEL", setPixel}, {"LENS", setLens}, {"BSDF", setBSDF}, {"FRESNEL", setFresnel}, {"GLOSSY", setGlossy}, {"EMISSIVE", setEmissive}, {"LIGHT", setLight}, {"ENVIRONMENT", setEnvironment}, {"COVERAGE", setCoverage}} {
 		fmt.Fprintf(&b, "const CAM_SET_%s: u32 = %du;\n", set.name, uint32(set.set))
 	}
-	fmt.Fprintf(&b, "const CAM_RAYS: u32 = %du;\nconst CAM_WORKGROUP_RAYS: u32 = %du;\n", f.rays(), 3*64*f.rays())
+	fmt.Fprintf(&b, "const CAM_RAYS: u32 = %du;\nconst CAM_RAY_VEC2S: u32 = %du;\nconst CAM_WORKGROUP_RAYS: u32 = %du;\n", f.rays(), f.rayVec2s(), f.rayVec2s()*64*f.rays())
 	fmt.Fprintf(&b, "const CAM_SET_NONE: u32 = 0xffffffffu;\n")
 	fmt.Fprintf(&b, "const CAM_SOBOL_VERTICES: u32 = %du;\n", sobolVertices)
 	fmt.Fprintf(&b, "const CAM_MATERIAL_VEC4S: u32 = %du;\n", rqCamMaterialVec4s)
@@ -482,14 +492,22 @@ fn cam_trace(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u3
 	return rayQueryGetCommittedIntersection(&q);
 }
 
-fn cam_occluded(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32) -> bool {
+// cam_occluded reports whether a surface that mask sees hides the ray's end. With blockers, those of a light, only surfaces of these classes do.
+fn cam_occluded(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32, blockers: u32) -> bool {
 	var q: ray_query;
-	rayQueryInitialize(&q, rq_scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_BACK_FACING, mask, t_min, t_max, origin, dir));
+	var flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_BACK_FACING;
+	if (CAM_SHADOW_LINKS && blockers != 0u) {
+		// Every surface is asked for its class, the opaque ones too.
+		flags = flags | RAY_FLAG_FORCE_NO_OPAQUE;
+	}
+	rayQueryInitialize(&q, rq_scene, RayDesc(flags, mask, t_min, t_max, origin, dir));
 	while (rayQueryProceed(&q)) {
-		if (CAM_ALPHA) {
+		if (CAM_ALPHA || CAM_SHADOW_LINKS) {
 			let c = rayQueryGetCandidateIntersection(&q);
 			if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
-				if (cam_stops(c.instance_custom_data + c.primitive_index, c.barycentrics, origin, dir)) {
+				let ti = c.instance_custom_data + c.primitive_index;
+				let blocks = !CAM_SHADOW_LINKS || blockers == 0u || (materials_aux[tris[ti].meta.y * 6u + 5u].w & blockers) != 0u;
+				if (blocks && (!CAM_ALPHA || cam_stops(ti, c.barycentrics, origin, dir))) {
 					rayQueryConfirmIntersection(&q);
 				}
 			}
@@ -1665,17 +1683,73 @@ fn spread_region_area(l: RQLight, at: vec2<f32>, height: f32, half_size: vec2<f3
 	return size.x * size.y;
 }
 
-// cam_lights_along is areaLightsAlong and shapedLightsAlong: the lights of finite size a sampled ray reaches before t_max, weighted against light sampling when bsdf_pdf is the density it was sampled with.
-fn cam_lights_along(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, bsdf_pdf: f32) -> vec3<f32> {
+// cam_light_class is the class of the surface the path last came to, and of the one it left while cam_lights_along looks along its ray.
+var<private> cam_light_class: u32;
+
+// CamLink is linkPath: cam_lights_along reads it to tell which lights with blockers the path's ray sees as light sampling does, past what does not block them.
+struct CamLink {
+	shadow_class: u32,
+	out: vec3<f32>,
+	inside: bool,
+	refracted: bool,
+	past: bool,
+	source: u32,
+	glass: u32,
+}
+
+var<private> cam_link: CamLink;
+
+// cam_link_leave is linkPath.leave.
+fn cam_link_leave(dir: vec3<f32>, bsdf_pdf: f32) {
+	cam_link.refracted = bsdf_pdf == 0.0 && dot(dir, cam_link.out) < 0.0;
+	if (cam_link.refracted) {
+		cam_link.glass = cam_link.glass | cam_link.shadow_class;
+		return;
+	}
+	cam_link.past = bsdf_pdf > 0.0 || !cam_link.inside;
+	cam_link.source = cam_light_class;
+	cam_link.glass = 0u;
+}
+
+// cam_lit_by reports whether a light that lights these classes lights that surface.
+fn cam_lit_by(classes: u32) -> bool {
+	return !CAM_LIGHT_LINKS || (classes & cam_light_class) != 0u;
+}
+
+// cam_light_hidden reports whether one of blockers hides a light at t along a ray that sees from start on.
+fn cam_light_hidden(orig: vec3<f32>, dir: vec3<f32>, start: f32, t: f32, blockers: u32) -> bool {
+	let size = max(abs(orig.x), max(abs(orig.y), abs(orig.z)));
+	return cam_occluded(orig, dir, start, rq_shadow_reach(t, min(size * RQ_RAY_BIAS_SCALE, RQ_MAX_RAY_BIAS)), CAM_MASK_SHADOW, blockers);
+}
+
+// cam_lights_along is areaLightsAlong and shapedLightsAlong: the lights of finite size a sampled ray that sees from start on reaches before seen_to, weighted against light sampling when bsdf_pdf is the density it was sampled with.
+fn cam_lights_along(orig: vec3<f32>, dir: vec3<f32>, start: f32, seen_to: f32, bsdf_pdf: f32) -> vec3<f32> {
 	var total = vec3<f32>(0.0);
 	let n_lights = params.counts.w;
 	for (var i = 0u; i < n_lights; i = i + 1u) {
 		let l = lights[i];
 		let intensity = l.dir_intensity.w;
-		if (intensity <= 0.0) {
+		if (intensity <= 0.0 || !cam_lit_by(l.links.x)) {
 			continue;
 		}
+		// lightsPast: blockers of the light other than what the ray hit may hide it, and the hit may not.
+		var blockers = 0u;
+		var t_max = seen_to;
+		if (CAM_SHADOW_LINKS && l.links.y != 0u && cam_link.past) {
+			blockers = l.links.y;
+			if (cam_link.refracted) {
+				if ((cam_link.glass & blockers) == 0u && (l.links.x & cam_link.source) != 0u) {
+					// lightLinks.carries: light sampling brought it straight through the glass.
+					continue;
+				}
+				blockers = 0u;
+			} else {
+				t_max = 1e20;
+			}
+		}
 		let kind = u32(l.pos_kind.w + 0.5);
+		var t = 0.0;
+		var light = vec3<f32>(0.0);
 		if (kind == 1u || kind == 2u) {
 			let radius = l.spot_area.w;
 			if (!(radius > 0.0)) {
@@ -1691,7 +1765,7 @@ fn cam_lights_along(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, bsdf_pdf: f32) 
 			if (half_sq < 0.0 || (!inside && along <= 0.0)) {
 				continue;
 			}
-			let t = along + select(-sqrt(half_sq), sqrt(half_sq), inside);
+			t = along + select(-sqrt(half_sq), sqrt(half_sq), inside);
 			if (!(t > 0.0) || t >= t_max) {
 				continue;
 			}
@@ -1703,59 +1777,61 @@ fn cam_lights_along(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, bsdf_pdf: f32) 
 			if (bsdf_pdf > 0.0) {
 				w = cam_power_heuristic(bsdf_pdf, 1.0 / (2.0 * RQ_PI * view.one_minus_cos));
 			}
-			total = total + l.color_range.xyz * view.weight * (intensity * w / (RQ_PI * view.radius * view.radius));
-			continue;
-		}
-		if (kind != 3u) {
-			continue;
-		}
-		let w = l.spot_area.z;
-		let h = l.spot_area.w;
-		let ldir = l.dir_intensity.xyz;
-		let cos_emit = -dot(ldir, dir);
-		if (w <= 0.0 || h <= 0.0 || cos_emit <= 1e-6) {
-			continue;
-		}
-		let rel = orig - l.pos_kind.xyz;
-		let height = dot(rel, ldir);
-		let t = height / cos_emit;
-		if (!(t > 0.0) || t >= t_max) {
-			continue;
-		}
-		let right = l.right_shape.xyz;
-		let up = cross(right, ldir);
-		let at = vec2<f32>(dot(rel, right), dot(rel, up));
-		let p = at + vec2<f32>(dot(dir, right), dot(dir, up)) * t;
-		let half_size = vec2<f32>(0.5 * w, 0.5 * h);
-		let is_disk = l.right_shape.w > 0.5;
-		if (is_disk) {
-			let q = p / half_size;
-			if (dot(q, q) > 1.0) {
+			light = l.color_range.xyz * view.weight * (intensity * w / (RQ_PI * view.radius * view.radius));
+		} else if (kind == 3u) {
+			let w = l.spot_area.z;
+			let h = l.spot_area.w;
+			let ldir = l.dir_intensity.xyz;
+			let cos_emit = -dot(ldir, dir);
+			if (w <= 0.0 || h <= 0.0 || cos_emit <= 1e-6) {
 				continue;
 			}
-		} else if (abs(p.x) > half_size.x || abs(p.y) > half_size.y) {
+			let rel = orig - l.pos_kind.xyz;
+			let height = dot(rel, ldir);
+			t = height / cos_emit;
+			if (!(t > 0.0) || t >= t_max) {
+				continue;
+			}
+			let right = l.right_shape.xyz;
+			let up = cross(right, ldir);
+			let at = vec2<f32>(dot(rel, right), dot(rel, up));
+			let p = at + vec2<f32>(dot(dir, right), dot(dir, up)) * t;
+			let half_size = vec2<f32>(0.5 * w, 0.5 * h);
+			let is_disk = l.right_shape.w > 0.5;
+			if (is_disk) {
+				let q = p / half_size;
+				if (dot(q, q) > 1.0) {
+					continue;
+				}
+			} else if (abs(p.x) > half_size.x || abs(p.y) > half_size.y) {
+				continue;
+			}
+			let area = w * h * select(1.0, 0.25 * RQ_PI, is_disk);
+			var region = area;
+			if (l.cookie_meta.z > 0.0) {
+				if (cos_emit < l.cookie_meta.z) {
+					continue;
+				}
+				region = min(area, spread_region_area(l, at, height, half_size));
+				if (!(region > 0.0)) {
+					continue;
+				}
+			}
+			var win = 1.0;
+			if (l.color_range.w > 0.0) {
+				win = range_window(length(vec3<f32>(area_closest(at, half_size, is_disk) - at, height)), l.color_range.w);
+			}
+			var mis_w = 1.0;
+			if (bsdf_pdf > 0.0) {
+				mis_w = cam_power_heuristic(bsdf_pdf, (t * t) / (region * cos_emit));
+			}
+			light = l.color_range.xyz * (intensity / area * win * mis_w);
+		} else {
 			continue;
 		}
-		let area = w * h * select(1.0, 0.25 * RQ_PI, is_disk);
-		var region = area;
-		if (l.cookie_meta.z > 0.0) {
-			if (cos_emit < l.cookie_meta.z) {
-				continue;
-			}
-			region = min(area, spread_region_area(l, at, height, half_size));
-			if (!(region > 0.0)) {
-				continue;
-			}
+		if (!(CAM_SHADOW_LINKS && blockers != 0u && cam_light_hidden(orig, dir, start, t, blockers))) {
+			total = total + light;
 		}
-		var win = 1.0;
-		if (l.color_range.w > 0.0) {
-			win = range_window(length(vec3<f32>(area_closest(at, half_size, is_disk) - at, height)), l.color_range.w);
-		}
-		var mis_w = 1.0;
-		if (bsdf_pdf > 0.0) {
-			mis_w = cam_power_heuristic(bsdf_pdf, (t * t) / (region * cos_emit));
-		}
-		total = total + l.color_range.xyz * (intensity / area * win * mis_w);
 	}
 	return total;
 }
@@ -1873,6 +1949,7 @@ struct CamRay {
 	limit: f32,
 	light: vec3<f32>,
 	flags: u32, // what it sees, and CAM_RAY_*
+	blockers: u32, // the classes of surfaces that can hide its end, 0 for all, with CAM_SHADOW_LINKS
 	share: u32, // how much of light the diffuse, sheen and subsurface lobes of the path's guide surface scatter, packed, with CAM_GUIDES
 }
 
@@ -1880,7 +1957,7 @@ const CAM_RAY_RISES: u32 = 0x100u; // see cam_rises
 const CAM_RAY_OPEN: u32 = 0x200u;  // nothing can hide its end
 const CAM_RAY_SKY: u32 = 0x400u;   // it looks for the sky
 
-// cam_rays are the rays that wait at a path vertex, CAM_RAYS of 24 bytes for each invocation from cam_rays_at on. They are in workgroup memory because a driver tries to keep a private array in registers, and few and packed because the driver keeps the stacks of the rays it traces there too: the more they take, the fewer invocations run at a time.
+// cam_rays are the rays that wait at a path vertex, CAM_RAYS of 24 bytes, or 32 with CAM_SHADOW_LINKS, for each invocation from cam_rays_at on. They are in workgroup memory because a driver tries to keep a private array in registers, and few and packed because the driver keeps the stacks of the rays it traces there too: the more they take, the fewer invocations run at a time.
 var<workgroup> cam_rays: array<vec2<u32>, CAM_WORKGROUP_RAYS>;
 var<private> cam_rays_at: u32;
 
@@ -1890,7 +1967,7 @@ fn cam_outward(v: vec2<f32>) -> vec2<f32> {
 
 // cam_hold_ray puts q at place i of cam_rays: its direction on an octahedron in 2^-23 steps, each half with some of the flags above it, and its light as three numbers of 18 bits with the exponent of the largest.
 fn cam_hold_ray(i: u32, q: CamRay) {
-	let at = cam_rays_at + 3u * i;
+	let at = cam_rays_at + CAM_RAY_VEC2S * i;
 	var o = q.dir.xy / (abs(q.dir.x) + abs(q.dir.y) + abs(q.dir.z));
 	if (q.dir.z < 0.0) {
 		o = cam_outward(o);
@@ -1900,19 +1977,27 @@ fn cam_hold_ray(i: u32, q: CamRay) {
 	let l = min(vec3<u32>(round(q.light * bitcast<f32>((271u - e) << 23u))), vec3<u32>(0x3ffffu));
 	cam_rays[at + 1u] = vec2<u32>(l.x | (l.y << 18u), (l.y >> 14u) | (l.z << 4u) | (e << 22u));
 	cam_rays[at + 2u] = vec2<u32>(bitcast<u32>(q.limit), q.share);
+	if (CAM_SHADOW_LINKS) {
+		cam_rays[at + CAM_RAY_VEC2S - 1u] = vec2<u32>(q.blockers, 0u);
+	}
 }
 
 fn cam_held_ray(i: u32) -> CamRay {
-	let a = cam_rays[cam_rays_at + 3u * i];
-	let b = cam_rays[cam_rays_at + 3u * i + 1u];
-	let c = cam_rays[cam_rays_at + 3u * i + 2u];
+	let at = cam_rays_at + CAM_RAY_VEC2S * i;
+	let a = cam_rays[at];
+	let b = cam_rays[at + 1u];
+	let c = cam_rays[at + 2u];
+	var blockers = 0u;
+	if (CAM_SHADOW_LINKS) {
+		blockers = cam_rays[at + CAM_RAY_VEC2S - 1u].x;
+	}
 	let o = vec2<f32>(a & vec2<u32>(0x1ffffffu)) / 8388608.0 - vec2<f32>(1.0);
 	var dir = vec3<f32>(o, 1.0 - abs(o.x) - abs(o.y));
 	if (dir.z < 0.0) {
 		dir = vec3<f32>(cam_outward(o), dir.z);
 	}
 	let light = vec3<f32>(vec3<u32>(b.x & 0x3ffffu, (b.x >> 18u) | ((b.y & 15u) << 14u), (b.y >> 4u) & 0x3ffffu)) * bitcast<f32>(((b.y >> 22u) - 17u) << 23u);
-	return CamRay(normalize(dir), bitcast<f32>(c.x), light, (a.x >> 25u) | ((a.y >> 25u) << 7u), c.y);
+	return CamRay(normalize(dir), bitcast<f32>(c.x), light, (a.x >> 25u) | ((a.y >> 25u) << 7u), blockers, c.y);
 }
 
 // CamPath is how the path arrives at a vertex.
@@ -1944,7 +2029,7 @@ fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_p
 		var set = CAM_SET_BSDF;
 		var draws = 3u;
 		if (i < n_lights) {
-			if (lights[i].dir_intensity.w <= 0.0) {
+			if (lights[i].dir_intensity.w <= 0.0 || !cam_lit_by(lights[i].links.x)) {
 				continue;
 			}
 			kind = u32(lights[i].pos_kind.w + 0.5);
@@ -2043,6 +2128,9 @@ fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_p
 		ray.dir = c.dir;
 		ray.limit = c.limit;
 		ray.flags = CAM_MASK_SHADOW;
+		if (CAM_SHADOW_LINKS && i < n_lights) {
+			ray.blockers = lights[i].links.y;
+		}
 		if (c.open) {
 			ray.flags = ray.flags | CAM_RAY_OPEN;
 		} else if (cam_rises(s, c.dir)) {
@@ -2125,7 +2213,7 @@ fn cam_trace_rays(pos: vec3<f32>, fn_v: vec3<f32>, bias: f32, tri: u32, bary: ve
 		}
 		var hidden = !ray.ok;
 		if (ray.ok && (lifts || (q.flags & CAM_RAY_OPEN) == 0u)) {
-			hidden = cam_occluded(ray.orig, ray.dir, ray.start, ray.limit, mask);
+			hidden = cam_occluded(ray.orig, ray.dir, ray.start, ray.limit, mask, select(q.blockers, 0u, lifts));
 		}
 		if (lifts) {
 			edge.way = select(1, -1, hidden);
@@ -2255,7 +2343,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 	if (gid.x >= tile.z || gid.y >= tile.w) {
 		return;
 	}
-	cam_rays_at = 3u * CAM_RAYS * (8u * (gid.y & 7u) + (gid.x & 7u));
+	cam_rays_at = CAM_RAY_VEC2S * CAM_RAYS * (8u * (gid.y & 7u) + (gid.x & 7u));
 	let fw = work[CAM_WORK_IMAGE].x;
 	let fh = work[CAM_WORK_IMAGE].y;
 	let pixel = (tile.y + gid.y) * u32(fw + 0.5) + tile.x + gid.x;
@@ -2370,6 +2458,10 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			start = 0.0;
 			alive = true;
 			cam_filter_start();
+			if (CAM_SHADOW_LINKS) {
+				cam_link.past = false;
+				cam_link.glass = 0u;
+			}
 			if (CAM_GUIDES) {
 				guided = false;
 				guide_share = cam_pack(vec3<f32>(1.0));
@@ -2396,7 +2488,10 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 				found = cam_emitters_along(orig, dir, start, bsdf_pdf);
 				emitters_found = true;
 			}
-			var c = found.light + cam_lights_along(orig, dir, found.reach, bsdf_pdf);
+			if (CAM_SHADOW_LINKS) {
+				cam_link_leave(dir, bsdf_pdf);
+			}
+			var c = found.light + cam_lights_along(orig, dir, start, found.reach, bsdf_pdf);
 			c = cam_limit(throughput * c, depth > 1u, diffused);
 			radiance = radiance + c;
 			if (CAM_GUIDES && guided) {
@@ -2429,6 +2524,14 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			continue;
 		}
 		let em = cam_material(tri.meta.y);
+		if (CAM_LIGHT_LINKS) {
+			cam_light_class = materials_aux[tri.meta.y * 6u + 5u].z;
+		}
+		if (CAM_SHADOW_LINKS) {
+			cam_link.shadow_class = materials_aux[tri.meta.y * 6u + 5u].w;
+			cam_link.out = tri.fn_v2.xyz * -sign(dot(tri.fn_v2.xyz, dir));
+			cam_link.inside = CAM_GLASS && dot(tri.fn_v2.xyz, dir) > 0.0 && (materials_aux[em].w & 17u) == 16u;
+		}
 		if (!again) {
 			orig = orig + dir * hit_at.z;
 		}
@@ -2608,7 +2711,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let brought = cam_trace_rays(pos, vx.fn_v, vx.bias, hit_tri, hit_at.xy, gathered.count, goes_on, own);
 		if (more) {
 			// The next turn shades the same hit again and goes on with the lights after these.
-			cam_hold_ray(0u, CamRay(vec3<f32>(0.0, 0.0, 1.0), 0.0, brought.direct, CAM_RAY_OPEN, cam_pack(cam_share(brought.direct_diffuse, brought.direct))));
+			cam_hold_ray(0u, CamRay(vec3<f32>(0.0, 0.0, 1.0), 0.0, brought.direct, CAM_RAY_OPEN, 0u, cam_pack(cam_share(brought.direct_diffuse, brought.direct))));
 			alive = true;
 			continue;
 		}

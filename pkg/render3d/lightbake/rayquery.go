@@ -30,7 +30,7 @@ const (
 
 	rqParamsSize           = 10 * 16 // 10 vec4s (160 bytes)
 	rqTriStride            = 8 * 16  // 8 vec4s (128 bytes)
-	rqLightStride          = 9 * 16  // 9 vec4<f32>s (144 bytes)
+	rqLightStride          = 10 * 16 // 10 vec4<f32>s (160 bytes)
 	rqEmissiveStride       = 1 * 16  // 1 vec4<f32> (16 bytes)
 	rqTexelWorkStride      = 4 * 16  // 4 vec4<f32>s (64 bytes)
 	rqProbeWorkStride      = 1 * 16  // 1 vec4<f32> (16 bytes)
@@ -402,7 +402,8 @@ type rqScene struct {
 	numLights            uint32
 	numEmissives         uint32
 	invTotalEmissiveFlux float32
-	hasAlphaMasks        bool // some triangle lets rays through where its material says so
+	links                *rqLinks // of rqSceneCameraFull, where some light's mask leaves out a surface
+	hasAlphaMasks        bool     // some triangle lets rays through where its material says so
 	skyCubeSize          uint32
 	environment          rqEnvironment
 
@@ -519,6 +520,9 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		return dst
 	}
 
+	if mode == rqSceneCameraFull && rt.links != nil {
+		sc.links = rt.links.classes()
+	}
 	for mi := range rt.materials {
 		baseTexIdx[mi] = -1
 		emissiveTexIdx[mi] = -1
@@ -614,7 +618,11 @@ func buildRayQuerySceneWithMode(dev *gpu.Device, wait func(), lastErr func() err
 		)
 		matAuxBytes = appendU32(matAuxBytes, baseU32, emU32, samplerBits, matFlags)
 		matAuxBytes = appendF32(matAuxBytes, baseCol.X, baseCol.Y, baseCol.Z, metallicRaw)
-		matAuxBytes = appendU32(matAuxBytes, math.Float32bits(roughness), math.Float32bits(occStrength), rqNoneU32, rqNoneU32)
+		var lit, shadow uint32
+		if sc.links != nil {
+			lit, shadow = sc.links.surface(rt.links, mi)
+		}
+		matAuxBytes = appendU32(matAuxBytes, math.Float32bits(roughness), math.Float32bits(occStrength), lit, shadow)
 	}
 
 	if mode == rqSceneCameraFull {
@@ -1087,6 +1095,7 @@ func packRQLights(lights []StaticLight, cookies []*spotCookie, cookieTexIdx []in
 			cookieRY[0], cookieRY[1], cookieRY[2], cookieRY[3],
 			cookieRW[0], cookieRW[1], cookieRW[2], cookieRW[3],
 			cookieMeta, spreadTan, spreadCos, 0,
+			0, 0, 0, 0, // links, which uploadLights fills in
 		)
 	}
 	return out
@@ -1308,6 +1317,7 @@ struct RQLight {
 	cookie_ry: vec4<f32>,     // spot cookie VP row 1
 	cookie_rw: vec4<f32>,     // spot cookie VP row 3
 	cookie_meta: vec4<f32>,   // x: -2=none, -1=frustum white, >=0=tex_idx; y, z: tangent and cosine of a narrowed area light's half spread (z=0: not narrowed)
+	links: vec4<u32>,         // the classes of surfaces the light lights, a bit each, and those that block it, 0 for all that cast shadows (see rqLinks)
 }
 
 @group(0) @binding(0) var rq_scene: acceleration_structure;

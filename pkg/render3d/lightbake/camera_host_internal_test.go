@@ -88,10 +88,6 @@ func TestCameraFallbackNamesItsObject(t *testing.T) {
 	defer sr.Close()
 	opts := CameraRenderOptions{Width: 4, Height: 3, Samples: 1, Bounces: 1, GPUDevice: sr.Device(), GPUWaiter: sr, HardwareWholePaths: true}
 	for want, change := range map[CameraFallback]func(*Scene, *CameraRenderOptions){
-		{Reason: "light linking", Feature: "light linking", Object: "second"}: func(s *Scene, _ *CameraRenderOptions) {
-			s.Meshes[1].Layer = 2
-			s.Lights = append(s.Lights, StaticLight{Kind: LightPoint, Color: math3d.Vec3One(), Intensity: 1, Range: 10, LightMask: 1})
-		},
 		{Reason: "transmissive shadows", Feature: "transmissive shadows", Object: "second"}: func(s *Scene, o *CameraRenderOptions) {
 			s.Meshes[1].Material.Transmission = 1
 			o.TransmissiveShadows = true

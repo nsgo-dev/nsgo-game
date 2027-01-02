@@ -116,8 +116,8 @@ func (rt *rayTracer) rayQueryCameraFallback(opts CameraRenderOptions, lens *came
 		return of("holdout or shadow catcher", func(m *StaticMesh) bool { return m.rays.Holdout || m.rays.ShadowCatcher })
 	case rt.paths != nil && (rt.paths.limited || rt.paths.noReflective || rt.paths.noRefractive):
 		return whole("bounce limits by kind or caustic switches")
-	case rt.links != nil:
-		return at(rt.links.leftOut(), whole("light linking"))
+	case rt.links != nil && rt.links.classes() == nil:
+		return whole("light linking of more than 31 layers")
 	case rt.bvh.curves != nil:
 		return whole("hair curves")
 	}
@@ -167,16 +167,4 @@ func (rt *rayTracer) rayQueryCameraFallback(opts CameraRenderOptions, lens *came
 		}
 	}
 	return CameraFallback{}
-}
-
-// leftOut returns the index of the first mesh that some light's mask leaves out, or -1 when only furs are.
-func (k *lightLinks) leftOut() int {
-	for i := range k.layers {
-		for j := range k.lights {
-			if l := &k.lights[j]; l.lit&k.layers[i] == 0 || l.blockers != 0 && l.blockers&k.shadowLayers[i] == 0 {
-				return i
-			}
-		}
-	}
-	return -1
 }

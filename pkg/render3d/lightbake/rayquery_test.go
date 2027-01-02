@@ -174,7 +174,7 @@ func TestRayQueryCameraShaderHasOneCopy(t *testing.T) {
 	inline("render_camera_full")
 	for name, most := range map[string]int{
 		"cam_eval_cos": 1, "cam_pdf": 1, "cam_scatter": 1, "cam_shade": 1, "cam_read_maps": 1, "cam_emissive_toward": 1,
-		"rayQueryInitialize": 3,
+		"rayQueryInitialize": 4, // the fourth only runs for lights with a shadow mask
 	} {
 		if n := copies[name]; n == 0 || n > most {
 			t.Errorf("%s is in the shader %d times, want 1 to %d", name, n, most)
