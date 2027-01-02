@@ -116,6 +116,8 @@ type CameraRenderOptions struct {
 	CullCamera bool
 	// AnyMaterial traces on a ray-query device with a shader that can shade every material, where a scene otherwise gets one with only the parts it needs. Scenes of unlike materials then share their shaders, which a driver can take seconds to compile, and each is traced a little slower. The image differs by rounding at most. It changes nothing without such a device.
 	AnyMaterial bool
+	// OnHost hears of a render that traces on the CPU: before its first ray, which is when it is known that a device with HardwareWholePaths does not trace the scene and why, about once a second while it runs, and at its end. A render on a device, one that sends a device its rays and a [CameraScene.Prepare] do not call it. Calls come from the render's goroutines, one at a time, and the render waits for each. It does not change the image.
+	OnHost func(CameraHostProgress)
 }
 
 func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {
@@ -231,7 +233,9 @@ type CameraImage struct {
 	HardwareLightSamples uint64
 	// FallbackReason explains why a render given a ray-query device (GPUDevice, or Hardware with HardwareRayQuery) did not trace whole paths on it, and is empty when it did, when none was given, and with HardwareWholePaths when the scene has nothing but its sky. Such a render shades on the CPU, and traces its rays there too with HardwareWholePaths.
 	FallbackReason string
-	Width, Height  int
+	// Fallback is FallbackReason in parts, with the scene object behind it.
+	Fallback      CameraFallback
+	Width, Height int
 	// Pix holds linear RGB radiance per pixel in row-major order, top row first.
 	Pix []math3d.Vec3
 	// Alpha holds the coverage of each pixel, in the order of Pix, when a drawn object is a holdout or a shadow catcher or CameraRenderOptions.Panorama is a fisheye or mirror ball, whose image is a circle, and is nil otherwise. Pix is then premultiplied by it, so an image is composited as Pix + (1 - Alpha) * background: holdouts, the sky behind the scene and the area outside the image circle are 0, and a shadow catcher is black with the share of its light that the other objects take away.
@@ -242,6 +246,11 @@ type CameraImage struct {
 	Passes *CameraPassImages
 	// Displacement reports the dicing of displaced meshes.
 	Displacement DisplacementStats
+}
+
+// fellBack records why the render is not traced on the device it was given.
+func (img *CameraImage) fellBack(why CameraFallback) {
+	img.Fallback, img.FallbackReason = why, why.Reason
 }
 
 // At returns the linear radiance of pixel (x, y), with (0, 0) at the top left.
@@ -522,6 +531,7 @@ func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOption
 		viewMatrix:              viewMat,
 		hasViewMatrix:           true,
 		media:                   media,
+		scene:                   scene,
 		fog:                     newCameraFog(scene.fog, cam),
 		motion:                  newTracerMotion(scene.motion, tris, bvh),
 	}
@@ -566,12 +576,14 @@ func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOption
 			return nil, nil
 		}
 	} else if wholePaths {
-		if out.FallbackReason = rt.rayQueryCameraFallbackReason(opts, &lens); out.FallbackReason == "" {
-			out.FallbackReason = "the GPU has no ray queries or compute shaders"
+		if out.fellBack(rt.rayQueryCameraFallback(opts, &lens)); out.FallbackReason == "" {
+			const lacks = "the GPU has no ray queries or compute shaders"
+			out.fellBack(CameraFallback{Reason: lacks, Feature: lacks})
 		}
 	} else if opts.Hardware != nil {
 		return out, rt.renderHardware(out, invVP, opts, &lens)
 	}
+	progress := newHostProgress(opts.OnHost, out.Fallback, w*h)
 	rt.readyHost()
 	tilesX := (w + cameraTileSize - 1) / cameraTileSize
 	tilesY := (h + cameraTileSize - 1) / cameraTileSize
@@ -595,6 +607,7 @@ func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOption
 					for x := x0; x < min(x0+cameraTileSize, w); x++ {
 						out.Pix[y*w+x] = rt.renderPixel(invVP, x, y, opts, &lens, nil)
 					}
+					progress.add(min(x0+cameraTileSize, w) - x0)
 				}
 			}
 		}()

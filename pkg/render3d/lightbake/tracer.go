@@ -1116,6 +1116,8 @@ type rayTracer struct {
 	// passes holds the passes RenderCamera records, nil for none, and rec records them for the goroutine this copy of the tracer belongs to; see recording.
 	passes *passFilm
 	rec    *passPixel
+	// scene is what RenderCamera renders, for the names of its objects; nil in a bake.
+	scene *Scene
 	// links holds RenderCamera's light and shadow linking, nil when no light's mask leaves out a mesh.
 	links *lightLinks
 	// lightTree accelerates many-light sampling in RenderCamera when local light count exceeds lightTreeThreshold; nil for small scenes.

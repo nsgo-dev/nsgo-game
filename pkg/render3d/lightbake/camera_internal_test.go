@@ -3,6 +3,7 @@ package lightbake
 import (
 	"image/color"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -205,7 +206,7 @@ func TestCameraRenderOptionsNormalized(t *testing.T) {
 		t.Fatalf("defaults = %+v", got)
 	}
 	explicit := CameraRenderOptions{Width: 3, Height: 2, Samples: 5, Bounces: 7, Seed: 9, Workers: 2}
-	if got, err := explicit.normalized(); err != nil || got != explicit {
+	if got, err := explicit.normalized(); err != nil || !reflect.DeepEqual(got, explicit) {
 		t.Fatalf("explicit options changed to %+v (err %v)", got, err)
 	}
 	if got, err := (CameraRenderOptions{Width: 1, Height: 1, Bounces: 5, DirectOnly: true}).normalized(); err != nil || got.Bounces != 0 {

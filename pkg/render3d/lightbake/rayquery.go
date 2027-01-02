@@ -3311,19 +3311,20 @@ func (rt *rayTracer) renderCameraRayQuery(
 			rt.device.closeScenes()
 		}
 	}()
-	out.FallbackReason = rt.rayQueryCameraFallbackReason(opts, lens)
+	out.fellBack(rt.rayQueryCameraFallback(opts, lens))
 	if out.FallbackReason == "" {
 		used, err := rt.renderCameraFullRayQuery(out, inv, opts, lens, dev, wait, lastErr)
 		switch {
 		case err != nil && opts.HardwareWholePaths:
 			// The CPU can still draw the scene that this driver cannot compile or run the shader for.
-			out.FallbackReason = "the GPU failed: " + err.Error()
+			out.fellBack(CameraFallback{Reason: "the GPU failed: " + err.Error(), Feature: "the GPU failed: " + err.Error()})
 			out.HardwareReadbacks = 0
 			rt.device.closeScenes()
 		case err != nil || used:
 			return used, err
 		default:
-			out.FallbackReason = "the scene does not fit the GPU's storage buffers"
+			const large = "the scene does not fit the GPU's storage buffers"
+			out.fellBack(CameraFallback{Reason: large, Feature: large})
 		}
 	}
 	if rt.device.preparing {

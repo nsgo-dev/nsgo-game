@@ -248,72 +248,9 @@ func (rt *rayTracer) appendCameraTriangle(dst []byte, t *bvhTriangle) ([]byte, u
 	return dst, bits
 }
 
-// rayQueryCameraFallbackReason returns why RenderCamera cannot trace whole paths on a ray-query device, or an empty string when it can.
+// rayQueryCameraFallbackReason returns the reason of rayQueryCameraFallback, or an empty string when RenderCamera can trace whole paths on a ray-query device.
 func (rt *rayTracer) rayQueryCameraFallbackReason(opts CameraRenderOptions, lens *cameraLens) string {
-	switch {
-	case rt == nil || len(rt.tris) == 0:
-		return "no geometry"
-	case opts.Passes&^PassDenoise != 0 || len(opts.lightGroups()) > 0:
-		return "camera passes or light groups"
-	case rt.guide != nil:
-		return "path guiding"
-	case rt.fog != nil:
-		return "fog"
-	case rt.media != nil:
-		return "volumes"
-	case rt.motion != nil:
-		return "motion blur"
-	case opts.Panorama.Kind != PanoramaNone || (lens != nil && lens.panorama != nil):
-		return "panorama"
-	case rt.pixelFilter != nil:
-		return "non-box pixel filter"
-	case opts.TransparentBounces > 0 && rt.bvh.alpha != nil:
-		return "transparent bounce limit"
-	case rt.causticMap != nil:
-		return "caustics"
-	case rt.transmissiveShadows && rt.hasTransmissive:
-		return "transmissive shadows"
-	case rt.hasRandomWalkSubsurface:
-		return "random-walk subsurface"
-	case rt.vis != nil && (rt.vis.film || rt.vis.with != nil):
-		return "holdout or shadow catcher"
-	case rt.paths != nil && (rt.paths.limited || rt.paths.noReflective || rt.paths.noRefractive):
-		return "bounce limits by kind or caustic switches"
-	case rt.links != nil:
-		return "light linking"
-	case rt.bvh.curves != nil:
-		return "hair curves"
-	}
-	for i, sc := range rt.spotCookies {
-		if sc != nil && sc.point {
-			return fmt.Sprintf("light %d: point projector cookie", i)
-		}
-	}
-	for i := range rt.materials {
-		m := &rt.materials[i]
-		cm := rt.mapsFor(i)
-		switch {
-		case m.isEffect() || m.overlay || m.strand:
-			return fmt.Sprintf("material %d: effect blend, overlay or strand", i)
-		case m.ShaderGraph != nil:
-			return fmt.Sprintf("material %d: shader graph", i)
-		case m.Dispersion != 0 && m.Transmission > 0:
-			return fmt.Sprintf("material %d: dispersion", i)
-		case m.BevelRadius > 0 || m.occludesBase():
-			return fmt.Sprintf("material %d: bevel or material AO", i)
-		case cm != nil && (cm.terrain != nil || len(cm.decals) > 0):
-			return fmt.Sprintf("material %d: terrain or decals", i)
-		}
-	}
-	if rt.vis != nil {
-		for i := range rt.tris {
-			t := &rt.tris[i]
-			if m := &rt.materials[t.matIdx]; t.hidden&scenemodel.RayPaths != 0 && m.Emissive != (math3d.Vec3{}) && !m.Unlit {
-				return fmt.Sprintf("material %d: emissive and hidden from some rays", t.matIdx)
-			}
-		}
-	}
-	return ""
+	return rt.rayQueryCameraFallback(opts, lens).Reason
 }
 
 // cameraMask returns which of the camera shader's rays see t.
