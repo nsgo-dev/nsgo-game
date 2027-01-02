@@ -186,3 +186,66 @@ func TestPreparedCameraOnDevice(t *testing.T) {
 		})
 	}
 }
+
+// TestAnyMaterialOnDevice checks that with AnyMaterial plain, textured, coated and glass balls are traced with one shader, and that it renders what the shaders made for each do but for rounding.
+func TestAnyMaterialOnDevice(t *testing.T) {
+	textured := texturedRow(t, 2, 6, 8)
+	with := func(edit func(*scenemodel.Material)) *scenemodel.Built {
+		b := *textured
+		b.Drawables = slices.Clone(b.Drawables)
+		for i, d := range b.Drawables {
+			c := *d
+			c.Parts = slices.Clone(c.Parts)
+			for j := range c.Parts {
+				edit(&c.Parts[j].Material)
+			}
+			b.Drawables[i] = &c
+		}
+		return &b
+	}
+	scenes := map[string]*scenemodel.Built{
+		"textured": textured,
+		"plain":    with(func(m *scenemodel.Material) { m.BaseColorTexture, m.MetallicRoughnessTexture = nil, nil }),
+		"coated":   with(func(m *scenemodel.Material) { m.Clearcoat = 1 }),
+		"glass":    with(func(m *scenemodel.Material) { m.Transmission = 1 }),
+	}
+	cam := camerasAround(1)[0]
+	for name, use := range parityDevices(t) {
+		t.Run(name, func(t *testing.T) {
+			scene, err := PrepareCameraScene(textured)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer scene.Close()
+			opts := CameraRenderOptions{Width: 12, Height: 8, Samples: 4, Bounces: 3, Seed: 3, EnvironmentSampling: true, HardwareWholePaths: true}
+			use(&opts)
+			for look, built := range scenes {
+				want, err := RenderCamera(built, cam, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := scene.Update(built); err != nil {
+					t.Fatal(err)
+				}
+				shared := opts
+				shared.AnyMaterial = true
+				got, err := scene.Render(cam, shared)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.FallbackReason != "" {
+					t.Fatalf("%s: falls back: %s", look, got.FallbackReason)
+				}
+				for i, c := range got.Pix {
+					if d := c.Sub(want.Pix[i]).Len(); !(d <= 1e-3*(1+want.Pix[i].Len())) {
+						t.Errorf("%s: pixel %d is %v, and %v with the shader of its own", look, i, c, want.Pix[i])
+						break
+					}
+				}
+			}
+			if n := len(scene.kept.device.pipelines); n != 1 {
+				t.Errorf("the device has %d shaders for %d looks, want 1", n, len(scenes))
+			}
+		})
+	}
+}

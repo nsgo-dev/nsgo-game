@@ -114,6 +114,8 @@ type CameraRenderOptions struct {
 	IgnoreCulling bool
 	// CullCamera, with IgnoreCulling, keeps what the camera sees culled: its own rays, straight through blended and masked surfaces included, pass the back faces of single-sided materials, as the rasterizer draws them, while those faces still stop and reflect the light of every other ray. Layers of open single-sided surfaces, such as shells of fur, then shade each other as in a shadow map. Without IgnoreCulling it changes nothing.
 	CullCamera bool
+	// AnyMaterial traces on a ray-query device with a shader that can shade every material, where a scene otherwise gets one with only the parts it needs. Scenes of unlike materials then share their shaders, which a driver can take seconds to compile, and each is traced a little slower. The image differs by rounding at most. It changes nothing without such a device.
+	AnyMaterial bool
 }
 
 func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {

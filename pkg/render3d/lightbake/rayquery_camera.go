@@ -401,6 +401,9 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 		rays++
 	}
 	f.manyRays, f.moreRays = rays > rqCamRays, rays > rqCamManyRays
+	if opts.AnyMaterial {
+		f = f.anyMaterial()
+	}
 
 	pipe, err := rt.device.pipeline(rqPipelineKey{mode: rqSceneCameraFull, features: f})
 	if err != nil {

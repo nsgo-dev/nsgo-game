@@ -32,6 +32,12 @@ type rqCameraFeatures struct {
 	moreRays   bool // and more than rqCamManyRays
 }
 
+// anyMaterial is f with the parts that the materials and the number of emissive surfaces of a scene decide on. Triplanar maps and more than rqCamManyRays rays keep shaders of their own: few scenes have them.
+func (f rqCameraFeatures) anyMaterial() rqCameraFeatures {
+	f.layered, f.normalMaps, f.glass, f.alphaTest, f.manyRays = true, true, true, true, true
+	return f
+}
+
 // filmStride is the bytes a pixel takes in the film: its sum, what adaptive sampling keeps, and the guides last.
 func (f rqCameraFeatures) filmStride() int {
 	n := 1
