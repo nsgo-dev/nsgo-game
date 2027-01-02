@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"hash/maphash"
 	"image"
-	"image/png"
 	"io"
 	"maps"
 	"math"
@@ -587,9 +586,11 @@ type glbExporter struct {
 	matCopies    map[uint32][]exportMaterialCopy
 	imgPtrCache  map[*Texture]int
 	imgHashCache map[exportImgKey]int
-	samplerCache map[exportSamplerKey]int
-	texCache     map[exportTexKey]int
-	skinCache    map[*Skin]int
+	// encodedImages are the images of the textures encodeImages prepared.
+	encodedImages map[*Texture]exportImage
+	samplerCache  map[exportSamplerKey]int
+	texCache      map[exportTexKey]int
+	skinCache     map[*Skin]int
 	// lodSkins maps a drawable's skin and the joint subset of a coarser level (PartLOD.SkinJoints) to the skin written for that level.
 	lodSkins     map[lodSkinKey]*Skin
 	roughMRCache map[*Texture]*Texture
@@ -776,6 +777,7 @@ func (e *glbExporter) build() error {
 	if err != nil {
 		return err
 	}
+	e.encodeImages()
 	if e.opts.Flatten {
 		for _, r := range roots {
 			start := len(e.rootNodes)
@@ -5035,56 +5037,28 @@ func (e *glbExporter) exportImage(tex *Texture) (int, string, error) {
 	if idx, ok := e.imgPtrCache[tex]; ok {
 		return idx, e.images[idx].MimeType, nil
 	}
-	if raw, mime, ok := exportableEncodedImage(tex); ok {
-		key := exportImgKey{mime: mime, hash: sha256.Sum256(raw)}
-		if idx, ok := e.imgHashCache[key]; ok {
-			e.imgPtrCache[tex] = idx
-			return idx, mime, nil
-		}
-		// Per glTF 2.0 spec, bufferViews used for images must omit target.
-		bv := e.addBufferView(raw, 0)
-		idx := len(e.images)
-		e.images = append(e.images, exportGLTFImage{
-			Name:       textureExportName(tex),
-			BufferView: bv,
-			MimeType:   mime,
-		})
+	img, ok := e.encodedImages[tex]
+	if !ok {
+		img = encodeExportImage(tex)
+	}
+	if img.err != nil {
+		return -1, "", img.err
+	}
+	if idx, ok := e.imgHashCache[img.key]; ok {
 		e.imgPtrCache[tex] = idx
-		e.imgHashCache[key] = idx
-		return idx, mime, nil
-	}
-	// Normalize through PixelBufferFromImageRGBA8 so PNG encoding matches the exact straight-alpha RGBA8 pixels Renderer uploads to the GPU (including JPEG and non-zero-origin sub-images).
-	pb, err := render3d.PixelBufferFromImageRGBA8(tex.Image)
-	if err != nil {
-		return -1, "", err
-	}
-	nrgba := &image.NRGBA{
-		Pix:    pb.Pixels,
-		Stride: pb.Stride,
-		Rect:   image.Rect(0, 0, pb.Width, pb.Height),
-	}
-	var pngBuf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
-	if err := enc.Encode(&pngBuf, nrgba); err != nil {
-		return -1, "", fmt.Errorf("encode PNG: %w", err)
-	}
-	pngBytes := pngBuf.Bytes()
-	key := exportImgKey{mime: "image/png", hash: sha256.Sum256(pngBytes)}
-	if idx, ok := e.imgHashCache[key]; ok {
-		e.imgPtrCache[tex] = idx
-		return idx, "image/png", nil
+		return idx, img.key.mime, nil
 	}
 	// Per glTF 2.0 spec, bufferViews used for images must omit target.
-	bv := e.addBufferView(pngBytes, 0)
+	bv := e.addBufferView(img.bytes, 0)
 	idx := len(e.images)
 	e.images = append(e.images, exportGLTFImage{
 		Name:       textureExportName(tex),
 		BufferView: bv,
-		MimeType:   "image/png",
+		MimeType:   img.key.mime,
 	})
 	e.imgPtrCache[tex] = idx
-	e.imgHashCache[key] = idx
-	return idx, "image/png", nil
+	e.imgHashCache[img.key] = idx
+	return idx, img.key.mime, nil
 }
 
 func (e *glbExporter) exportSampler(opts render3d.SamplerOptions, mipmaps bool) int {
