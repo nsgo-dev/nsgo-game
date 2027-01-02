@@ -143,10 +143,10 @@ type usdzExporter struct {
 	minTimeCode    float64
 	maxTimeCode    float64
 
-	matCache      map[uint32]string // MaterialID -> full USD path (/Scene/Materials/...)
-	matOrder      []uint32
+	matCache      map[exportMaterialKey]string // material -> full USD path (/Scene/Materials/...)
+	matOrder      []exportMaterialKey
 	matNames      map[string]bool
-	matUSDA       map[uint32]string
+	matUSDA       map[exportMaterialKey]string
 	texPtrCache   map[*Texture]string
 	texHashCache  map[[32]byte]string
 	texEntries    []usdzTextureEntry
@@ -178,9 +178,9 @@ func newUSDZExporter(b *Built, opts USDZExportOptions) *usdzExporter {
 		animatedNodes:  make(map[*scene3d.Node]bool),
 		animatedNames:  make(map[string]bool),
 		nodeAnim:       make(map[*scene3d.Node]*usdzAnimData),
-		matCache:       make(map[uint32]string),
+		matCache:       make(map[exportMaterialKey]string),
 		matNames:       make(map[string]bool),
-		matUSDA:        make(map[uint32]string),
+		matUSDA:        make(map[exportMaterialKey]string),
 		texPtrCache:    make(map[*Texture]string),
 		texHashCache:   make(map[[32]byte]string),
 		exportedNodes:  make(map[*scene3d.Node]bool),
@@ -557,7 +557,7 @@ func (e *usdzExporter) visitHierarchical(w *strings.Builder, n *scene3d.Node, in
 	// and can host children), preserving 1-to-1 node count on round-trip.
 	if drawable != nil && len(drawable.Parts) == 1 && drawable.Instances == nil {
 		p := &drawable.Parts[0]
-		matPath, err := e.exportMaterial(p)
+		matPath, err := e.exportMaterial(drawable.Node, p)
 		if err != nil {
 			return fmt.Errorf("scenemodel: object %q part 0: %w", drawable.Object, err)
 		}
@@ -592,7 +592,7 @@ func (e *usdzExporter) visitHierarchical(w *strings.Builder, n *scene3d.Node, in
 	} else if drawable != nil {
 		for pi := range drawable.Parts {
 			p := &drawable.Parts[pi]
-			matPath, err := e.exportMaterial(p)
+			matPath, err := e.exportMaterial(drawable.Node, p)
 			if err != nil {
 				return fmt.Errorf("scenemodel: object %q part %d: %w", drawable.Object, pi, err)
 			}
@@ -630,7 +630,7 @@ func (e *usdzExporter) visitFlattened(w *strings.Builder, n *scene3d.Node, rootN
 		pad := "    "
 		if len(d.Parts) == 1 && d.Instances == nil {
 			p := &d.Parts[0]
-			matPath, err := e.exportMaterial(p)
+			matPath, err := e.exportMaterial(d.Node, p)
 			if err != nil {
 				return fmt.Errorf("scenemodel: object %q part 0: %w", d.Object, err)
 			}
@@ -658,7 +658,7 @@ func (e *usdzExporter) visitFlattened(w *strings.Builder, n *scene3d.Node, rootN
 			}
 			for pi := range parts {
 				p := &parts[pi]
-				matPath, err := e.exportMaterial(p)
+				matPath, err := e.exportMaterial(d.Node, p)
 				if err != nil {
 					return fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 				}
@@ -694,7 +694,7 @@ func (e *usdzExporter) writeInstanceParts(w *strings.Builder, d *Drawable, primN
 		partNames := map[string]bool{}
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
-			matPath, err := e.exportMaterial(p)
+			matPath, err := e.exportMaterial(d.Node, p)
 			if err != nil {
 				return fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 			}
@@ -911,12 +911,11 @@ func (e *usdzExporter) writeMeshGeometry(w *strings.Builder, p *Part, matPath st
 
 // --- Material & Texture Export ---
 
-func (e *usdzExporter) exportMaterial(p *Part) (string, error) {
-	if path, ok := e.matCache[p.MaterialID]; ok {
+func (e *usdzExporter) exportMaterial(n *scene3d.Node, p *Part) (string, error) {
+	m, rawName, key := colored(n, p.MaterialID, p.Material, p.MaterialExportName())
+	if path, ok := e.matCache[key]; ok {
 		return path, nil
 	}
-	m := p.Material
-	rawName := p.MaterialExportName()
 	if err := validateExportMaterial(m, rawName); err != nil {
 		return "", err
 	}
@@ -1149,9 +1148,9 @@ func (e *usdzExporter) exportMaterial(p *Part) (string, error) {
 		e.addSkip("shader_graph_material", rawName, m.ShaderGraph.Path)
 	}
 
-	e.matCache[p.MaterialID] = matPath
-	e.matOrder = append(e.matOrder, p.MaterialID)
-	e.matUSDA[p.MaterialID] = surf.String()
+	e.matCache[key] = matPath
+	e.matOrder = append(e.matOrder, key)
+	e.matUSDA[key] = surf.String()
 	return matPath, nil
 }
 

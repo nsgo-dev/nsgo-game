@@ -660,7 +660,7 @@ if err := built.SetDataLayer("destroyed", sceneformat.DataLayerActive); err != n
 
 ## 导出为 GLB
 
-`pkg/scenemodel` 通过 `ExportGLB` 将已构建场景导出为确定性的二进制 glTF 2.0（`.glb`）资源，带内嵌 PBR 纹理、glTF 蒙皮、相机与采样 `LINEAR` 动画（例如时间轴过场动画），支持可选扁平化与未导出项报告。已弃用的 `EncodeGLB` 包装它以保留场景层级中的每个节点。
+`pkg/scenemodel` 通过 `ExportGLB` 将已构建场景导出为确定性的二进制 glTF 2.0（`.glb`）资源，带内嵌 PBR 纹理、glTF 蒙皮、相机与采样 `LINEAR` 动画（例如时间轴过场动画），支持可选扁平化与未导出项报告。对象的 `tint`、`modulate` 与 `selfModulate` 会乘入其材质的基础色，每种颜色写一份材质，与渲染器绘制的一致。已弃用的 `EncodeGLB` 包装它以保留场景层级中的每个节点。
 
 ### 蒙皮、贴图与动画资源（`ExportGLB`）
 

@@ -146,7 +146,7 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas, and its TEXCOORD_n and COLOR_n deltas for the UV and color sets the primitive writes, as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated images with their glTF samplers and the UV sets and KHR_texture_transform of Material.UVTransform, Material.UVRotation, Material.UVTexCoord and Material.SlotUVs: textures with Texture.KTX2 write KTX2 containers via KHR_texture_basisu, textures whose unmodified Texture.Encoded carries PNG, JPEG, or WebP write their original bytes unchanged (WebP via EXT_texture_webp), and modified, procedural, or other textures are encoded as PNG. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. A material whose object has a color (ObjectDoc.Tint, Modulate of it or an ancestor, or SelfModulate) is written in that color, as Renderer draws it, once for each color, with the color as "_rrggbb" after its name; a GLBPointerTarget on its MaterialID animates every copy, its base color in the color of each. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated images with their glTF samplers and the UV sets and KHR_texture_transform of Material.UVTransform, Material.UVRotation, Material.UVTexCoord and Material.SlotUVs: textures with Texture.KTX2 write KTX2 containers via KHR_texture_basisu, textures whose unmodified Texture.Encoded carries PNG, JPEG, or WebP write their original bytes unchanged (WebP via EXT_texture_webp), and modified, procedural, or other textures are encoded as PNG. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped, and opts.Skins adds skins no drawable uses; with all of them unset the output is the same as without them. opts.NodeVisibility writes hidden nodes marked hidden with KHR_node_visibility and opts.NodeExtras writes each node's ExtrasAttachmentKey attachment as its extras, so a hidden part and node metadata survive export and load; with both unset the output is the same as without them. opts.ResourceExtras writes the extras of materials, meshes, cameras, lights and skins, each GLBAnimation's Extras become its animation's, and opts.Scenes writes several glTF scenes sharing one set of meshes, materials and accessors; with ResourceExtras and Scenes unset and no animation Extras the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -582,12 +582,14 @@ type glbExporter struct {
 	exportedPointClouds map[*PointCloudDrawable]bool
 	exportedLines       map[*LineDrawable]bool
 	meshCache           map[string]int
-	matCache            map[uint32]int
-	imgPtrCache         map[*Texture]int
-	imgHashCache        map[exportImgKey]int
-	samplerCache        map[exportSamplerKey]int
-	texCache            map[exportTexKey]int
-	skinCache           map[*Skin]int
+	matCache            map[exportMaterialKey]int
+	// matCopies are the materials written for each MaterialID, one for each object color its parts have, in the order they were written.
+	matCopies    map[uint32][]exportMaterialCopy
+	imgPtrCache  map[*Texture]int
+	imgHashCache map[exportImgKey]int
+	samplerCache map[exportSamplerKey]int
+	texCache     map[exportTexKey]int
+	skinCache    map[*Skin]int
 	// lodSkins maps a drawable's skin and the joint subset of a coarser level (PartLOD.SkinJoints) to the skin written for that level.
 	lodSkins     map[lodSkinKey]*Skin
 	roughMRCache map[*Texture]*Texture
@@ -680,7 +682,8 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		exportedPointClouds: make(map[*PointCloudDrawable]bool),
 		exportedLines:       make(map[*LineDrawable]bool),
 		meshCache:           make(map[string]int),
-		matCache:            make(map[uint32]int),
+		matCache:            make(map[exportMaterialKey]int),
+		matCopies:           make(map[uint32][]exportMaterialCopy),
 		materialNames:       make(map[string]bool),
 		imgPtrCache:         make(map[*Texture]int),
 		imgHashCache:        make(map[exportImgKey]int),
@@ -825,7 +828,10 @@ func (e *glbExporter) build() error {
 	e.report.Lights = len(e.lights)
 	e.report.Animations = len(e.animations)
 	e.report.NodeIndex = e.nodeIndex
-	e.report.MaterialIndex = e.matCache
+	e.report.MaterialIndex = make(map[uint32]int, len(e.matCopies))
+	for id := range e.matCopies {
+		e.report.MaterialIndex[id], _ = e.materialIndex(id)
+	}
 	e.report.CameraIndex = e.cameraIndex
 	e.report.LightIndex = e.lightIndex
 	return nil
@@ -1871,6 +1877,10 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 			resolved.Pointer, resolved.Target = pointer, nil
 			p = &resolved
 		}
+		if t := anim.Pointers[pi].Target; t != nil && t.MaterialID != nil {
+			out = append(out, e.materialPointers(p, *t.MaterialID, t.Path)...)
+			continue
+		}
 		out = append(out, p)
 		// The track is repeated, as the pointer strings it would take, on every node outside the target's subtree that draws its geometry or a descendant's, which KHR_node_visibility would otherwise leave visible.
 		for _, mi := range mirrors {
@@ -2014,7 +2024,7 @@ func (e *glbExporter) resolvePointerTarget(t *GLBPointerTarget) (pointer, name s
 		}
 	case t.MaterialID != nil:
 		name, prefix = fmt.Sprintf("material_%d", *t.MaterialID), "/materials/"
-		idx, ok = e.matCache[*t.MaterialID]
+		idx, ok = e.materialIndex(*t.MaterialID)
 	case t.Camera != nil:
 		name, prefix = pointerTargetName(t.Camera.Node, t.Camera.Object), "/cameras/"
 		idx, ok = e.cameraIndex[t.Camera]
@@ -3133,11 +3143,11 @@ func (e *glbExporter) exportDrawableLevelMeshWithExtras(d *Drawable, level int, 
 		e.reportExtraUVGaps(&p.Mesh, d.Object, pi)
 		e.reportExtraColorGaps(&p.Mesh, hasPartColor0(p), d.Object, pi)
 
-		matIdx, err := e.exportMaterial(p.MaterialID, p.Material, p.MaterialExportName())
+		matIdx, err := e.exportMaterial(d.Node, p.MaterialID, p.Material, p.MaterialExportName())
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
-		mappings, err := e.exportVariantMappings(p)
+		mappings, err := e.exportVariantMappings(d.Node, p)
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
@@ -4092,7 +4102,7 @@ func hashVec4Slice(vs []math3d.Vec4) [32]byte {
 }
 
 // exportVariantMappings writes the materials of p's KHR_materials_variants variants and returns the primitive's mappings, one per exported material in the order of its first variant, or nil when p has no variants.
-func (e *glbExporter) exportVariantMappings(p *Part) ([]exportGLTFVariantMapping, error) {
+func (e *glbExporter) exportVariantMappings(n *scene3d.Node, p *Part) ([]exportGLTFVariantMapping, error) {
 	if len(p.Variants) == 0 {
 		return nil, nil
 	}
@@ -4108,7 +4118,7 @@ func (e *glbExporter) exportVariantMappings(p *Part) ([]exportGLTFVariantMapping
 		if i > 0 && variants[i-1].Variant == v.Variant {
 			return nil, fmt.Errorf("variant %d (%q) is mapped more than once", v.Variant, e.built.Variants[v.Variant].Name)
 		}
-		matIdx, err := e.exportMaterial(v.MaterialID, v.Material, v.MaterialExportName())
+		matIdx, err := e.exportMaterial(n, v.MaterialID, v.Material, v.MaterialExportName())
 		if err != nil {
 			return nil, fmt.Errorf("variant %d (%q): %w", v.Variant, e.built.Variants[v.Variant].Name, err)
 		}
@@ -4124,17 +4134,73 @@ func (e *glbExporter) exportVariantMappings(p *Part) ([]exportGLTFVariantMapping
 	return out, nil
 }
 
-// exportMaterial writes m, the material with MaterialID id, under a unique form of baseName, once per id, and returns its index.
-func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (int, error) {
-	if idx, ok := e.matCache[id]; ok {
+// exportMaterialKey is a material as an object's color makes it: its MaterialID and the linear color objectColor gives, white for none.
+type exportMaterialKey struct {
+	id    uint32
+	color math3d.Vec3
+}
+
+// uncolored is the object color that leaves a material as it is.
+var uncolored = math3d.Vec3{X: 1, Y: 1, Z: 1}
+
+// exportMaterialCopy is one of the materials written for a MaterialID: its index and the object color it carries, white for none.
+type exportMaterialCopy struct {
+	index int
+	color math3d.Vec3
+}
+
+// colored is m with the color of the object that owns node n multiplied into its base color, as the renderer draws it, under a name that says so, and the key the two share.
+func colored(n *scene3d.Node, id uint32, m Material, name string) (Material, string, exportMaterialKey) {
+	c, ok := objectColor(n)
+	if !ok {
+		return m, name, exportMaterialKey{id, uncolored}
+	}
+	m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z = m.BaseColor.X*c.X, m.BaseColor.Y*c.Y, m.BaseColor.Z*c.Z
+	to := func(v float32) int { return int(math.Round(255 * float64(render3d.LinearToSRGBChannel(v)))) }
+	return m, fmt.Sprintf("%s_%02x%02x%02x", name, to(c.X), to(c.Y), to(c.Z)), exportMaterialKey{id, c}
+}
+
+// exportMaterial writes m, the material with MaterialID id, in the color of the object that owns node n under a unique form of baseName, once for each color, and returns its index.
+func (e *glbExporter) exportMaterial(n *scene3d.Node, id uint32, m Material, baseName string) (int, error) {
+	m, baseName, key := colored(n, id, m, baseName)
+	if idx, ok := e.matCache[key]; ok {
 		return idx, nil
 	}
 	idx, err := e.writeMaterial(m, baseName)
 	if err != nil {
 		return -1, err
 	}
-	e.matCache[id] = idx
+	e.matCache[key] = idx
+	e.matCopies[id] = append(e.matCopies[id], exportMaterialCopy{idx, key.color})
 	return idx, nil
+}
+
+// materialIndex returns the index of the material with MaterialID id, the one without an object's color when it is written, else the first.
+func (e *glbExporter) materialIndex(id uint32) (int, bool) {
+	if idx, ok := e.matCache[exportMaterialKey{id, uncolored}]; ok {
+		return idx, true
+	}
+	if c := e.matCopies[id]; len(c) > 0 {
+		return c[0].index, true
+	}
+	return -1, false
+}
+
+// materialPointers returns p, a track on the material with MaterialID id, once for each material written for it, a track of the base color in the object color of each.
+func (e *glbExporter) materialPointers(p *GLBPointerChannel, id uint32, path string) []*GLBPointerChannel {
+	var out []*GLBPointerChannel
+	for _, c := range e.matCopies[id] {
+		q := *p
+		q.Pointer = "/materials/" + strconv.Itoa(c.index) + "/" + path
+		if path == "pbrMetallicRoughness/baseColorFactor" && len(p.Values)%4 == 0 && c.color != uncolored {
+			q.Values = slices.Clone(p.Values)
+			for i := 0; i < len(q.Values); i += 4 {
+				q.Values[i], q.Values[i+1], q.Values[i+2] = q.Values[i]*c.color.X, q.Values[i+1]*c.color.Y, q.Values[i+2]*c.color.Z
+			}
+		}
+		out = append(out, &q)
+	}
+	return out
 }
 
 func (e *glbExporter) writeMaterial(m Material, baseName string) (int, error) {

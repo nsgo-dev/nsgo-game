@@ -152,7 +152,8 @@ func (e *glbExporter) exportLinePrimitive(ld *LineDrawable) (exportGLTFPrimitive
 
 func (e *glbExporter) exportExtraMaterial(hasID bool, id uint32, m Material, key materialKey, gltfName string) (int, error) {
 	if hasID {
-		return e.exportMaterial(id, m, materialExportName(&m, key, gltfName, id))
+		// Points and lines are drawn without the color of their object, so no node is given.
+		return e.exportMaterial(nil, id, m, materialExportName(&m, key, gltfName, id))
 	}
 	baseName := cmp.Or(m.Name, fmt.Sprintf("material_%d", len(e.materials)))
 	return e.writeMaterial(m, baseName)

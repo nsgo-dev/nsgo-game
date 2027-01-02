@@ -660,7 +660,7 @@ A version 4 object `light` with `kind: area` defines a one-sided emitter centere
 
 ## Exporting to GLB
 
-`pkg/scenemodel` exports a built scene with `ExportGLB` as a deterministic binary glTF 2.0 (`.glb`) asset with embedded PBR textures, glTF skins, cameras and sampled `LINEAR` animations (such as timeline cutscenes), with optional flattening and a skip report. The deprecated `EncodeGLB` wraps it to keep every node of the scene hierarchy.
+`pkg/scenemodel` exports a built scene with `ExportGLB` as a deterministic binary glTF 2.0 (`.glb`) asset with embedded PBR textures, glTF skins, cameras and sampled `LINEAR` animations (such as timeline cutscenes), with optional flattening and a skip report. An object's `tint`, `modulate` and `selfModulate` go into the base color of its materials, one material for each color, as the renderer draws them. The deprecated `EncodeGLB` wraps it to keep every node of the scene hierarchy.
 
 ### Skinned, mapped and animated assets (`ExportGLB`)
 
