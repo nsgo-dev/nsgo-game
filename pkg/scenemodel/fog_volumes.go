@@ -595,7 +595,14 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 
 	// Transmissive parts sample the opaque scene behind them, so they draw before the fog volumes and blended parts, which they would otherwise have to see through.
 	if r.HasTransmission() && r.shading == ShadingLit {
-		if r.transFrameBG = r.copyOpaqueSnapshot(target, desc); r.transFrameBG == nil {
+		if !r.snapshotTransmissionLayers(func() *gpu.Texture { return r.copyOpaqueSnapshot(target, desc) }, func(draw func(*gpu.RenderPass)) {
+			if pass := target.BeginRenderPass(makeDesc("transmissive", preserve, true, true)); pass != nil {
+				if r.applyPassViewportAndScissor(pass, desc) {
+					draw(pass)
+				}
+				pass.End()
+			}
+		}) {
 			_ = r.RecordTransmissionBackground(target, colorClear(desc), nil)
 		}
 	}

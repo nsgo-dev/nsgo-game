@@ -904,7 +904,7 @@ func (r *Renderer) HasTransmission() bool {
 	return r != nil && len(r.transmissive) > 0
 }
 
-// DrawTransmissive records the transmissive parts Prepare planned into pass, back to front, and last those that do not test depth. In ShadingLit they sample bg, the opaque scene behind them, through the renderer's render3d.TransmissionBackground; with bg nil they sample what RecordTransmissionBackground recorded this frame, or a 1x1 black background when it was not called. In the other shadings they draw like opaque parts. Call it after DrawOpaque and before DrawTransparent.
+// DrawTransmissive records the transmissive parts Prepare planned into pass, back to front with a part inside another one before it, and last those that do not test depth. In ShadingLit they sample bg, the scene behind them, through the renderer's render3d.TransmissionBackground; with bg nil they sample what RecordTransmissionBackground recorded this frame, which has the transmissive parts behind each of them in it, or a 1x1 black background when it was not called. In the other shadings they draw like opaque parts. Call it after DrawOpaque and before DrawTransparent.
 func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error {
 	if r == nil || pass == nil || r.cam == nil || len(r.transmissive) == 0 {
 		return nil
@@ -924,19 +924,45 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 	if r.transBG == nil {
 		return nil
 	}
-	if bg == nil {
-		bg = r.transFrameBG
+	last := len(r.transLayerEnds) - 1
+	if bg != nil {
+		return r.drawTransmissionLayers(pass, bg, 0, last+1, true)
 	}
-	if err := r.transBG.SetTexture(r.dev, bg, r.transmissionBGNeedsSRGBDecode()); err != nil {
-		return fmt.Errorf("scenemodel: transmission background: %w", err)
+	// The layers before the last are in the target already, or the background of each was recorded.
+	from := min(r.transLayersDrawn, last)
+	for l := from; l <= last; l++ {
+		bg := r.transLayerBG[l]
+		if bg == nil {
+			bg = r.transFrameBG
+		}
+		if err := r.drawTransmissionLayers(pass, bg, l, l+1, true); err != nil {
+			return err
+		}
 	}
-	fc := r.activeCapture()
+	return nil
+}
+
+// drawTransmissionLayers records the transmissive parts of layers from up to to into pass, sampling bg, and last those of them that do not test depth. capture counts them as draws of the frame capture being recorded.
+func (r *Renderer) drawTransmissionLayers(pass *gpu.RenderPass, bg *gpu.Texture, from, to int, capture bool) error {
+	tb, err := r.transmissionBackground(from, bg)
+	if err != nil {
+		return err
+	}
+	var fc *render3d.FrameCapture
+	if capture {
+		fc = r.activeCapture()
+	}
 	pass.SetBindGroup(render3d.CameraGroup, r.cam.BindGroup())
 	pass.SetBindGroup(render3d.LightGroup, r.sceneGroup)
-	r.transBG.Bind(pass)
+	tb.Bind(pass)
+	start := 0
+	if from > 0 {
+		start = r.transLayerEnds[from-1]
+	}
+	draws := r.transmissive[start:r.transLayerEnds[to-1]]
 	var st drawState
 	for _, overlays := range []bool{false, true} {
-		for _, rd := range r.transmissive {
+		for _, rd := range draws {
 			if isOverlay(rd) != overlays {
 				continue
 			}
@@ -981,7 +1007,7 @@ func (r *Renderer) DrawTransmissive(pass *gpu.RenderPass, bg *gpu.Texture) error
 	return nil
 }
 
-// RecordTransmissionBackground records, into target (a *gpu.Frame or *gpu.Encoder), the background the frame's transmissive parts show through them: the sky (drawSky, or DrawSky when nil) and the opaque parts drawn into a renderer-owned color target of the viewport's size cleared to clear. Draw and DrawTransmissive with a nil background then sample it until the next Prepare. Call it after RecordShadows and before the render pass that calls Draw, when HasTransmission is true and that pass's color target cannot be copied, such as the swapchain; RecordScene and CaptureFrame call it themselves when they need it. It records nothing when no transmissive part is planned or shading is not ShadingLit. The opaque parts are drawn twice in such a frame.
+// RecordTransmissionBackground records, into target (a *gpu.Frame or *gpu.Encoder), the background the frame's transmissive parts show through them: the sky (drawSky, or DrawSky when nil) and the opaque parts drawn into a renderer-owned color target of the viewport's size cleared to clear. Draw and DrawTransmissive with a nil background then sample it until the next Prepare. Call it after RecordShadows and before the render pass that calls Draw, when HasTransmission is true and that pass's color target cannot be copied, such as the swapchain; RecordScene and CaptureFrame call it themselves when they need it. Where transmissive parts are behind one another on the screen, such as water in a glass, it also records the farther ones, so that the nearer ones show them, in up to three more passes. It records nothing when no transmissive part is planned or shading is not ShadingLit. The opaque parts are drawn twice in such a frame.
 func (r *Renderer) RecordTransmissionBackground(target render3d.ShadowPassTarget, clear core.Color, drawSky func(*gpu.RenderPass)) error {
 	if r == nil || target == nil || r.cam == nil || !r.HasTransmission() || r.shading != ShadingLit {
 		return nil
@@ -1007,10 +1033,16 @@ func (r *Renderer) RecordTransmissionBackground(target render3d.ShadowPassTarget
 		rt = next
 		r.transPrepass = rt
 	}
+	r.resetTransmissionBackground()
+	layered := len(r.transLayerEnds) > 1
+	depthStore := gpu.StoreDiscard
+	if layered {
+		depthStore = gpu.StoreStore
+	}
 	pass := target.BeginRenderPass(gpu.RenderPassDesc{
 		Label:            "transmission.background",
 		ColorAttachments: []gpu.ColorAttachment{{Texture: rt.Color, ResolveTarget: rt.Resolve, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clear}},
-		DepthStencil:     &gpu.DepthStencilAttachment{Texture: rt.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		DepthStencil:     &gpu.DepthStencilAttachment{Texture: rt.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: depthStore, ClearDepth: 1},
 	})
 	if pass == nil {
 		return errors.New("scenemodel: failed to begin transmission background pass")
@@ -1025,6 +1057,9 @@ func (r *Renderer) RecordTransmissionBackground(target render3d.ShadowPassTarget
 	r.transFrameBG = rt.Color
 	if rt.Resolve != nil {
 		r.transFrameBG = rt.Resolve
+	}
+	if layered {
+		return r.recordTransmissionLayers(target, rt)
 	}
 	return nil
 }
@@ -1125,8 +1160,16 @@ func (r *Renderer) copyOpaqueSnapshot(target render3d.ShadowPassTarget, desc gpu
 	if err != nil {
 		return nil
 	}
-	if err := r.ensureTransCopyPipeline(td.Format); err != nil {
+	if !r.copyColor(target, src, snap) {
 		return nil
+	}
+	return snap
+}
+
+// copyColor copies src into dst, a texture of the same size and format, with a fullscreen render pass. It reports whether it did.
+func (r *Renderer) copyColor(target render3d.ShadowPassTarget, src, dst *gpu.Texture) bool {
+	if err := r.ensureTransCopyPipeline(dst.Desc().Format); err != nil {
+		return false
 	}
 	if r.transCopyGroup == nil || !r.transCopyGroup.Valid() || r.transCopySrc != src {
 		bg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
@@ -1138,7 +1181,7 @@ func (r *Renderer) copyOpaqueSnapshot(target render3d.ShadowPassTarget, desc gpu
 			},
 		})
 		if err != nil {
-			return nil
+			return false
 		}
 		if r.transCopyGroup != nil {
 			_ = r.transCopyGroup.Close()
@@ -1149,19 +1192,19 @@ func (r *Renderer) copyOpaqueSnapshot(target render3d.ShadowPassTarget, desc gpu
 	pass := target.BeginRenderPass(gpu.RenderPassDesc{
 		Label: "transmission.snapshot",
 		ColorAttachments: []gpu.ColorAttachment{{
-			Texture: snap,
+			Texture: dst,
 			LoadOp:  gpu.LoadClear,
 			StoreOp: gpu.StoreStore,
 		}},
 	})
 	if pass == nil {
-		return nil
+		return false
 	}
 	pass.SetPipeline(r.transCopyPipe)
 	pass.SetBindGroup(0, r.transCopyGroup)
 	pass.Draw(3, 0)
 	pass.End()
-	return snap
+	return true
 }
 
 // snapshotSource returns the texture copyOpaqueSnapshot copies from desc: its first color attachment's resolve target or texture, or nil when that cannot be sampled, such as the swapchain, a multisampled texture without a resolve target or a texture without gpu.TextureSampled usage.

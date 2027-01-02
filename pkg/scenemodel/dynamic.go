@@ -620,6 +620,9 @@ func (r *Renderer) Remove(h Handle) {
 	if !he.alive || he.isBase || he.gen != h.gen {
 		return
 	}
+	if slices.ContainsFunc(he.parts, func(pr partRecord) bool { return pr.part != nil && drawsTransmission(&pr.part.Material) }) {
+		_ = r.releaseTransmissionLayers()
+	}
 	r.releaseHandle(h.slot)
 	r.batchInst.removed = true
 }

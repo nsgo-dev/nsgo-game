@@ -1306,6 +1306,15 @@ type Renderer struct {
 	// transPrepass is RecordTransmissionBackground's target and transFrameBG the background Draw samples this frame, nil until RecordScene, CaptureFrame or RecordTransmissionBackground records one.
 	transPrepass *gpu.RenderTarget
 	transFrameBG *gpu.Texture
+	// Transmissive parts behind one another on the screen are drawn in layers (planTransmissionLayers): transLayerEnds is where each layer ends in transmissive, transLayersDrawn how many of them the frame's target already has, transLayerBG what RecordTransmissionBackground recorded behind each but the last, whose background is transFrameBG, in transLayerTex, and transLayerBind what the layers after the first sample theirs through.
+	transLayerEnds   []int
+	transLayersDrawn int
+	transLayerBG     [maxTransmissionLayers]*gpu.Texture
+	transLayerTex    [maxTransmissionLayers - 1]*gpu.Texture
+	transLayerBind   [maxTransmissionLayers - 1]*render3d.TransmissionBackground
+	transExtents     []transmissionExtent
+	transLayerOf     []int
+	transSorted      []render3d.ResolvedDraw
 	// transmissive and blended split the plan's transparent draws into transmissive parts and everything else (alpha-blended parts and fog volumes), each back to front.
 	transmissive []render3d.ResolvedDraw
 	blended      []render3d.ResolvedDraw
@@ -5189,7 +5198,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	if err := r.syncDataLayers(); err != nil {
 		return err
 	}
-	r.transFrameBG = nil
+	r.resetTransmissionBackground()
 	if writeGPU {
 		if err := r.syncVertexUVSetsFast(); err != nil {
 			return err
@@ -5858,7 +5867,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	if r.cam == nil || r.clustered == nil || r.closed {
 		return render3d.RenderStats{}, errors.New("scenemodel: PrepareEye on a closed renderer")
 	}
-	r.transFrameBG = nil
+	r.resetTransmissionBackground()
 	// Reset to the 1x1 white fallback AO texture each eye so a caller that skips RecordDepthPrepass sees unoccluded lighting.
 	r.sceneGroup = r.sceneGroupWhite
 	if r.built != nil && r.built.Environment.HasSSAO {
@@ -6023,6 +6032,7 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 		}
 		r.blended = append(r.blended, rd)
 	}
+	r.planTransmissionLayers(viewProj)
 	r.sortByRenderQueueOffsetPreservingOrder(r.plan.Opaque, r.queue.OpaqueSort != nil)
 	r.sortByRenderQueueOffsetPreservingOrder(r.blended, r.queue.TransparentSort != nil)
 	if r.activeOverrideMaterial() != nil && writeGPU {
@@ -7794,7 +7804,22 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 		preserve = true
 	}
 	if snapshot {
-		r.transFrameBG = r.copyOpaqueSnapshot(target, desc)
+		r.snapshotTransmissionLayers(func() *gpu.Texture { return r.copyOpaqueSnapshot(target, desc) }, func(draw func(*gpu.RenderPass)) {
+			pass := target.BeginRenderPass(makeDesc("transmissive", preserve, true))
+			if pass == nil {
+				return
+			}
+			if capturing {
+				r.frameCapture.BeginPass("transmissive", "transparent", passTargetMeta("transmissive", preserve), readTex, false)
+			}
+			if r.applyPassViewportAndScissor(pass, desc) {
+				draw(pass)
+			}
+			pass.End()
+			if capturing {
+				r.frameCapture.EndPass()
+			}
+		})
 	}
 	if hasTransparent {
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, false)); pass != nil {
@@ -7977,11 +8002,15 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	})
 	preserve = true
 	if !overrideActive && r.HasTransmission() && r.shading == ShadingLit {
-		enc := r.dev.BeginEncoder()
-		if r.transFrameBG = r.copyOpaqueSnapshot(enc, desc); r.transFrameBG == nil {
+		if !r.snapshotTransmissionLayers(func() *gpu.Texture {
+			enc := r.dev.BeginEncoder()
+			defer func() { r.dev.Submit(enc.Finish()) }()
+			return r.copyOpaqueSnapshot(enc, desc)
+		}, func(draw func(*gpu.RenderPass)) { runPass("transmissive", "transparent", preserve, true, draw) }) {
+			enc := r.dev.BeginEncoder()
 			_ = r.RecordTransmissionBackground(enc, colorClear(desc), nil)
+			r.dev.Submit(enc.Finish())
 		}
-		r.dev.Submit(enc.Finish())
 	}
 	if hasTransparent {
 		runPass("transparent", "transparent", preserve, false, func(pass *gpu.RenderPass) {
@@ -8305,6 +8334,7 @@ func (r *Renderer) Close() error {
 	if r.transPrepass != nil {
 		err = errors.Join(err, r.transPrepass.Close())
 	}
+	err = errors.Join(err, r.releaseTransmissionLayers())
 	if r.transBG != nil {
 		err = errors.Join(err, r.transBG.Close())
 	}
