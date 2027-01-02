@@ -1465,6 +1465,8 @@ type Renderer struct {
 	skinJointScratch        []math3d.Mat4
 	frameHasBeforeRender    bool
 	shadowCasters           []resolvedShadowCaster
+	shadowRanks             []rankedCaster
+	shadowCrowd             []bool
 	clothVertexScratch      []byte
 	outlineNormalsScratch   []math3d.Vec3
 	clothUploads            uint64
@@ -2949,7 +2951,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		cfg := render3d.DefaultSpotShadowConfig()
 		cfg.Label = label + ".spot_shadow"
 		cfg.Resolution = shadowRes
-		cfg.MaxCasters = maxCasters
+		cfg.MaxCasters = min(maxCasters, render3d.MaxLocalShadowCasters)
 		cfg.Retained = retained
 		if r.spotShadow, err = render3d.NewSpotShadowAtlas(cx, dev, cfg); err != nil {
 			return fmt.Errorf("scenemodel: spot shadow atlas: %w", err)
@@ -2960,7 +2962,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		cfg.Label = label + ".point_shadow"
 		cfg.FaceResolution = pointShadowRes
 		cfg.MaxLights = uint32(wantPtCount)
-		cfg.MaxCasters = maxCasters
+		cfg.MaxCasters = min(maxCasters, render3d.MaxLocalShadowCasters)
 		cfg.Retained = retained
 		if r.pointShadow, err = render3d.NewPointShadowAtlas(cx, dev, cfg); err != nil {
 			return fmt.Errorf("scenemodel: point shadow atlas: %w", err)
@@ -6734,9 +6736,10 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}
 				spotFrustum := newShadowFrustumCuller(r.spotShadow.TileViewProj(tile))
 				tileMask := r.spotShadowMasks[tile]
+				crowd := r.crowdedOut(casters, &spotFrustum, r.spotShadow.TileViewProj(tile), tileMask, r.spotShadow.MaxCasters())
 				for ci := range casters {
 					sc := &casters[ci]
-					if tileMask != 0 && sc.shadowLayer&tileMask == 0 {
+					if crowd != nil && crowd[ci] || tileMask != 0 && sc.shadowLayer&tileMask == 0 {
 						continue
 					}
 					if !sc.skipCull && !spotFrustum.intersectsCenterExtents(sc.cx, sc.cy, sc.cz, sc.ex, sc.ey, sc.ez) {
@@ -6803,9 +6806,10 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 						}, r.pointShadow.DepthTexture(), true)
 					}
 					faceFrustum := newShadowFrustumCuller(r.pointShadow.TileFaceViewProj(tile, face))
+					crowd := r.crowdedOut(casters, &faceFrustum, r.pointShadow.TileFaceViewProj(tile, face), mask, r.pointShadow.MaxCasters())
 					for ci := range casters {
 						sc := &casters[ci]
-						if mask != 0 && sc.shadowLayer&mask == 0 {
+						if crowd != nil && crowd[ci] || mask != 0 && sc.shadowLayer&mask == 0 {
 							continue
 						}
 						if !sc.skipCull && !faceFrustum.intersectsCenterExtents(sc.cx, sc.cy, sc.cz, sc.ex, sc.ey, sc.ez) {
