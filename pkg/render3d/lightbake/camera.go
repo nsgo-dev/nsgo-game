@@ -811,6 +811,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 	}
 	for depth := 0; ; depth++ {
 		rng.nextVertex()
+		r.cover = rng.cover()
 		interreflected = depth > 1
 		var hit Hit
 		var ok bool

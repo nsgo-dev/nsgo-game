@@ -162,6 +162,53 @@ func TestRenderCameraAlphaBlendLetsLightThroughByAlpha(t *testing.T) {
 	}
 }
 
+// TestSobolSamplerSpreadsBlendedCoverage looks at a glowing wall through a faint pane with a few triangles to each pixel: at opacity alpha the pane must stop close to that share of every pixel's samples, far closer than independent choices would, without changing the mean.
+func TestSobolSamplerSpreadsBlendedCoverage(t *testing.T) {
+	const samples = 64
+	glow := Material{Emissive: math3d.Vec3One(), Roughness: 1, IOR: 1}
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	for _, alpha := range []float32{0.06, 0.4} {
+		pane := Material{Roughness: 1, IOR: 1, AlphaMode: render3d.AlphaBlend, Alpha: alpha, DoubleSided: true}
+		scene := &Scene{Meshes: []StaticMesh{
+			{Object: "wall", Mesh: cameraQuad(10), World: math3d.Mat4Identity(), Material: glow},
+			{Object: "pane", Mesh: patchMesh(20, flatPatch(1.5)), World: math3d.Translate(math3d.Vec3{Z: 1}), Material: pane},
+		}}
+		for _, tc := range []struct {
+			name string
+			opts CameraRenderOptions
+		}{
+			{"CPU", CameraRenderOptions{Width: 16, Height: 16}},
+			// The software device is slow.
+			{"RayQuery", CameraRenderOptions{Width: 5, Height: 5, GPUDevice: sr.Device(), GPUWaiter: sr}},
+		} {
+			spread := func(sampler CameraSampler) (mean, deviation float64) {
+				o := tc.opts
+				o.Samples, o.DirectOnly, o.Seed, o.Sampler = samples, true, 3, sampler
+				pix := renderPaths(t, scene, frontCamera(), o).Pix
+				for _, p := range pix {
+					mean += float64(p.Y) / float64(len(pix))
+				}
+				for _, p := range pix {
+					d := float64(p.Y) - float64(1-alpha)
+					deviation += d * d / float64(len(pix))
+				}
+				return mean, math.Sqrt(deviation)
+			}
+			chance := math.Sqrt(float64(alpha*(1-alpha)) / samples)
+			mean, got := spread(CameraSamplerSobol)
+			_, independent := spread(CameraSamplerIndependent)
+			t.Logf("alpha %.2f on %s: mean %.4f, deviation %.4f, %.4f with independent samples, %.4f by chance", alpha, tc.name, mean, got, independent, chance)
+			if !(math.Abs(mean-float64(1-alpha)) <= 0.004) {
+				t.Errorf("alpha %.2f on %s: mean %.4f, want %.4f", alpha, tc.name, mean, 1-alpha)
+			}
+			if !(got <= 0.4*chance) {
+				t.Errorf("alpha %.2f on %s: pixels deviate by %.4f, want less than 0.4 of the %.4f of independent choices", alpha, tc.name, got, chance)
+			}
+		}
+	}
+}
+
 func TestRenderCameraWithoutMapsKeepsMaterialsUntouched(t *testing.T) {
 	scene := cornerScene()
 	maps := make(map[cameraTexKey]*rgbaTexture)

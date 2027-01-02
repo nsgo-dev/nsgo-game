@@ -17,6 +17,8 @@ type Ray struct {
 	// skipStrand is the strand, numbered from 1, that a ray leaving it passes through before distance skipDist (RenderCamera's hair mode only; see hairVertex.ray).
 	skipStrand int32
 	skipDist   float32
+	// cover decides which blended triangles the ray passes; its zero value leaves that to rayTriangleHash.
+	cover coverKey
 }
 
 // Hit describes an intersection of a Ray with static geometry.

@@ -12,7 +12,7 @@ type CameraSampler uint8
 const (
 	// CameraSamplerIndependent draws every number from an independent random stream per sample.
 	CameraSamplerIndependent CameraSampler = iota
-	// CameraSamplerSobol draws the pixel, lens, light and BSDF samples of a path's first vertices from an Owen-scrambled Sobol sequence, which spreads a pixel's samples evenly in each of those choices and so converges faster at equal samples per pixel, best at powers of two. Every other number still comes from the independent stream.
+	// CameraSamplerSobol draws the pixel, lens, light and BSDF samples of a path's first vertices, and whether its rays pass blended surfaces there, from an Owen-scrambled Sobol sequence, which spreads a pixel's samples evenly in each of those choices and so converges faster at equal samples per pixel, best at powers of two. Every other number still comes from the independent stream.
 	CameraSamplerSobol
 )
 
@@ -62,6 +62,8 @@ const (
 	setLightTree sampleSet = 1 << 30
 	// setEnvironment holds the choice between the sky and its portals and the direction toward the one chosen. It lies beyond every setLight.
 	setEnvironment sampleSet = 1 << 31
+	// setCoverage holds, one number per side of a sheet, the choice whether a ray hits a blended triangle or passes it (see coverKey).
+	setCoverage sampleSet = 1<<31 | 1<<30
 	// setTime holds the moment in the shutter, also at vertex 0. It stands apart from the sets above, so having one leaves all their numbers as they were.
 	setTime sampleSet = math.MaxUint32
 )
@@ -124,6 +126,35 @@ func (r *texelRNG) open(set sampleSet, n int) {
 		v := owenScramble(sobol(index, dim), uint32(splitMix64(seed+uint64(dim)+1)))
 		s.masks |= (uint64(v)<<32 ^ stream.nextUint64()) >> (64 - sobolBits) << (64 - sobolBits*(d+1))
 	}
+}
+
+// coverKey is what a path ray's choices between hitting and passing blended triangles derive from. Each side of a sheet of them (see blendedSheets) has a Sobol sequence of its own over the pixel's samples, so a surface of opacity alpha stops that share of them as nearly as their number allows, where independent choices would leave a pane as noisy as its light and the denoiser's guides with it. The ray carries the key, since the triangles it meets are not known in order.
+type coverKey struct {
+	// seed is the scramble key of the pixel and path vertex.
+	seed uint32
+	// sample is one more than the index of the pixel's sample, 0 for no key.
+	sample uint32
+}
+
+// cover returns the key of the ray leaving for the current vertex: none with the independent sampler and beyond sobolVertices.
+//
+//go:noinline
+func (r *texelRNG) cover() coverKey {
+	s := &r.sobol
+	if !s.enabled || s.vertex > sobolVertices {
+		return coverKey{}
+	}
+	return coverKey{seed: uint32(splitMix64(s.pixel ^ splitMix64(uint64(s.vertex)<<32|uint64(setCoverage)))), sample: s.sample + 1}
+}
+
+// coverage returns the uniform number in [0, 1) that the opacity of blended triangle t, one of td's, must exceed to stop the ray.
+func (r *Ray) coverage(td *cameraTriData, t *bvhTriangle) float32 {
+	if r.cover.sample == 0 {
+		return rayTriangleHash(*r, t.origIdx)
+	}
+	set := splitMix64(uint64(r.cover.seed)<<32 | uint64(td.coverageKey(t, r)))
+	v := owenScramble(sobol(owenScramble(r.cover.sample-1, uint32(set)), 0), uint32(splitMix64(set+1)))
+	return float32(v>>8) * (1.0 / (1 << 24))
 }
 
 // owenScramble permutes the binary fraction v as nested uniform scrambling does, flipping each bit by a hash of seed and the bits above it, so it maps an elementary interval onto another: Burley, "Practical Hash-based Owen Scrambling" (JCGT 2020), with Vegdahl's better mixing constants for its Laine-Karras hash.

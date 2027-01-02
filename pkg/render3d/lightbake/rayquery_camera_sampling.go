@@ -124,6 +124,22 @@ fn cam_draw(set_index: u32, n: u32, state: ptr<function, u32>) -> vec3<f32> {
 	}
 	return vec3<f32>(v >> vec3<u32>(8u)) * (1.0 / 16777216.0);
 }
+
+// cam_coverage_key is cameraTriData.coverageKey.
+fn cam_coverage_key(tri: RQTri, d: vec3<f32>) -> u32 {
+	let at = (tri.meta.x >> 4u) + select(0u, 3u, (tri.meta.x & 4u) != 0u) + select(0u, 2u, (tri.meta.x & 8u) != 0u);
+	return materials_aux[at].x * 2u + select(0u, 1u, dot(cross(tri.e1_v0.xyz, tri.e2_area.xyz), d) > 0.0);
+}
+
+// cam_coverage is Ray.coverage: the number that decides whether the ray hits tri, blended triangle ti, or passes it.
+fn cam_coverage(tri: RQTri, ti: u32, o: vec3<f32>, d: vec3<f32>) -> f32 {
+	if (cam_sobol_vertex > CAM_SOBOL_VERTICES) {
+		return cam_hash(o, d, ti);
+	}
+	let seed = rng_mix(rng_mix(rng_mix(cam_sobol_pixel ^ CAM_SET_COVERAGE) + cam_sobol_vertex) ^ cam_coverage_key(tri, d));
+	let index = cam_owen_scramble(cam_sobol_sample, seed);
+	return f32(cam_owen_scramble(reverseBits(index), rng_mix(seed + 1u)) >> 8u) * (1.0 / 16777216.0);
+}
 `
 
 // rqIndependentRandomWGSL are the camera shader's calls to the Sobol sampler without one.
@@ -136,6 +152,10 @@ fn cam_vertex(n: u32) {
 
 fn cam_draw(set_index: u32, n: u32, state: ptr<function, u32>) -> vec3<f32> {
 	return cam_random(n, state);
+}
+
+fn cam_coverage(tri: RQTri, ti: u32, o: vec3<f32>, d: vec3<f32>) -> f32 {
+	return cam_hash(o, d, ti);
 }
 `
 

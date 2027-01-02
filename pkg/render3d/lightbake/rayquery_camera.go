@@ -211,7 +211,7 @@ func (rt *rayTracer) appendCameraMaterials(dst []byte, tex *rqTextureTable) ([]b
 	return dst, f, nil
 }
 
-// appendCameraTriangle appends what the camera shader reads of triangle t besides its RQTri, its world tangents and second UVs, and returns the bits of RQTri.meta.x that say where it is.
+// appendCameraTriangle appends what the camera shader reads of triangle t besides its RQTri, its world tangents, second UVs and, last, its sheet if it is blended, and returns the bits of RQTri.meta.x that say where it is.
 func (rt *rayTracer) appendCameraTriangle(dst []byte, t *bvhTriangle) ([]byte, uint32) {
 	at := uint32(len(dst) / 16)
 	var bits uint32
@@ -234,7 +234,15 @@ func (rt *rayTracer) appendCameraTriangle(dst []byte, t *bvhTriangle) ([]byte, u
 		c := &rt.triData.secondUVs[t.origIdx]
 		put(c[0].X, c[0].Y, c[1].X, c[1].Y, c[2].X, c[2].Y, 0, 0)
 	}
-	if bits != 0 {
+	blended := t.matIdx >= 0 && rt.materials[t.matIdx].AlphaMode == render3d.AlphaBlend
+	if blended {
+		sheet := uint32(t.origIdx)
+		if t.origIdx < len(rt.triData.sheets) {
+			sheet = rt.triData.sheets[t.origIdx]
+		}
+		put(math.Float32frombits(sheet), 0, 0, 0)
+	}
+	if bits != 0 || blended {
 		bits |= at << rqTriAttrShift
 	}
 	return dst, bits

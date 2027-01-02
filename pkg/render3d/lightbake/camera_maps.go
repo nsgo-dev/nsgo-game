@@ -382,6 +382,8 @@ type cameraTriData struct {
 	locals [][3]localCorner
 	// sgAttrs are the corners' named per-vertex attributes for triangles whose ShaderGraph references NodeVertexAttribute.
 	sgAttrs [][][3]math3d.Vec4
+	// sheets are the numbers of the sheets that blended triangles belong to, see blendedSheets.
+	sheets []uint32
 }
 
 // appendTriAttr appends v, or the zero value when has is false, to s for triangle n, allocating s (zero-filled for the n triangles before it) only once some triangle has the attribute.
@@ -640,7 +642,7 @@ func (cm *cameraMaps) opacity(tc *texCoord, va float32) float32 {
 	return a
 }
 
-// passes reports whether a ray crosses a surface of this material at tc, with vertex alpha va, without hitting it: below the cutoff for a masked material, or with probability 1 - alpha, decided by hash, for a blended one. A ray always hits an effect surface, which RenderCamera composites instead.
+// passes reports whether a ray crosses a surface of this material at tc, with vertex alpha va, without hitting it: below the cutoff for a masked material, or with probability 1 - alpha, decided by the uniform number hash, for a blended one. A ray always hits an effect surface, which RenderCamera composites instead.
 func (cm *cameraMaps) passes(tc *texCoord, va, hash float32) bool {
 	if cm.effect {
 		return false
@@ -683,12 +685,12 @@ func (at *alphaTester) passes(t *bvhTriangle, ray Ray, u, v float32) bool {
 		if cm.alphaMode == render3d.AlphaMask {
 			return res.Opacity < cm.alphaCutoff
 		}
-		return rayTriangleHash(ray, t.origIdx) >= res.Opacity
+		return ray.coverage(at.tris, t) >= res.Opacity
 	}
 	w := 1 - u - v
 	uv0 := math3d.Vec2{X: t.uv0.X*w + t.uv1.X*u + t.uv2.X*v, Y: t.uv0.Y*w + t.uv1.Y*u + t.uv2.Y*v}
 	tc := cm.texCoordAt(at.tris, t.origIdx, w, u, v, uv0)
-	return cm.passes(&tc, cm.vertexColor(at.tris, t.origIdx, w, u, v).W, rayTriangleHash(ray, t.origIdx))
+	return cm.passes(&tc, cm.vertexColor(at.tris, t.origIdx, w, u, v).W, ray.coverage(at.tris, t))
 }
 
 // rayTriangleHash returns a uniform number in [0, 1) that depends only on ray and the triangle index, so stochastic transparency draws nothing from the path's random sequence and is the same for any worker count, while each triangle along a ray gets an independent draw.

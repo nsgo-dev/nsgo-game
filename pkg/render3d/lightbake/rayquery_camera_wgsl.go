@@ -90,7 +90,7 @@ func (f rqCameraFeatures) wgsl() string {
 	for _, set := range [...]struct {
 		name string
 		set  sampleSet
-	}{{"PIXEL", setPixel}, {"LENS", setLens}, {"BSDF", setBSDF}, {"FRESNEL", setFresnel}, {"GLOSSY", setGlossy}, {"EMISSIVE", setEmissive}, {"LIGHT", setLight}, {"ENVIRONMENT", setEnvironment}} {
+	}{{"PIXEL", setPixel}, {"LENS", setLens}, {"BSDF", setBSDF}, {"FRESNEL", setFresnel}, {"GLOSSY", setGlossy}, {"EMISSIVE", setEmissive}, {"LIGHT", setLight}, {"ENVIRONMENT", setEnvironment}, {"COVERAGE", setCoverage}} {
 		fmt.Fprintf(&b, "const CAM_SET_%s: u32 = %du;\n", set.name, uint32(set.set))
 	}
 	fmt.Fprintf(&b, "const CAM_RAYS: u32 = %du;\nconst CAM_WORKGROUP_RAYS: u32 = %du;\n", f.rays(), 3*64*f.rays())
@@ -457,7 +457,7 @@ fn cam_stops(ti: u32, bary: vec2<f32>, o: vec3<f32>, d: vec3<f32>) -> bool {
 	if ((flags & 1u) != 0u) {
 		return opacity >= bitcast<vec4<f32>>(materials_aux[mb + 1u]).w;
 	}
-	return cam_hash(o, d, ti) < opacity;
+	return cam_coverage(tri, ti, o, d) < opacity;
 }
 
 fn cam_trace(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32) -> RayIntersection {

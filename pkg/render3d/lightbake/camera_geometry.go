@@ -158,6 +158,10 @@ func newCameraGeometry(scene *Scene, cam *scene3d.Camera, pano *panoramaCamera, 
 	if decoded != nil {
 		sm.reuse(decoded)
 	}
+	if scene.motion == nil {
+		// Moving corners would not stay convex.
+		sm.td.sheets = blendedSheets(tris, materials)
+	}
 	sm.attachUndecoded(g.bvh)
 	g.textures = sm.cache
 	g.unready = func() {
