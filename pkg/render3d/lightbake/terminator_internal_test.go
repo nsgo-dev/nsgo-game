@@ -87,7 +87,7 @@ func TestSmoothTerminatorShowsNoFacets(t *testing.T) {
 				// The hundredth of a radian around the exact terminator is dark to the eye, and an area light spreads over it, so near it a share of the light's own strength may be missing.
 				if c := hit.Normal.Dot(l); c > 0.01 {
 					want := s.evalReflect(hit.Normal, v, l).Scale(c * irradiance)
-					got := rt.directLight(hit.Pos, hit.Normal, hit.FaceNormal, v, &s, nil, false, &rng, nil)
+					got := rt.directLight(hit.Pos, hit.Normal, hit.FaceNormal, v, &s, nil, false, false, &rng, nil)
 					if hit.FaceNormal.Dot(l) <= 0 {
 						below++
 					}
@@ -275,7 +275,7 @@ func TestTerminatorStaysBehindAWall(t *testing.T) {
 		}
 		s := newSurface(&mat, mat.BaseColor, hit.Normal.Dot(v))
 		s.bias, s.edge = hit.bias, edge
-		if got := rt.directLight(hit.Pos, hit.Normal, hit.FaceNormal, v, &s, nil, false, &rng, nil); got != (math3d.Vec3{}) {
+		if got := rt.directLight(hit.Pos, hit.Normal, hit.FaceNormal, v, &s, nil, false, false, &rng, nil); got != (math3d.Vec3{}) {
 			t.Fatalf("camera: %v at %v, want no light", got, hit.Pos)
 		}
 		if got, _, _ := rt.evalDirectLights(hit.Pos, hit.Normal, hit.FaceNormal, hit.bias, &edge); got != (math3d.Vec3{}) {

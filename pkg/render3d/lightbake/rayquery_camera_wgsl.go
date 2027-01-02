@@ -33,6 +33,7 @@ type rqCameraFeatures struct {
 	filter       bool // FilterGlossy
 	manyRays     bool // the lights, the emissive surfaces and the sky can bring a vertex more rays than rqCamRays
 	moreRays     bool // and more than rqCamManyRays
+	pickLight    bool // the scene has lamps enough to pick one from (see lampPick)
 }
 
 // anyMaterial is f with the parts that the materials and the number of emissive surfaces of a scene decide on. Triplanar maps and more than rqCamManyRays rays keep shaders of their own: few scenes have them.
@@ -94,7 +95,7 @@ func (f rqCameraFeatures) wgsl() string {
 	}{
 		{"LAYERED", f.layered}, {"NORMAL_MAPS", f.normalMaps}, {"TRIPLANAR", f.triplanar}, {"GLASS", f.glass}, {"ALPHA", f.alphaTest},
 		{"SHADOW_VIEW", f.shadowView}, {"RAY_FLAGS", f.rayFlags}, {"STRAYS", f.strays}, {"LENS", f.lens}, {"ADAPTIVE", f.adaptive}, {"PLANNED", f.planned}, {"SPECULAR_CUTS", f.specularCuts}, {"LIGHT_LINKS", f.linked}, {"SHADOW_LINKS", f.shadowLinks}, {"GUIDES", f.guides},
-		{"ENVIRONMENT", f.sky}, {"PORTALS", f.portals}, {"SPLIT_SKY", f.splitSky}, {"CLAMPS", f.clamps}, {"FILTER_GLOSSY", f.filter}, {"MORE_RAYS", f.moreRays}, {"SUMS_IN_FILM", f.layered && f.normalMaps},
+		{"ENVIRONMENT", f.sky}, {"PORTALS", f.portals}, {"SPLIT_SKY", f.splitSky}, {"CLAMPS", f.clamps}, {"FILTER_GLOSSY", f.filter}, {"MORE_RAYS", f.moreRays}, {"PICK_LIGHT", f.pickLight}, {"SUMS_IN_FILM", f.layered && f.normalMaps},
 	} {
 		fmt.Fprintf(&b, "const CAM_%s: bool = %t;\n", c.name, c.on)
 	}
@@ -107,7 +108,7 @@ func (f rqCameraFeatures) wgsl() string {
 	for _, set := range [...]struct {
 		name string
 		set  sampleSet
-	}{{"PIXEL", setPixel}, {"LENS", setLens}, {"BSDF", setBSDF}, {"FRESNEL", setFresnel}, {"GLOSSY", setGlossy}, {"EMISSIVE", setEmissive}, {"LIGHT", setLight}, {"ENVIRONMENT", setEnvironment}, {"COVERAGE", setCoverage}} {
+	}{{"PIXEL", setPixel}, {"LENS", setLens}, {"BSDF", setBSDF}, {"FRESNEL", setFresnel}, {"GLOSSY", setGlossy}, {"EMISSIVE", setEmissive}, {"LIGHT", setLight}, {"ENVIRONMENT", setEnvironment}, {"COVERAGE", setCoverage}, {"LIGHT_TREE", setLightTree}} {
 		fmt.Fprintf(&b, "const CAM_SET_%s: u32 = %du;\n", set.name, uint32(set.set))
 	}
 	fmt.Fprintf(&b, "const CAM_RAYS: u32 = %du;\nconst CAM_RAY_VEC2S: u32 = %du;\nconst CAM_WORKGROUP_RAYS: u32 = %du;\n", f.rays(), f.rayVec2s(), f.rayVec2s()*64*f.rays())
@@ -116,6 +117,7 @@ func (f rqCameraFeatures) wgsl() string {
 	fmt.Fprintf(&b, "const CAM_MATERIAL_VEC4S: u32 = %du;\n", rqCamMaterialVec4s)
 	fmt.Fprintf(&b, "const CAM_FILM_VEC4S: u32 = %du;\n", f.filmStride()/16)
 	fmt.Fprintf(&b, "const CAM_GUIDE_VEC4S: u32 = %du;\n", rqCamGuideVec4s)
+	fmt.Fprintf(&b, "const CAM_SHARP: f32 = %g;\nconst CAM_PICKED_FLOOR: f32 = %g;\n", float32(sharpPdf), float32(pickedFloor))
 	fmt.Fprintf(&b, "const CAM_SMOOTH_ALPHA: f32 = %g;\nconst CAM_SMOOTH_DIFFUSE: f32 = %g;\n", guideSmoothAlpha, guideSmoothDiffuse)
 	for i, name := range rqCamMapNames {
 		fmt.Fprintf(&b, "const CAM_MAP_%s: u32 = %du;\n", name, rqCamMaterialScalars+2*i)
@@ -2020,6 +2022,39 @@ struct CamPath {
 	throughput: vec3<f32>,
 	guided: bool, // it has left its guide surface, whose diffuse lobes' share of its light is guide_share, packed
 	guide_share: u32,
+	blurred: bool, // it has left a surface in a direction that many others share its light with, with CAM_PICK_LIGHT
+}
+
+// cam_picks reports whether l is one of the lamps a blurred path picks from: those a sampled ray cannot hit, but for the sun and its like.
+fn cam_picks(l: RQLight) -> bool {
+	let kind = u32(l.pos_kind.w + 0.5);
+	return (kind == 1u || kind == 2u) && !(l.spot_area.w > 0.0);
+}
+
+// CamLamps picks one of the lamps of a blurred path's vertex, with CAM_PICK_LIGHT: each comes up by what it would bring, as if nothing stood before it, with CAM_PICKED_FLOOR of the picks shared alike. lampPick does the same.
+struct CamLamps {
+	ray: CamRay,
+	u: f32, // what is left of the number that picks
+	alike: bool,
+	gives: f32, // by the one picked
+	total: f32, // by all of them
+	count: f32,
+	place: u32, // among cam_rays
+}
+
+// cam_lamps_take offers ray to the pick.
+fn cam_lamps_take(l: ptr<function, CamLamps>, ray: CamRay) {
+	let gives = cam_max3(ray.light);
+	(*l).total = (*l).total + gives;
+	(*l).count = (*l).count + 1.0;
+	let p = select(gives / (*l).total, 1.0 / (*l).count, (*l).alike);
+	if ((*l).u < p) {
+		(*l).ray = ray;
+		(*l).gives = gives;
+		(*l).u = (*l).u / p;
+	} else {
+		(*l).u = ((*l).u - p) / (1.0 - p);
+	}
 }
 
 // CamGather is what cam_gather leaves to cam_trace_rays: the first count of cam_rays, the pass to go on with once they are traced, or 0 after the last, and then how the path goes on.
@@ -2039,6 +2074,7 @@ fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_p
 		g.count = 1u;
 	}
 	let n_lights = params.counts.w;
+	var lamps: CamLamps;
 	for (var i = from_pass; i < n_lights + 3u; i = i + 1u) {
 		var kind = CAM_PASS_SCATTER;
 		var set = CAM_SET_BSDF;
@@ -2065,7 +2101,8 @@ fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_p
 		} else if (!scatters) {
 			continue;
 		}
-		if (CAM_MORE_RAYS && kind != CAM_PASS_SCATTER && g.count + select(1u, 2u, CAM_SPLIT_SKY && kind == CAM_PASS_SKY) > CAM_RAYS) {
+		let lamp = CAM_PICK_LIGHT && path.blurred && i < n_lights && cam_picks(lights[i]);
+		if (CAM_MORE_RAYS && kind != CAM_PASS_SCATTER && !(lamp && lamps.count > 0.0) && g.count + select(1u, 2u, CAM_SPLIT_SKY && kind == CAM_PASS_SKY) > CAM_RAYS) {
 			g.from_pass = i;
 			break;
 		}
@@ -2175,6 +2212,17 @@ fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_p
 				ray.share = cam_pack(cam_share((*s).shown_diffuse, f));
 			}
 		}
+		if (lamp) {
+			if (lamps.count == 0.0) {
+				let u_lamp = cam_draw(CAM_SET_LIGHT_TREE, 1u, rng).x;
+				lamps.alike = u_lamp < CAM_PICKED_FLOOR;
+				lamps.u = select((u_lamp - CAM_PICKED_FLOOR) / (1.0 - CAM_PICKED_FLOOR), u_lamp / CAM_PICKED_FLOOR, lamps.alike);
+				lamps.place = g.count;
+				g.count = g.count + 1u;
+			}
+			cam_lamps_take(&lamps, ray);
+			continue;
+		}
 		if (CAM_SPLIT_SKY && kind == CAM_PASS_SKY) {
 			// Glossy lobes see it by a ray of their own.
 			let part = cam_share(cam_diffuse_rays(s, c.dir, f, pdf), f);
@@ -2187,6 +2235,10 @@ fn cam_gather(pos: vec3<f32>, s: ptr<function, CamVertex>, path: CamPath, from_p
 		}
 		cam_hold_ray(g.count, ray);
 		g.count = g.count + 1u;
+	}
+	if (CAM_PICK_LIGHT && lamps.count > 0.0) {
+		lamps.ray.light = lamps.ray.light / (CAM_PICKED_FLOOR / lamps.count + (1.0 - CAM_PICKED_FLOOR) * lamps.gives / lamps.total);
+		cam_hold_ray(lamps.place, lamps.ray);
 	}
 	return g;
 }
@@ -2409,6 +2461,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var throughput = vec3<f32>(1.0);
 	var start = 0.0; // Ray.start
 	var bsdf_pdf = 0.0;
+	var blurred = false;
 	var diffused = false;
 	var seen = CAM_MASK_CAMERA; // what the path's current ray sees
 	var depth = 0u;
@@ -2470,6 +2523,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 			radiance = vec3<f32>(0.0);
 			throughput = vec3<f32>(1.0);
 			bsdf_pdf = 0.0;
+			blurred = false;
 			diffused = false;
 			seen = CAM_MASK_CAMERA;
 			depth = 0u;
@@ -2649,7 +2703,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let at_end = depth >= max_bounces;
 		// DirectOnly still gathers the sky along one direction, if it escapes.
 		let scatters = !at_end || (direct_only && sky_lights);
-		let gathered = cam_gather(pos, &vx, CamPath(throughput, guided, guide_share), select(0u, from_pass, CAM_MORE_RAYS), at_end, scatters, scatters, &rng);
+		let gathered = cam_gather(pos, &vx, CamPath(throughput, guided, guide_share, blurred), select(0u, from_pass, CAM_MORE_RAYS), at_end, scatters, scatters, &rng);
 		if (CAM_MORE_RAYS) {
 			from_pass = gathered.from_pass;
 		}
@@ -2720,6 +2774,7 @@ fn render_camera_full(@builtin(global_invocation_id) gid: vec3<u32>) {
 					cam_filter(cam_scatter_pdf(&vx, facing, next));
 				}
 				bsdf_pdf = next.pdf;
+				blurred = blurred || (next.pdf > 0.0 && next.pdf < CAM_SHARP);
 				if (CAM_PORTALS) {
 					vertex = pos;
 				}

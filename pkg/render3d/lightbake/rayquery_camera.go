@@ -338,6 +338,7 @@ func (rt *rayTracer) renderCameraFullRayQuery(
 		rays++
 	}
 	f.manyRays, f.moreRays = rays > rqCamRays, rays > rqCamManyRays
+	f.pickLight = rt.picks
 	if opts.AnyMaterial {
 		f = f.anyMaterial()
 	}

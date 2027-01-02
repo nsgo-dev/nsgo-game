@@ -537,6 +537,7 @@ func renderKeptCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOption
 		motion:                  newTracerMotion(scene.motion, tris, bvh),
 	}
 	rt.lightTree = rt.motion.lightTree(scene.Lights, rt.links)
+	rt.picks = rt.picksLamps()
 	rt.paths = rt.newLightPaths(&opts)
 	if opts.EnvironmentSampling {
 		rt.skies = kept.skyDistributions()
@@ -762,6 +763,8 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 	// vertex is the point environmentLight last sampled the sky from. A portal's density there is what r's share of the sky is weighed against, and r.Origin, moved off the surface, can lie on the other side of the portal's plane.
 	var vertex math3d.Vec3
 	diffused := false
+	// blurred marks a path that has left a surface in a direction many others share its light with, where it takes one of the lamps rather than all (see lampPick).
+	blurred := false
 	// shadowed marks a path that has done nothing but refract since a surface sampled its direction at a density: with TransmissiveShadows the lights with an extent and the emissive surfaces were already sought straight through the same glass, by that surface's shadow rays and along the sampled direction (see emittersThroughGlass). A reflection inside the glass, which no shadow ray follows, clears it.
 	shadowed := false
 	// segment is the ray the last scattering sampled, and passed the distance r has already covered along it through effect surfaces, so that shaped lights are seen from the point whose light sampling they are weighted against.
@@ -1222,7 +1225,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 		// The last vertex samples no further direction, so light sampling there carries the whole estimate, a microsurface's random walk included.
 		lightCtx = makeLightTreeContext(hit.Pos, n, fn, &s, ms)
-		add(rt.directLight(hit.Pos, n, fn, v, &s, ms, !last, rng, shadows))
+		add(rt.directLight(hit.Pos, n, fn, v, &s, ms, !last, blurred, rng, shadows))
 		if rt.environment != nil && (!last || environment) {
 			vertex = hit.Pos
 			add(rt.environmentLight(hit.Pos, n, fn, v, &s, ms, sp.occlusion, last, ps.closed(last, diffused), rng, shadows))
@@ -1254,7 +1257,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 							radiance = radiance.Add(c)
 							rt.rec.added(c, interreflected)
 						}
-						addWalk(rt.directLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, false, rng, shadows), false)
+						addWalk(rt.directLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, false, blurred, rng, shadows), false)
 						if rt.causticMap != nil {
 							interreflected = true
 							addWalk(rt.causticMap.gather(exit.pos, exit.geomN, exit.n, exit.fn, exit.n, &exitSurf, nil), false)
@@ -1395,7 +1398,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			rt.rec.carries(diffusePass)
 			walked = true
 			lightCtx = makeLightTreeContext(exit.pos, exit.n, exit.fn, &exitSurf, nil)
-			add(rt.directLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, true, rng, shadows))
+			add(rt.directLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, true, blurred, rng, shadows))
 			if rt.environment != nil {
 				vertex = exit.pos
 				add(rt.environmentLight(exit.pos, exit.n, exit.fn, exit.n, &exitSurf, nil, sp.occlusion, false, ps.closed(false, diffused), rng, shadows))
@@ -1465,6 +1468,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		} else {
 			unveil()
 		}
+		blurred = blurred || (bsdfPdf > 0 && bsdfPdf < sharpPdf)
 		if rt.guide != nil {
 			throughput, bsdfPdf = rt.guide.leaves(r.Dir, n, bsdfPdf, throughput, radiance)
 		}
@@ -1533,7 +1537,7 @@ func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *tex
 		if diffused && ps != nil && ps.noReflective {
 			s.dropGlossy()
 		}
-		c = rt.directLight(hit.Pos, sp.n, fn, v, &s, nil, false, rng, query).Add(rt.emission(hit.MatIdx, &tc))
+		c = rt.directLight(hit.Pos, sp.n, fn, v, &s, nil, false, false, rng, query).Add(rt.emission(hit.MatIdx, &tc))
 		rt.rec.emits(rt, hit.MatIdx, &tc)
 		rt.rec.effect(rt, hit, tri, &tc, &s, sp.n.Dot(v), *throughput)
 	}
@@ -1606,8 +1610,8 @@ func (rt *rayTracer) scatter(s *surface, ms *microsurface, hit *Hit, mat *Materi
 	return Ray{Origin: hit.Pos.Add(fn.Scale(hit.bias)), Dir: l, start: closeBias(hit.bias)}, s.evalReflect(n, v, l).Scale(ndotl / pdf * occlusion), pdf, diffuse, true
 }
 
-// directLight returns the radiance toward v that the lights and emissive surfaces reflect at pos through s's reflection lobes, or through microsurface ms when it is not nil (n is then the unperturbed normal), whose random walk it adds for punctual lights and, when mis is not set, for every light, since no continued path reaches those: punctual lights exactly, and one sample of each area light and of the emissive surfaces, weighted against BSDF sampling by the power heuristic when mis is set (the path goes on from pos).
-func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *microsurface, mis bool, rng *texelRNG, query *rayQuery) math3d.Vec3 {
+// directLight returns the radiance toward v that the lights and emissive surfaces reflect at pos through s's reflection lobes, or through microsurface ms when it is not nil (n is then the unperturbed normal), whose random walk it adds for punctual lights and, when mis is not set, for every light, since no continued path reaches those: punctual lights exactly, or with blurred one of the lamps if there are enough of them (see lampPick), and one sample of each area light and of the emissive surfaces, weighted against BSDF sampling by the power heuristic when mis is set (the path goes on from pos).
+func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *microsurface, mis, blurred bool, rng *texelRNG, query *rayQuery) math3d.Vec3 {
 	weight := func(lightPdf, bsdfPdf float32, l math3d.Vec3) float32 {
 		if !mis {
 			return 1
@@ -1887,6 +1891,40 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		out = out.Add(mulVec3(f, lc))
 		rt.rec.sampled(i, f, lc, l.SpecularCut, n, fn, v, toLight, s, ms)
 	}
+	// lampGives returns what lamp i would bring from here if nothing stood before it, or 0 for another light and a lamp out of reach.
+	lampGives := func(i int) float32 {
+		l := &rt.lights[i]
+		if !l.isLamp() || !rt.links.illuminates(i, s.layer) {
+			return 0
+		}
+		toLight, atten, _, ok := punctualLight(l, pos, s.bias)
+		if !ok {
+			return 0
+		}
+		ndotl, ok := reaches(toLight)
+		if !ok {
+			return 0
+		}
+		var f math3d.Vec3
+		switch {
+		case ms != nil:
+			f, ndotl = ms.evalCos(toLight), 1
+		case sub:
+			f = s.evalCos(n, fn, v, toLight)
+		default:
+			f = s.evalReflect(n, v, toLight)
+		}
+		f = uncut(f, l, toLight)
+		if ms != nil {
+			// The walk of evalLight can bring a little where this brings nothing.
+			f = f.Add(math3d.Vec3{X: 1e-4, Y: 1e-4, Z: 1e-4})
+		}
+		brings := mulVec3(f, l.Color.Scale(l.Intensity*atten*ndotl))
+		if cookie, ok := rt.evalSpotCookie(i, pos); ok {
+			brings = mulVec3(brings, cookie)
+		}
+		return max(brings.X, brings.Y, brings.Z)
+	}
 	if rt.lightTree != nil {
 		for _, i := range rt.lightTree.distant {
 			evalLight(i, 1)
@@ -1900,8 +1938,27 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			evalLight(i, pmf)
 		}
 	} else {
+		picked, pmf := -1, float32(1)
+		pick := blurred && rt.picks
+		if pick {
+			rng.open(setLightTree, 1)
+			lamps := newLampPick(rng.float32())
+			for i := range rt.lights {
+				if gives := lampGives(i); gives > 0 {
+					lamps.offer(i, gives)
+				}
+			}
+			if lamps.lamp >= 0 {
+				picked, pmf = lamps.lamp, lamps.pmf()
+			}
+		}
 		for i := range rt.lights {
-			evalLight(i, 1)
+			switch {
+			case !pick || !rt.lights[i].isLamp():
+				evalLight(i, 1)
+			case i == picked:
+				evalLight(i, pmf)
+			}
 		}
 	}
 	flush()

@@ -1124,6 +1124,8 @@ type rayTracer struct {
 	links *lightLinks
 	// specularCuts marks a light with a SpecularCut.
 	specularCuts bool
+	// picks marks lamps enough for a path to take one of them where it goes on from a rough surface (see lampPick).
+	picks bool
 	// lightTree accelerates many-light sampling in RenderCamera when local light count exceeds lightTreeThreshold; nil for small scenes.
 	lightTree *lightTree
 	// cameraPos and viewMatrix supply camera-space inputs to CPU ShaderGraph evaluation in RenderCamera.

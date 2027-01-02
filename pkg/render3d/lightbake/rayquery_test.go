@@ -141,7 +141,7 @@ func TestRayQueryWGSLCompile(t *testing.T) {
 		{"probe_validity", rqProbeValidityWGSL},
 		{"camera_batch", rqCameraBatchWGSL},
 		{"camera_full_plain", rqCameraFeatures{}.wgsl()},
-		{"camera_full_everything", rqCameraFeatures{layered: true, normalMaps: true, triplanar: true, glass: true, alphaTest: true, shadowView: true, lens: true, adaptive: true}.wgsl()},
+		{"camera_full_everything", rqCameraFeatures{pickLight: true, layered: true, normalMaps: true, triplanar: true, glass: true, alphaTest: true, shadowView: true, lens: true, adaptive: true}.wgsl()},
 		{"camera_full_planned", rqCameraFeatures{planned: true}.wgsl()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
