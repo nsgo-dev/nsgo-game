@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,6 +95,43 @@ func TestRenderCameraOcclusionTextureDimsSkyLightOnly(t *testing.T) {
 	lit := render(sun, 1)
 	if a, b := pixelAtU(lit, 0.15), pixelAtU(lit, 0.85); !(relErr(b.Y, a.Y) <= 1e-4) {
 		t.Errorf("directional light: unoccluded %.4f, occluded %.4f, want equal", a.Y, b.Y)
+	}
+}
+
+// TestRenderCameraIgnoresOcclusionMaps renders a plane under an occlusion map with IgnoreOcclusionMaps exactly as one without a map.
+func TestRenderCameraIgnoresOcclusionMaps(t *testing.T) {
+	occ := halvesImage(color.NRGBA{R: 255, A: 255}, color.NRGBA{A: 255})
+	scene := func(tex image.Image) *Scene {
+		return &Scene{
+			Meshes: []StaticMesh{{Object: "plane", Mesh: cameraQuad(1), World: math3d.Mat4Identity(), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1, IOR: 1, OcclusionTexture: tex, OcclusionStrength: 1}}},
+			Sky:    Sky{Enabled: true, SolidColor: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, Intensity: 1},
+		}
+	}
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	for _, tc := range []struct {
+		name string
+		opts CameraRenderOptions
+	}{
+		{"CPU", CameraRenderOptions{}},
+		{"RayQuery", CameraRenderOptions{GPUDevice: sr.Device(), GPUWaiter: sr}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := tc.opts
+			o.Width, o.Height, o.Samples, o.Bounces, o.Seed = 8, 8, 8, 1, 5
+			want := renderPaths(t, scene(nil), frontCamera(), o).Pix
+			mapped := scene(occ)
+			if got := renderPaths(t, mapped, frontCamera(), o).Pix; slices.Equal(got, want) {
+				t.Fatal("the occlusion map changes nothing by default")
+			}
+			o.IgnoreOcclusionMaps = true
+			if got := renderPaths(t, mapped, frontCamera(), o).Pix; !slices.Equal(got, want) {
+				t.Errorf("with IgnoreOcclusionMaps pixels = %v, want those without a map %v", got, want)
+			}
+			if mapped.Meshes[0].Material.OcclusionTexture == nil {
+				t.Error("IgnoreOcclusionMaps changed the caller's scene")
+			}
+		})
 	}
 }
 

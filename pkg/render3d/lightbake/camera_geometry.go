@@ -38,8 +38,10 @@ type geometrySource struct {
 	furs          []strandCurves
 	ignoreCulling bool
 	cullCamera    bool
-	hair          *HairOptions
-	dicing        *dicedView
+	// noOcclusionMaps is CameraRenderOptions.IgnoreOcclusionMaps.
+	noOcclusionMaps bool
+	hair            *HairOptions
+	dicing          *dicedView
 }
 
 // dicedView is where displaced meshes were diced for.
@@ -70,6 +72,9 @@ func newCameraGeometry(scene *Scene, cam *scene3d.Camera, pano *panoramaCamera, 
 	scene = scene.solidGlass()
 	if opts.IgnoreCulling {
 		scene = scene.ignoringCulling(true)
+	}
+	if opts.IgnoreOcclusionMaps {
+		scene = scene.withoutOcclusionMaps()
 	}
 	motion := scene.motion
 	scene, displacement, err := displaceScene(scene, cam, pano, opts.Width, opts.Height, opts.Displacement)
@@ -171,6 +176,16 @@ func newCameraGeometry(scene *Scene, cam *scene3d.Camera, pano *panoramaCamera, 
 	return g, nil
 }
 
+// withoutOcclusionMaps returns scene with materials that have no occlusion texture.
+func (scene *Scene) withoutOcclusionMaps() *Scene {
+	out := *scene
+	out.Meshes = slices.Clone(scene.Meshes)
+	for i := range out.Meshes {
+		out.Meshes[i].Material.OcclusionTexture = nil
+	}
+	return &out
+}
+
 // reuse takes the pixels of the textures that decoded already has.
 func (s *surfaceMaps) reuse(decoded map[cameraTexKey]*rgbaTexture) {
 	for k, t := range s.cache {
@@ -201,7 +216,7 @@ func (k *keptCamera) geometryOf(scene *Scene, cam *scene3d.Camera, pano *panoram
 	if k == nil {
 		return newCameraGeometry(scene, cam, pano, opts, nil)
 	}
-	from := geometrySource{meshes: scene.Meshes, furs: scene.furs, ignoreCulling: opts.IgnoreCulling, cullCamera: opts.CullCamera, hair: opts.Hair}
+	from := geometrySource{meshes: scene.Meshes, furs: scene.furs, ignoreCulling: opts.IgnoreCulling, cullCamera: opts.CullCamera, noOcclusionMaps: opts.IgnoreOcclusionMaps, hair: opts.Hair}
 	if slices.ContainsFunc(scene.Meshes, func(m StaticMesh) bool { return m.Material.displaces() }) {
 		dicing, err := opts.Displacement.normalized()
 		if err != nil {
@@ -243,7 +258,7 @@ func (g *cameraGeometry) turnTo(cam *scene3d.Camera) {
 }
 
 func (a *geometrySource) same(b *geometrySource) bool {
-	return a.ignoreCulling == b.ignoreCulling && a.cullCamera == b.cullCamera && reflect.DeepEqual(a.hair, b.hair) && samePointee(a.dicing, b.dicing) &&
+	return a.ignoreCulling == b.ignoreCulling && a.cullCamera == b.cullCamera && a.noOcclusionMaps == b.noOcclusionMaps && reflect.DeepEqual(a.hair, b.hair) && samePointee(a.dicing, b.dicing) &&
 		slices.EqualFunc(a.furs, b.furs, sameFur) && slices.EqualFunc(a.meshes, b.meshes, sameMesh)
 }
 
